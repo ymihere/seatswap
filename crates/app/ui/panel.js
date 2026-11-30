@@ -62,6 +62,25 @@ const state = {
   agyConnectError: null,
   lastPercents: new Map(),
   lastCardOrder: [],
+  // Incremental rendering keys and reusable card nodes so background updates
+  // (sessions busy count, poll age, another account's usage) never tear down
+  // unchanged cards, SVG gauges or hover states.
+  sectionKeys: {
+    banners: null,
+    burnHeader: null,
+    burnSessions: null,
+    providers: null,
+    footer: null,
+  },
+  cardKeys: new Map(),
+  cardNodes: new Map(),
+  // Cached Rust-formatted time texts (`${style}|${iso}` -> text) so newly built
+  // time nodes render populated immediately instead of flashing blank while
+  // `time_texts` is in flight.
+  timeCache: new Map(),
+  timeRequestToken: 0,
+  lastFittedHeight: null,
+  viewToken: 0,
   errors: {
     banner: null,
     burn: null,
@@ -179,13 +198,18 @@ function otherLimits(view) {
     .filter(Boolean);
 }
 
+// Whether a view's usage age is old enough (two minutes) to show.
+function usageAgeShown(view) {
+  if (!view || !(view.usage || view.credits) || !view.fetchedAt) return false;
+  const time = Date.parse(view.fetchedAt);
+  if (!Number.isFinite(time)) return false;
+  return Date.now() - time >= 120000;
+}
+
 // The age of an account's usage or a provider's last reading, shown once it is
 // older than two minutes.
 function usageAge(view) {
-  if (!view || !(view.usage || view.credits) || !view.fetchedAt) return null;
-  const time = Date.parse(view.fetchedAt);
-  if (!Number.isFinite(time)) return null;
-  if (Date.now() - time < 120000) return null;
+  if (!usageAgeShown(view)) return null;
   return h("span", {}, ["usage ", timeNode(view.fetchedAt, "age")]);
 }
 
@@ -239,21 +263,129 @@ function loginWarningText(warning) {
 // rendering: main view
 // ---------------------------------------------------------------------------
 
-function renderMain() {
+function bannersKey() {
+  const snapshot = state.snapshot;
+  if (!snapshot) return JSON.stringify({ error: state.errors.banner || null });
+  const sessions = snapshot.sessions;
+  const confirm =
+    state.confirmSwitchId && sessions && Number(sessions.tied) > 0 && findView(state.confirmSwitchId)
+      ? {
+          id: state.confirmSwitchId,
+          running: sessions.running,
+          busy: sessions.busy,
+          tied: sessions.tied,
+        }
+      : null;
+  const warnings = Array.isArray(snapshot.warnings)
+    ? snapshot.warnings.map((warning) => {
+        const account = isObject(warning) ? findView(warning.id) : null;
+        return [warning, account ? account.label : null];
+      })
+    : [];
+  return JSON.stringify({
+    bannerError: state.errors.banner || null,
+    error: snapshot.error || null,
+    secretsWarning: snapshot.secretsWarning || null,
+    claudeNotSetUp: Boolean(snapshot.claudeNotSetUp),
+    pending: snapshot.pending || null,
+    unknownLive:
+      !snapshot.pending && snapshot.live && snapshot.live.kind === "unknown"
+        ? snapshot.live
+        : null,
+    suggestion:
+      isObject(snapshot.burn) && isObject(snapshot.burn.suggestion)
+        ? snapshot.burn.suggestion
+        : null,
+    confirm,
+    warnings,
+  });
+}
+
+function burnHeaderKey() {
+  const burn = state.snapshot && isObject(state.snapshot.burn) ? state.snapshot.burn : null;
+  if (!burn) return null;
+  const pausedAt =
+    typeof burn.pausedUntil === "string" ? Date.parse(burn.pausedUntil) : NaN;
+  const chips = [];
+  if (Array.isArray(burn.line)) {
+    for (const part of burn.line) {
+      if (isObject(part) && typeof part.account === "string" && part.account !== "") {
+        const view = findView(part.account);
+        chips.push(view ? [view.id, view.abbr, view.label, view.color] : [part.account, null]);
+      }
+    }
+  }
+  const waitingTargetView =
+    isObject(burn.waiting) && typeof burn.waiting.to === "string"
+      ? findView(burn.waiting.to)
+      : null;
+  return JSON.stringify({
+    on: burn.on,
+    pausedUntil: burn.pausedUntil ?? null,
+    pausedActive: Number.isFinite(pausedAt) && pausedAt > Date.now(),
+    line: burn.line ?? null,
+    waiting: burn.waiting ?? null,
+    waitingTarget: waitingTargetView
+      ? [waitingTargetView.id, waitingTargetView.abbr, waitingTargetView.label]
+      : null,
+    chips,
+    error: state.errors.burn || null,
+  });
+}
+
+function burnSessionsKey() {
+  const snapshot = state.snapshot;
+  const burn = snapshot && isObject(snapshot.burn) ? snapshot.burn : null;
+  return JSON.stringify({
+    sessions: snapshot ? snapshot.sessions ?? null : null,
+    hasPlan: Boolean(burn && burn.measured != null),
+  });
+}
+
+function cardTagData(view) {
+  const burn = state.snapshot && isObject(state.snapshot.burn) ? state.snapshot.burn : null;
+  if (!burn || burn.on !== true || viewIsActive(view) || view.loginState === "loggedOut") {
+    return null;
+  }
+  if (isObject(burn.waiting) && burn.waiting.to === view.id) {
+    return { kind: "waiting", latest: burn.waiting.latest ?? null };
+  }
+  const planned = isObject(burn.planned) ? burn.planned[view.id] : null;
+  if (typeof planned === "string") return { kind: "next", at: planned };
+  return null;
+}
+
+function cardKey(view) {
+  return JSON.stringify({
+    view,
+    active: viewIsActive(view),
+    tag: cardTagData(view),
+    ageShown: usageAgeShown(view),
+    daysLeft: loginDaysLeft(view),
+    error: state.errors.accounts[view.id] || null,
+  });
+}
+
+function syncCardList(container, nextNodes) {
+  const keep = new Set(nextNodes);
+  for (let index = container.children.length - 1; index >= 0; index -= 1) {
+    const child = container.children[index];
+    if (!keep.has(child)) container.removeChild(child);
+  }
+  for (let index = 0; index < nextNodes.length; index += 1) {
+    const node = nextNodes[index];
+    const current = container.children[index] || null;
+    if (current !== node) container.insertBefore(node, current);
+  }
+}
+
+function renderMain(options) {
+  const deferFit = Boolean(options && options.deferFit);
+  const skipTimes = Boolean(options && options.skipTimes);
   applyTheme(currentThemeSetting());
   const cards = document.getElementById("cards");
   const banners = document.getElementById("banners");
   if (!cards || !banners) return;
-
-  const activeElement = document.activeElement;
-  const focusField =
-    activeElement && activeElement.dataset && activeElement.dataset.field
-      ? activeElement.dataset.field
-      : null;
-  const focusSelection =
-    focusField && activeElement && typeof activeElement.selectionStart === "number"
-      ? activeElement.selectionStart
-      : null;
 
   const views = orderedViews(state.snapshot ? state.snapshot.views : []);
   if (state.cursorId && !views.some((view) => view.id === state.cursorId)) {
@@ -264,51 +396,108 @@ function renderMain() {
     state.confirmSwitchId = null;
   }
 
-  clear(banners);
-  renderBanners(banners);
+  const nextBannersKey = bannersKey();
+  if (nextBannersKey !== state.sectionKeys.banners) {
+    const activeElement = document.activeElement;
+    const focusField =
+      activeElement && activeElement.dataset && activeElement.dataset.field
+        ? activeElement.dataset.field
+        : null;
+    const focusSelection =
+      focusField && activeElement && typeof activeElement.selectionStart === "number"
+        ? activeElement.selectionStart
+        : null;
 
-  const oldStrip = document.getElementById("burn-strip");
-  if (oldStrip) oldStrip.remove();
+    clear(banners);
+    renderBanners(banners);
+    state.sectionKeys.banners = nextBannersKey;
+
+    if (focusField) {
+      const next = document.querySelector(`[data-field="${focusField}"]`);
+      if (next && typeof next.focus === "function") {
+        next.focus();
+        if (focusSelection !== null && typeof next.setSelectionRange === "function") {
+          try {
+            next.setSelectionRange(focusSelection, focusSelection);
+          } catch {
+            // not a text field; ignore
+          }
+        }
+      }
+    }
+  }
+
+  const existingStrip = document.getElementById("burn-strip");
   if (state.snapshot && isObject(state.snapshot.burn)) {
-    const strip = renderBurnStrip();
-    if (strip && cards.parentNode) cards.parentNode.insertBefore(strip, cards);
+    const nextBurnHeader = burnHeaderKey();
+    const nextBurnSessions = burnSessionsKey();
+    if (!existingStrip || nextBurnHeader !== state.sectionKeys.burnHeader) {
+      if (existingStrip) existingStrip.remove();
+      const strip = renderBurnStrip();
+      if (strip && cards.parentNode) cards.parentNode.insertBefore(strip, cards);
+      state.sectionKeys.burnHeader = nextBurnHeader;
+      state.sectionKeys.burnSessions = nextBurnSessions;
+    } else if (nextBurnSessions !== state.sectionKeys.burnSessions) {
+      const oldSessions = existingStrip.querySelector(".burn-sessions");
+      if (state.snapshot.sessions != null) {
+        const nextSessions = sessionsLineNode(state.snapshot.sessions, "burn-sessions");
+        if (oldSessions) {
+          existingStrip.replaceChild(nextSessions, oldSessions);
+        } else {
+          const firstError = existingStrip.querySelector(".burn-error");
+          if (firstError) existingStrip.insertBefore(nextSessions, firstError);
+          else existingStrip.appendChild(nextSessions);
+        }
+      } else if (oldSessions) {
+        oldSessions.remove();
+      }
+      state.sectionKeys.burnSessions = nextBurnSessions;
+    }
   } else {
+    if (existingStrip) existingStrip.remove();
     state.errors.burn = null;
+    state.sectionKeys.burnHeader = null;
+    state.sectionKeys.burnSessions = null;
   }
 
   const previousPositions = captureCardPositions();
-  clear(cards);
+  const nextNodes = [];
+  const nextIds = new Set();
   if (state.snapshot) {
     views.forEach((view, index) => {
-      cards.appendChild(renderCard(view, index));
+      nextIds.add(view.id);
+      const key = cardKey(view);
+      let node = state.cardNodes.get(view.id);
+      if (node && state.cardKeys.get(view.id) === key) {
+        node.dataset.index = String(index);
+        node.classList.toggle("focused", view.id === state.cursorId);
+      } else {
+        node = renderCard(view, index);
+        state.cardNodes.set(view.id, node);
+        state.cardKeys.set(view.id, key);
+      }
+      nextNodes.push(node);
     });
   }
+  for (const id of Array.from(state.cardNodes.keys())) {
+    if (!nextIds.has(id)) {
+      state.cardNodes.delete(id);
+      state.cardKeys.delete(id);
+    }
+  }
+  syncCardList(cards, nextNodes);
 
   const nextOrder = views.map((view) => view.id);
   const reordered =
     state.lastCardOrder.length === nextOrder.length &&
     state.lastCardOrder.some((id, index) => id !== nextOrder[index]);
   state.lastCardOrder = nextOrder;
-  if (reordered) animateCardMoves(cards, previousPositions);
+  if (reordered && !document.hidden) animateCardMoves(cards, previousPositions);
 
   renderProviders();
   renderFooter();
-  updateAge();
-  fitPanel();
-
-  if (focusField) {
-    const next = document.querySelector(`[data-field="${focusField}"]`);
-    if (next && typeof next.focus === "function") {
-      next.focus();
-      if (focusSelection !== null && typeof next.setSelectionRange === "function") {
-        try {
-          next.setSelectionRange(focusSelection, focusSelection);
-        } catch {
-          // not a text field; ignore
-        }
-      }
-    }
-  }
+  if (!skipTimes) updateAge();
+  if (!deferFit) fitPanel();
 }
 
 // A page link: the pop-up's text-link style, carrying the target it opens so
@@ -371,19 +560,24 @@ function sessionsLineNode(sessions, className) {
 function renderFooter() {
   const footer = document.querySelector(".footer");
   if (!footer) return;
+  const snapshot = state.snapshot;
+  const hasBurn = Boolean(snapshot && isObject(snapshot.burn));
+  const sessions = snapshot ? snapshot.sessions ?? null : null;
+  const nextKey = JSON.stringify({ hasBurn, sessions });
+  if (nextKey === state.sectionKeys.footer) return;
+  state.sectionKeys.footer = nextKey;
+
   for (const old of footer.querySelectorAll(".footer-sessions, .footer-warning")) {
     old.remove();
   }
-  const snapshot = state.snapshot;
-  if (!snapshot || snapshot.sessions == null) return;
-  const sessions = snapshot.sessions;
+  if (sessions == null) return;
   const statistics = footer.querySelector(".footer-statistics");
   const insert = (node) => {
     if (statistics) footer.insertBefore(node, statistics);
     else footer.appendChild(node);
   };
   // The strip above the cards shows this line whenever auto-burn has a view.
-  if (!isObject(snapshot.burn)) {
+  if (!hasBurn) {
     insert(sessionsLineNode(sessions, "footer-sessions"));
   }
   if (sessions.warning != null) {
@@ -1113,7 +1307,7 @@ function setupArc(gauge, arc, gradient, limit, ringKey, slot) {
   arc.style.transition = "none";
   arc.style.opacity = target <= 0 ? "0" : "1";
 
-  if (prefersReducedMotion()) {
+  if (prefersReducedMotion() || document.hidden || Math.abs(startPercent - target) < 0.01) {
     arc.style.strokeDashoffset = String(circumference * (1 - target / 100));
   } else {
     void arc.getBoundingClientRect();
@@ -1157,8 +1351,21 @@ function renderProviders() {
   const section = document.getElementById("providers");
   const list = document.getElementById("provider-cards");
   if (!section || !list) return;
-  clear(list);
   const views = providerViews();
+  const nextKey = JSON.stringify({
+    views,
+    codexLogins: codexLogins(),
+    ageShown: views.map(usageAgeShown),
+    codexNote: state.codexNote || null,
+    codexPending: state.codexPending || null,
+    codexSwitchError: state.codexSwitchError || null,
+    agyPending: Boolean(state.agyPending),
+    agyConnectError: state.agyConnectError || null,
+  });
+  if (nextKey === state.sectionKeys.providers) return;
+  state.sectionKeys.providers = nextKey;
+
+  clear(list);
   section.hidden = views.length === 0;
   for (const view of views) {
     list.appendChild(renderProviderCard(view));
@@ -1533,7 +1740,8 @@ function renderCreditRows(view, credits) {
   return rows;
 }
 
-function renderAdd() {
+function renderAdd(options) {
+  const deferFit = Boolean(options && options.deferFit);
   const root = document.getElementById("view-add");
   if (!root) return;
   clear(root);
@@ -1583,7 +1791,7 @@ function renderAdd() {
     ])
   );
 
-  fitPanel();
+  if (!deferFit) fitPanel();
 }
 
 function renderAddStepOne(live) {
@@ -1681,9 +1889,12 @@ function afterCommand() {
   if (HAS_TAURI || !fixture) return;
   state.snapshot = fixture;
   applyTheme(currentThemeSetting());
-  if (state.view === "main") renderMain();
-  else if (state.view === "add") renderAdd();
-  updateAge();
+  if (state.view === "main") {
+    renderMain();
+  } else if (state.view === "add") {
+    renderAdd();
+    updateAge();
+  }
 }
 
 async function switchTo(key) {
@@ -1781,16 +1992,21 @@ async function hidePanel() {
   }
 }
 
-let fitTimer = null;
+function measurePanelHeight() {
+  const panel = document.getElementById("panel");
+  if (panel && panel.offsetHeight > 0) return panel.offsetHeight;
+  return document.body.scrollHeight;
+}
 
-function fitPanel() {
-  const height = document.body.scrollHeight;
+function fitPanel(options) {
+  const force = Boolean(options && options.force);
+  const height = measurePanelHeight();
+  if (!Number.isFinite(height) || height < 1) return;
+  if (!force && state.lastFittedHeight !== null && Math.abs(height - state.lastFittedHeight) < 1) {
+    return;
+  }
+  state.lastFittedHeight = height;
   invoke("fit_panel", { height }).catch(() => {});
-  if (fitTimer !== null) clearTimeout(fitTimer);
-  fitTimer = setTimeout(() => {
-    fitTimer = null;
-    invoke("fit_panel", { height: document.body.scrollHeight }).catch(() => {});
-  }, 450);
 }
 
 // ---------------------------------------------------------------------------
@@ -1820,18 +2036,26 @@ function updateAge() {
       node.setAttribute("data-time-style", "age");
     }
   }
-  updateTimes();
+  return updateTimes();
+}
+
+function timeCacheKey(iso, style) {
+  return `${style}|${iso}`;
 }
 
 // A time written by `updateTimes`. `style` is `countdown` (`35min`, `1h 5min`,
 // `1d 18h`, `Sun 02:00`), `clock` (`14:40`, `Sun 02:00`) or `age` (`12s ago`,
 // `5min ago`).
 function timeNode(iso, style, className) {
-  return h("span", {
+  const key = timeCacheKey(String(iso), style);
+  const cached = state.timeCache.get(key);
+  const props = {
     class: className || "",
     "data-time": String(iso),
     "data-time-style": style,
-  });
+  };
+  if (cached !== undefined) props.text = cached;
+  return h("span", props);
 }
 
 // Every time text on the page, written by the Rust side (`time_texts`), so the
@@ -1839,23 +2063,40 @@ function timeNode(iso, style, className) {
 async function updateTimes() {
   const nodes = Array.from(document.querySelectorAll("[data-time]"));
   if (nodes.length === 0) return;
+  const token = ++state.timeRequestToken;
   const times = nodes.map((node) => ({
     at: node.getAttribute("data-time"),
     style: node.getAttribute("data-time-style"),
   }));
   try {
     const texts = await invoke("time_texts", { times });
+    if (token !== state.timeRequestToken) return;
     if (!Array.isArray(texts) || texts.length !== nodes.length) {
       throw new Error("time_texts returned an unexpected reply");
     }
+    let changed = false;
+    const activeKeys = new Set();
     nodes.forEach((node, index) => {
+      const key = timeCacheKey(times[index].at, times[index].style);
+      activeKeys.add(key);
+      state.timeCache.set(key, texts[index]);
       // The node may have changed meaning while the request ran (the header
       // switching to "refreshing…"); only write the text it asked for.
       if (node.getAttribute("data-time") !== times[index].at) return;
-      if (node.textContent !== texts[index]) node.textContent = texts[index];
+      if (node.textContent !== texts[index]) {
+        node.textContent = texts[index];
+        changed = true;
+      }
       node.removeAttribute("title");
     });
+    if (state.timeCache.size > 200) {
+      for (const key of Array.from(state.timeCache.keys())) {
+        if (!activeKeys.has(key)) state.timeCache.delete(key);
+      }
+    }
+    if (changed && !document.hidden) fitPanel();
   } catch (error) {
+    if (token !== state.timeRequestToken) return;
     const message = errorMessage(error);
     console.error(`time texts: ${message}`);
     for (const node of nodes) {
@@ -1892,8 +2133,9 @@ async function openSettings() {
   await openWindowTarget("settings");
 }
 
-function setView(view, options) {
+async function setView(view, options) {
   const wanted = view === "add" ? view : "main";
+  const token = ++state.viewToken;
   state.view = wanted;
   state.undrawn = false;
 
@@ -1903,10 +2145,10 @@ function setView(view, options) {
   if (add) add.hidden = wanted !== "add";
 
   if (wanted === "main") {
-    renderMain();
+    renderMain({ deferFit: true, skipTimes: true });
   } else {
     state.errors.add = null;
-    renderAdd();
+    renderAdd({ deferFit: true });
   }
 
   if (!options || !options.noHash) {
@@ -1916,7 +2158,11 @@ function setView(view, options) {
       // some webviews refuse history changes; the view still switched
     }
   }
-  fitPanel();
+  // Fill every time span before measuring and revealing the window, so a hidden
+  // panel never opens with blank countdowns or jumps in height once they arrive.
+  await updateAge();
+  if (token !== state.viewToken) return;
+  fitPanel({ force: true });
 }
 
 // Move the keyboard cursor by `step` cards. Without a cursor it starts from the
@@ -2057,13 +2303,21 @@ function drawSnapshot() {
         ? active.closest("input, textarea, select")
         : null;
     if (!typing) renderAdd();
+    updateAge();
   }
-  updateAge();
 }
 
 async function boot() {
   wireStatic();
   followTheme(currentThemeSetting);
+  if (typeof ResizeObserver === "function") {
+    const panel = document.getElementById("panel");
+    if (panel) {
+      new ResizeObserver(() => {
+        if (!document.hidden) fitPanel();
+      }).observe(panel);
+    }
+  }
   if (!HAS_TAURI) {
     ensureFixture();
     // The fixture's test hooks change the snapshot and announce it.
@@ -2097,7 +2351,6 @@ async function boot() {
   setInterval(() => {
     if (!document.hidden) updateAge();
   }, 1000);
-  updateAge();
 }
 
 if (document.readyState === "loading") {

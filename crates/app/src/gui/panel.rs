@@ -135,6 +135,32 @@ const FOCUS_RECHECK: Duration = Duration::from_millis(150);
 /// How long a hidden panel waits for the page's height before it appears anyway.
 const SHOW_DEADLINE: Duration = Duration::from_millis(300);
 
+/// What `fit_panel` must do with the window for a reported page height.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FitAction {
+    /// Already visible at the same height: touch neither size nor position, so
+    /// the window system does not re-allocate or flicker the webview surface.
+    None,
+    /// Hidden panel waiting to appear: resize only if the height changed, then
+    /// move to the anchor and show.
+    Reveal { resize: bool },
+    /// Visible (or preloaded) panel whose height changed: resize and re-anchor.
+    ResizeAndMove,
+}
+
+/// Decide whether `fit_panel` needs to resize, move or reveal the window.
+/// Changes smaller than 1 logical pixel are ignored to avoid sub-pixel churn.
+pub(crate) fn fit_action(current_height: f64, wanted_height: f64, pending_show: bool) -> FitAction {
+    let resize = (wanted_height - current_height).abs() >= 1.0;
+    if pending_show {
+        FitAction::Reveal { resize }
+    } else if resize {
+        FitAction::ResizeAndMove
+    } else {
+        FitAction::None
+    }
+}
+
 /// What a left click on the tray icon does to the panel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TrayClick {
@@ -173,6 +199,9 @@ pub(crate) fn toggle(app: &AppHandle) -> Result<(), String> {
 }
 
 fn hide(app: &AppHandle) -> Result<(), String> {
+    if let Some(state) = app.try_state::<GuiState>() {
+        super::lock(&state.panel).pending_show = false;
+    }
     let window = app
         .get_webview_window(PANEL_LABEL)
         .ok_or_else(|| "the panel is not open".to_string())?;
@@ -273,6 +302,9 @@ fn reveal(app: &AppHandle, state: &GuiState) -> Result<(), String> {
         .ok_or_else(|| "the panel is not open".to_string())?;
     let (anchor, height) = {
         let mut panel = super::lock(&state.panel);
+        if !panel.pending_show {
+            return Ok(());
+        }
         panel.pending_show = false;
         (panel.anchor, panel.height)
     };
@@ -1356,22 +1388,36 @@ pub(crate) fn fit_panel(
     let window = app
         .get_webview_window(PANEL_LABEL)
         .ok_or_else(|| "the panel is not open".to_string())?;
-    window
-        .set_size(LogicalSize::new(PANEL_WIDTH, height))
-        .map_err(|error| error.to_string())?;
-    let (anchor, pending) = {
-        let mut panel = super::lock(&state.panel);
-        panel.height = height;
-        (panel.anchor, panel.pending_show)
+    let (anchor, action) = {
+        let panel = super::lock(&state.panel);
+        (
+            panel.anchor,
+            fit_action(panel.height, height, panel.pending_show),
+        )
     };
-    if pending {
-        return reveal(&app, &state);
-    }
-    match anchor {
-        // On Wayland the compositor ignores the position; `move_to` centres
-        // anyway so both paths stay one.
-        Some(anchor) => move_to(&window, &anchor, height),
-        None => Ok(()),
+    match action {
+        FitAction::None => Ok(()),
+        FitAction::Reveal { resize } => {
+            if resize {
+                window
+                    .set_size(LogicalSize::new(PANEL_WIDTH, height))
+                    .map_err(|error| error.to_string())?;
+                super::lock(&state.panel).height = height;
+            }
+            reveal(&app, &state)
+        }
+        FitAction::ResizeAndMove => {
+            window
+                .set_size(LogicalSize::new(PANEL_WIDTH, height))
+                .map_err(|error| error.to_string())?;
+            super::lock(&state.panel).height = height;
+            match anchor {
+                // On Wayland the compositor ignores the position; `move_to` centres
+                // anyway so both paths stay one.
+                Some(anchor) => move_to(&window, &anchor, height),
+                None => Ok(()),
+            }
+        }
     }
 }
 
@@ -1700,6 +1746,31 @@ mod tests {
         let (x, y) = anchored_position(&anchor((10.0, 10.0)), 520.0, true);
         assert_eq!(x, (1920.0 - 380.0) / 2.0);
         assert_eq!(y, (1080.0 - 520.0) / 2.0);
+    }
+
+    #[test]
+    fn a_fit_with_the_same_height_does_not_resize_a_visible_panel() {
+        assert_eq!(fit_action(480.0, 480.0, false), FitAction::None);
+        assert_eq!(fit_action(480.0, 480.5, false), FitAction::None);
+        assert_eq!(fit_action(480.0, 479.4, false), FitAction::None);
+    }
+
+    #[test]
+    fn a_fit_with_a_new_height_resizes_and_moves_a_visible_panel() {
+        assert_eq!(fit_action(480.0, 481.0, false), FitAction::ResizeAndMove);
+        assert_eq!(fit_action(480.0, 420.0, false), FitAction::ResizeAndMove);
+    }
+
+    #[test]
+    fn a_pending_show_always_reveals_and_only_resizes_when_height_changed() {
+        assert_eq!(
+            fit_action(480.0, 480.0, true),
+            FitAction::Reveal { resize: false }
+        );
+        assert_eq!(
+            fit_action(480.0, 520.0, true),
+            FitAction::Reveal { resize: true }
+        );
     }
 
     #[test]
