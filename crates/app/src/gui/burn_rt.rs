@@ -647,7 +647,7 @@ impl BurnRuntime {
                 if settings.auto_burn {
                     view.waiting = Some(WaitingSwitch {
                         to: to.clone(),
-                        latest: *latest,
+                        latest: seatswap_core::history::reset_minute(*latest),
                         tied_busy: *tied_busy,
                     });
                 } else if settings.suggest_switches {
@@ -764,7 +764,9 @@ fn planned_next(
 ) -> Option<(String, DateTime<Utc>)> {
     match decision {
         Decision::Switch { to, .. } => Some((to.clone(), now)),
-        Decision::Wait { to, latest, .. } => Some((to.clone(), *latest)),
+        Decision::Wait { to, latest, .. } => {
+            Some((to.clone(), seatswap_core::history::reset_minute(*latest)))
+        }
         Decision::Stay | Decision::Stale | Decision::AllFull { .. } => {
             let id = next?;
             let at = plan
@@ -772,7 +774,7 @@ fn planned_next(
                 .iter()
                 .find(|segment| segment.account.as_deref() == Some(id))?
                 .from;
-            Some((id.to_string(), at))
+            Some((id.to_string(), seatswap_core::history::reset_minute(at)))
         }
     }
 }
@@ -1864,6 +1866,33 @@ mod tests {
         assert_eq!(planned.get("ac"), Some(&(now + Duration::hours(1))));
         assert_eq!(planned.get("lb"), Some(&(now + Duration::hours(2))));
         assert!(!planned.contains_key("pr"));
+    }
+
+    #[test]
+    fn planned_rounds_sub_minute_ticks_to_a_stable_minute() {
+        let first = utc("2026-11-10T12:34:05.123456Z");
+        let second = utc("2026-11-10T12:34:51.987654Z");
+        let make_plan = |from: DateTime<Utc>| Plan {
+            segments: vec![Segment {
+                account: Some("ac".to_string()),
+                from,
+                to: from + Duration::hours(1),
+            }],
+            blocked_usd: 0.0,
+            switches: 1,
+            left_at_reset: BTreeMap::new(),
+            full_at: BTreeMap::new(),
+            full_by: BTreeMap::new(),
+        };
+        let expected = utc("2026-11-10T12:35:00Z");
+        assert_eq!(
+            burn_text::planned(&make_plan(first), Some("pr")).get("ac"),
+            Some(&expected)
+        );
+        assert_eq!(
+            burn_text::planned(&make_plan(second), Some("pr")).get("ac"),
+            Some(&expected)
+        );
     }
 
     #[test]

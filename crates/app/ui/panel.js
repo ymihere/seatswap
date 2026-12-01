@@ -355,15 +355,104 @@ function cardTagData(view) {
   return null;
 }
 
+function viewForKey(view) {
+  if (!isObject(view) || usageAgeShown(view)) return view;
+  const copy = Object.assign({}, view);
+  copy.fetchedAt = null;
+  return copy;
+}
+
 function cardKey(view) {
   return JSON.stringify({
-    view,
+    view: viewForKey(view),
     active: viewIsActive(view),
-    tag: cardTagData(view),
     ageShown: usageAgeShown(view),
     daysLeft: loginDaysLeft(view),
     error: state.errors.accounts[view.id] || null,
   });
+}
+
+// Update an existing card's `next · about HH:MM` / `waiting · latest HH:MM`
+// pill in place so minute ticks never tear down the card or flash the pill
+// blank while `time_texts` is in flight.
+function updateCardTag(card, view) {
+  const metaRow = card.querySelector(".card-meta-row");
+  if (!metaRow) return;
+  const existing = metaRow.querySelector(".card-tag");
+  const tag = cardTagData(view);
+  if (!tag) {
+    if (existing) existing.remove();
+    return;
+  }
+  if (tag.kind === "next" && existing && existing.classList.contains("next")) {
+    const timeSpan = existing.querySelector("[data-time]");
+    if (timeSpan) {
+      if (timeSpan.getAttribute("data-time") !== tag.at) {
+        timeSpan.setAttribute("data-time", tag.at);
+      }
+      return;
+    }
+  }
+  if (
+    tag.kind === "waiting" &&
+    typeof tag.latest === "string" &&
+    existing &&
+    existing.classList.contains("waiting")
+  ) {
+    const timeSpan = existing.querySelector("[data-time]");
+    if (timeSpan) {
+      if (timeSpan.getAttribute("data-time") !== tag.latest) {
+        timeSpan.setAttribute("data-time", tag.latest);
+      }
+      return;
+    }
+  }
+  const nextTag = renderCardTag(view);
+  if (existing && nextTag) {
+    metaRow.replaceChild(nextTag, existing);
+  } else if (nextTag) {
+    metaRow.appendChild(nextTag);
+  } else if (existing) {
+    existing.remove();
+  }
+}
+
+// Keep previous displayed time text on a rebuilt card for any uncached slot
+// until `updateTimes` returns, so newly rolled timestamps never flash blank.
+function carryCardTimeTexts(oldCard, newCard) {
+  if (!oldCard || !newCard) return;
+  const copySlot = (selector) => {
+    const oldSpan = oldCard.querySelector(selector);
+    const newSpan = newCard.querySelector(selector);
+    if (
+      oldSpan &&
+      newSpan &&
+      newSpan.textContent === "" &&
+      oldSpan.textContent !== "" &&
+      oldSpan.getAttribute("data-time-style") === newSpan.getAttribute("data-time-style")
+    ) {
+      newSpan.textContent = oldSpan.textContent;
+    }
+  };
+  copySlot(".card-week-left [data-time]");
+  copySlot(".card-tag [data-time]");
+  copySlot(".card-meta [data-time]");
+
+  const oldRows = new Map();
+  for (const row of oldCard.querySelectorAll(".usage-row")) {
+    const name = row.querySelector(".usage-name");
+    const reset = row.querySelector(".reset-time[data-time]");
+    if (name && reset && reset.textContent !== "") {
+      oldRows.set(name.textContent, reset.textContent);
+    }
+  }
+  for (const row of newCard.querySelectorAll(".usage-row")) {
+    const name = row.querySelector(".usage-name");
+    const reset = row.querySelector(".reset-time[data-time]");
+    if (name && reset && reset.textContent === "" && oldRows.has(name.textContent)) {
+      reset.textContent = oldRows.get(name.textContent);
+    }
+  }
 }
 
 function syncCardList(container, nextNodes) {
@@ -471,8 +560,11 @@ function renderMain(options) {
       if (node && state.cardKeys.get(view.id) === key) {
         node.dataset.index = String(index);
         node.classList.toggle("focused", view.id === state.cursorId);
+        updateCardTag(node, view);
       } else {
-        node = renderCard(view, index);
+        const nextNode = renderCard(view, index);
+        carryCardTimeTexts(node, nextNode);
+        node = nextNode;
         state.cardNodes.set(view.id, node);
         state.cardKeys.set(view.id, key);
       }
@@ -1353,7 +1445,7 @@ function renderProviders() {
   if (!section || !list) return;
   const views = providerViews();
   const nextKey = JSON.stringify({
-    views,
+    views: views.map(viewForKey),
     codexLogins: codexLogins(),
     ageShown: views.map(usageAgeShown),
     codexNote: state.codexNote || null,
@@ -2040,6 +2132,12 @@ function updateAge() {
 }
 
 function timeCacheKey(iso, style) {
+  if (style === "clock" || style === "countdown") {
+    const ms = Date.parse(iso);
+    if (Number.isFinite(ms)) {
+      return `${style}|${Math.ceil(ms / 60000)}`;
+    }
+  }
   return `${style}|${iso}`;
 }
 

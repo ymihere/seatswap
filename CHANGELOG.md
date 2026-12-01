@@ -6,6 +6,16 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.6.3] - 2026-12-01
+
+### Fixed
+
+- The pop-up's `next · about HH:MM` and `waiting · latest HH:MM` pills no longer flicker on every
+  engine tick: planned and waiting timestamps are rounded to the display minute (matching the clock
+  formatter) so snapshots deduplicate cleanly and `burn-next.json` is not rewritten every few
+  seconds, pills update in place without tearing down cards, fresh `fetchedAt` polls no longer
+  rebuild unchanged cards, and rebuilt cards carry forward existing time texts until refreshed.
+
 ## [1.6.2] - 2026-11-30
 
 ### Fixed
@@ -795,7 +805,8 @@ All notable changes to this project are documented here. The format follows
   starts later): it says so and shows the icon as soon as a tray appears; `seatswap panel` opens
   the pop-up meanwhile.
 
-[Unreleased]: https://github.com/ymihere/seatswap/compare/v1.6.2...HEAD
+[Unreleased]: https://github.com/ymihere/seatswap/compare/v1.6.3...HEAD
+[1.6.3]: https://github.com/ymihere/seatswap/compare/v1.6.2...v1.6.3
 [1.6.2]: https://github.com/ymihere/seatswap/compare/v1.6.1...v1.6.2
 [1.6.1]: https://github.com/ymihere/seatswap/compare/v1.6.0...v1.6.1
 [1.6.0]: https://github.com/ymihere/seatswap/compare/v1.5.5...v1.6.0

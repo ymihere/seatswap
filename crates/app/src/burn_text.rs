@@ -382,7 +382,9 @@ pub fn line(
 }
 
 #[cfg(feature = "gui")]
-/// The first future use of every other account, by account id.
+/// The first future use of every other account, by account id, rounded to the
+/// display minute (`reset_minute`, matching `format::format_reset_clock`) so
+/// sub-minute engine ticks do not churn the snapshot or re-render cards.
 pub fn planned(plan: &Plan, active: Option<&str>) -> BTreeMap<String, DateTime<Utc>> {
     let mut planned = BTreeMap::new();
     for segment in &plan.segments {
@@ -392,7 +394,9 @@ pub fn planned(plan: &Plan, active: Option<&str>) -> BTreeMap<String, DateTime<U
         if active == Some(id) {
             continue;
         }
-        planned.entry(id.to_string()).or_insert(segment.from);
+        planned
+            .entry(id.to_string())
+            .or_insert_with(|| seatswap_core::history::reset_minute(segment.from));
     }
     planned
 }
