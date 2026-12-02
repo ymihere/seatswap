@@ -738,8 +738,8 @@ from its cache, and prints one line.
 
 - **What it reads from Claude Code:** `workspace.current_dir`, `model.id`, `model.display_name`,
   `effort.level`, and `rate_limits.five_hour` and `.seven_day`, each with `used_percentage` and
-  `resets_at` in seconds since the epoch; for the feed it also reads `session_id` and
-  `cost.total_cost_usd`. Unknown keys are ignored. A missing key, or a `null`
+  `resets_at` in seconds since the epoch; for the feed it also reads `session_id`,
+  `cost.total_cost_usd` and the modification time of the file `transcript_path` names. Unknown keys are ignored. A missing key, or a `null`
   whole object such as `"five_hour": null`, is absent; a `null` inside a limit makes the whole
   payload malformed. Anything that is not a JSON object of this shape is treated as an empty
   payload: a malformed payload must not hide the line.
@@ -792,6 +792,14 @@ from its cache, and prints one line.
   without a `session_id`, one that is not a number, or one that is not a finite number of 0 or more
   is not stored, and `costProblem` names the session when it has one and gives the reason while the
   status line itself stays a line.
+- **When were the numbers read?** A session hands the status line the numbers of its last answer
+  for as long as it runs, also while it sits idle for hours. The feed's `at` is therefore the time
+  the session last answered, read as the last write of its transcript (the payload's
+  `transcript_path`), never the time the command ran. A payload with `rate_limits` but no
+  `transcript_path`, or whose transcript's time cannot be read, writes no feed and the line says why.
+  (Until 1.6.4 `at` was the time the command ran: after a plan extension set the week back to 0 %
+  without moving its reset, idle sessions kept feeding the old, higher week, which the "not lower"
+  rule below let win over every poll.)
 - **Which account do the numbers belong to?** The payload does not name the account. A session
   that has not sent a request since a switch still carries the old account's numbers. The numbers
   are therefore accepted only for the one stored account whose cached weekly reset is within 60
@@ -805,7 +813,9 @@ from its cache, and prints one line.
   whose reset is at or before the feed's `at` is ignored, so a window that has already ended cannot
   come back after a poll replaced it. The weekly
   percent follows it only when it is not lower, and the weekly reset stays the cache's. Per-model
-  limits stay the cache's. The polls stay as they are: they bring the per-model limits and the
+  limits stay the cache's. The line itself shows the payload's numbers by the same rule
+  (`feed::merged_for`): only for the account they belong to and only when they are newer than that
+  account's last poll and last feed, so an idle session's older numbers never show over a poll. The polls stay as they are: they bring the per-model limits and the
   inactive accounts.
 - **Effect:** the active account's numbers are seconds old instead of up to 2 minutes, without an
   extra request to Anthropic; auto-burn sees 100 % sooner. With `statuslineFeed` off the command
@@ -1782,7 +1792,10 @@ first reading. A history whose accounts were all removed since stays on show.
   early reset splits one, and two ordinary windows can share a week — and each is placed by its own
   midpoint. Every statistics page reads this one shared list.
 - **A running window.** Each account's weekly window that runs now is the one of its newest weekly
-  reading whose reset still lies ahead. It starts seven days before that reset; its use so far is
+  reading whose reset still lies ahead. It starts seven days before that reset, or where a window an
+  early reset cut short inside those seven days ended (a plan extended mid-week sets the week back
+  to 0 % and keeps the reset time: the work before the reset stays in the finished window and is not
+  counted again in the running one); its use so far is
   the newest reading minus `from`, the reading a reset began it at. It is placed by its midpoint
   like a finished window, so it never moves to another week when it ends; that midpoint can lie in
   last week or next week. A page counts it where it shows the range's windows: it offers one week's
@@ -2707,6 +2720,8 @@ apply to the past too, because the history stores the repository's identity, not
   error naming the file, shown in Settings. It is never written or created, and nothing it holds is
   sent anywhere.
 - Every write to Claude Code's files is atomic (temp file + rename) and keeps the original file mode;
+  a temp file a killed writer left behind (Claude Code stops a status line command that still runs)
+  is removed by the next write of the same file once it is older than 10 minutes;
   a file that is a symbolic link stays a link and its target is rewritten.
 - The status line reads Claude Code's JSON, seatswap's settings and its usage cache; its only write
   is `<data folder>/feed.json` (mode 0600), plus `<data folder>/statusline-keys.json` while a

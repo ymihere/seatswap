@@ -1657,6 +1657,31 @@ impl Valuer {
         Ok(())
     }
 
+    /// A running window's start: `start`, or the end of the account's latest
+    /// finished window of `kind` that ended inside `start .. end`. An early
+    /// reset that keeps the reset time (a plan extended mid-week sets the week
+    /// back to 0 % and leaves its reset where it was) ends one window and
+    /// starts the next with the same `end`; the new window begins where the
+    /// old one ended, so the two never hold the same work. The finished
+    /// windows are all in before the first reading ([`Valuer::build`]).
+    fn after_early_reset(
+        &self,
+        account: &AccountRef,
+        kind: &LimitKind,
+        start: DateTime<Utc>,
+        end: DateTime<Utc>,
+    ) -> DateTime<Utc> {
+        self.account_windows
+            .get(account)
+            .into_iter()
+            .flatten()
+            .map(|index| &self.windows[*index])
+            .filter(|window| window.finished && window.kind == *kind)
+            .map(|window| window.end)
+            .filter(|finished_end| start < *finished_end && *finished_end < end)
+            .fold(start, DateTime::max)
+    }
+
     fn sample_window(&mut self, sample: &Sample) -> Result<(), MoneyError> {
         for limit in &sample.l {
             let month = is_month_kind(&limit.k);
@@ -1671,6 +1696,7 @@ impl Valuer {
             } else {
                 end - Duration::days(7)
             };
+            let start = self.after_early_reset(&sample.account, &limit.k, start, end);
             let index = self.window_index(&sample.account, &limit.k, start, end);
             let window = &mut self.windows[index];
             if window.finished {
@@ -1756,7 +1782,8 @@ impl Valuer {
     /// the readings opened before an early reset that moved the reset time has
     /// an older newest reading than the window after the reset, so it is never
     /// taken for the running one. The record's `start` is seven days
-    /// before `end`, `final` the newest reading's percent, `from` the reading a
+    /// before `end`, or the end of a window an early reset cut short inside
+    /// those seven days ([`Valuer::after_early_reset`]), `final` the newest reading's percent, `from` the reading a
     /// reset began it at (the `from` its use is counted with), `lastSample` that
     /// reading's time; it has no `lost` (nothing expired yet) and is no reset.
     /// Sorted by end, then account.
@@ -5807,6 +5834,84 @@ pub(crate) mod tests {
         assert!(
             (value - expected).abs() < 1e-9,
             "the record's subscription uses 15 %, got {value} instead of {expected}"
+        );
+    }
+
+    /// A plan extended mid-week: the week went from 51 % back to 0 % and kept
+    /// its reset. The running window starts where the cut-short one ended, so
+    /// work from before the reset stays in the finished window and is not
+    /// counted again in the running one (the This-week card's week).
+    #[test]
+    fn a_running_week_after_an_early_reset_starts_at_the_reset() {
+        let dir = tempdir().expect("tempdir");
+        let history = HistoryDir::at(dir.path(), "atlas");
+        let reset_at = utc("2026-12-07T16:00:00Z");
+        let before = utc("2026-12-02T12:47:03Z");
+        let reset_reading = utc("2026-12-02T13:02:03Z");
+        let later = utc("2026-12-02T22:16:35Z");
+        history
+            .append(&live(utc("2026-11-30T00:00:00Z"), Some(ac())))
+            .expect("a live event");
+        history
+            .append(&price_changed(
+                utc("2026-11-06T00:00:00Z"),
+                Some(140.0),
+                Some("EUR"),
+            ))
+            .expect("the account's price");
+        for (at, percent) in [(before, 51.0), (reset_reading, 0.0), (later, 10.0)] {
+            history
+                .append(&weekly_sample(at, reset_at, percent))
+                .expect("a weekly sample");
+        }
+        let mut cut_short = weekly_window(reset_at - Duration::days(7), reset_reading, 51.0);
+        cut_short.reset = true;
+        cut_short.last_sample = before;
+        history.append(&cut_short).expect("the cut-short window");
+        let early = token(before, "claude-opus-5-5", 1_000_000, 0, 0, 0);
+        let late = token(later, "claude-opus-5-5", 1_000_000, 0, 0, 0);
+        history
+            .append(&early)
+            .expect("a token record before the reset");
+        history
+            .append(&late)
+            .expect("a token record after the reset");
+
+        let valuer = Valuer::build(
+            &history,
+            &range("2026-11-30T00:00:00Z", "2026-12-03T00:00:00Z"),
+            &priced_prices(utc("2026-11-01T00:00:00Z")),
+            &empty_fx(),
+            &settings_eur(),
+            &[account_with_price(Some(140.0))],
+            &[],
+            &RefCell::new(Vec::new()),
+        )
+        .expect("a valuer");
+
+        let running = valuer.running_windows(utc("2026-12-02T22:20:00Z"));
+        assert_eq!(running.len(), 1);
+        assert_eq!(running[0].start, Some(reset_reading), "not 30 Nov 16:00");
+        assert_eq!(running[0].weekly_start(), reset_reading);
+        let open = valuer
+            .windows
+            .iter()
+            .find(|window| !window.finished && same_reset(window.end, reset_at))
+            .expect("the running window");
+        let finished = valuer
+            .windows
+            .iter()
+            .find(|window| window.finished)
+            .expect("the cut-short window");
+        assert!(
+            open.api_sum > 0.0 && finished.api_sum > 0.0,
+            "each window holds its own record: running {}, finished {}",
+            open.api_sum,
+            finished.api_sum
+        );
+        assert!(
+            (open.api_sum - finished.api_sum).abs() < 1e-9,
+            "one record each, not both in the running window"
         );
     }
 }

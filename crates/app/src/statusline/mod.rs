@@ -145,7 +145,7 @@ pub(crate) fn preview_payload(home: &std::path::Path) -> Payload {
 }
 
 /// The feed a payload carries: its 5 h and weekly numbers, its model, its
-/// session and that session's own cost, at `now`. `None` when the payload has no
+/// session and that session's own cost, read at `at` (see [`dated_feed`]). `None` when the payload has no
 /// `rate_limits` at all (before a session's first answer there is nothing to
 /// feed), or when it has no `seven_day`: a feed without a week cannot be matched
 /// to an account and would replace a complete `feed.json` with a partial one.
@@ -154,14 +154,14 @@ pub(crate) fn preview_payload(home: &std::path::Path) -> Payload {
 /// written with `cost_usd` `None` and a `cost_problem` naming the session and the
 /// reason (item 6), so `publish_feed` and `facts_from_source` read the one feed
 /// and the window's preview sees the same text.
-pub(crate) fn feed_from_payload(payload: &Payload, now: DateTime<Utc>) -> Option<Feed> {
+pub(crate) fn feed_from_payload(payload: &Payload, at: DateTime<Utc>) -> Option<Feed> {
     let limits = payload.rate_limits.as_ref()?;
     let seven_day = limits.seven_day.as_ref().and_then(feed_limit)?;
     let five_hour = limits.five_hour.as_ref().and_then(feed_limit);
     let session = payload_session(payload);
     let (cost_usd, cost_problem) = payload_cost(payload, session.as_deref());
     Some(Feed {
-        at: now,
+        at,
         five_hour,
         seven_day: Some(seven_day),
         model: payload.model.as_ref().and_then(|model| model.id.clone()),
@@ -169,6 +169,39 @@ pub(crate) fn feed_from_payload(payload: &Payload, now: DateTime<Utc>) -> Option
         cost_usd,
         cost_problem,
     })
+}
+
+/// The payload's feed, dated by when the session last answered: the last write
+/// of its transcript (`transcript_path`). An idle session keeps handing the
+/// status line its last answer's numbers, so the time the line runs says
+/// nothing about how old they are; dated by the transcript, numbers a poll has
+/// since replaced are recognised as older and never come back over it
+/// ([`feed::merged_for`]). `Ok(None)` when the payload has no week (no feed);
+/// a payload with a week whose transcript time cannot be read is an error,
+/// never a guessed time.
+pub(crate) fn dated_feed(payload: &Payload) -> Result<Option<Feed>, String> {
+    let has_week = payload
+        .rate_limits
+        .as_ref()
+        .is_some_and(|limits| limits.seven_day.is_some());
+    if !has_week {
+        return Ok(None);
+    }
+    Ok(feed_from_payload(payload, answered_at(payload)?))
+}
+
+/// When the session last answered: its transcript's modification time.
+fn answered_at(payload: &Payload) -> Result<DateTime<Utc>, String> {
+    let Some(serde_json::Value::String(path)) = payload.raw.get("transcript_path") else {
+        return Err(
+            "Claude Code's payload has rate limits but no transcript_path, so their time is unknown"
+                .to_string(),
+        );
+    };
+    std::fs::metadata(path)
+        .and_then(|metadata| metadata.modified())
+        .map(DateTime::<Utc>::from)
+        .map_err(|error| format!("cannot read the time of the transcript {path}: {error}"))
 }
 
 /// Claude Code's `session_id`: the session the payload's numbers come from.
@@ -228,22 +261,22 @@ fn feed_limit(limit: &RateLimit) -> Option<FeedLimit> {
     })
 }
 
-/// Write the payload's live numbers to `feed.json` when the setting is on, and
-/// tell a running tray app when it wrote. The status line calls this before it
-/// renders, so a failure becomes the line's `feed: <reason>`.
+/// Write the payload's live numbers ([`dated_feed`]) to `feed.json` when the
+/// setting is on, and tell a running tray app when it wrote. The status line
+/// calls this before it renders, so a failure becomes the line's
+/// `feed: <reason>`.
 pub(crate) fn publish_feed(
     app: &AppPaths,
     settings: &Settings,
-    payload: &Payload,
-    now: DateTime<Utc>,
+    feed: Option<&Feed>,
 ) -> Result<(), String> {
     if !settings.statusline_feed {
         return Ok(());
     }
-    let Some(feed) = feed_from_payload(payload, now) else {
+    let Some(feed) = feed else {
         return Ok(());
     };
-    if !feed::write_if_due(app, &feed)
+    if !feed::write_if_due(app, feed)
         .map_err(|error| format!("cannot write {}: {error}", app.feed_file().display()))?
     {
         return Ok(());
@@ -524,16 +557,18 @@ impl FactsSource for AccountsFacts<'_> {
             .get(account_id)
             .and_then(|entry| entry.usage.as_ref())?;
         // The payload's numbers are shown only when they belong to the live
-        // account. A fresh session that has not sent a request since a switch
-        // carries the old account's numbers; they are never printed under the
-        // new account's letters. Without a cache entry there is nothing to
-        // compare.
-        let belongs_to_live = feed.is_some_and(|feed| {
-            feed::account_for(feed, self.cache, &self.file.accounts).as_deref() == Some(account_id)
-        });
-        Some(match (feed, belongs_to_live) {
-            (Some(feed), true) => feed::merged(cached, feed),
-            _ => cached.clone(),
+        // account and are newer than its last poll, by the engine's own rule.
+        // A fresh session that has not sent a request since a switch carries
+        // the old account's numbers; they are never printed under the new
+        // account's letters. An idle session carries numbers a poll has since
+        // replaced; they never come back over it. Without a cache entry there
+        // is nothing to compare.
+        let merged = feed
+            .and_then(|feed| feed::merged_for(feed, self.cache, &self.file.accounts))
+            .filter(|(id, _)| id == account_id);
+        Some(match merged {
+            Some((_, usage)) => usage,
+            None => cached.clone(),
         })
     }
 
@@ -568,6 +603,7 @@ impl FactsSource for AccountsFacts<'_> {
 pub(crate) fn facts(
     app: &AppPaths,
     payload: &Payload,
+    feed: Option<&Feed>,
     file: &AccountsFile,
     live: &LiveState,
     cache: &UsageCache,
@@ -576,30 +612,28 @@ pub(crate) fn facts(
     now: DateTime<Utc>,
 ) -> Result<Facts, String> {
     let source = AccountsFacts { app, file, cache };
-    facts_from_source(&source, payload, live, home, user, now)
+    facts_from_source(&source, payload, feed, live, home, user, now)
 }
 
 /// The one builder of [`Facts`]. The command and the preview differ only in
-/// their [`FactsSource`].
+/// their [`FactsSource`] and in `feed`: the command's [`dated_feed`], none for
+/// the preview, whose snapshot is the engine's merged view already.
 pub(crate) fn facts_from_source<S: FactsSource>(
     source: &S,
     payload: &Payload,
+    feed: Option<&Feed>,
     live: &LiveState,
     home: &std::path::Path,
     user: String,
     now: DateTime<Utc>,
 ) -> Result<Facts, String> {
     let host = paths::host_name(source.host_name()).map_err(|error| error.to_string())?;
-    // The feed's numbers for the account. A cost that cannot be stored is the
-    // feed's own `cost_problem`, so the preview reads the same feed the status
-    // line writes instead of dropping the reason.
-    let feed = feed_from_payload(payload, now);
     let (account, shown, live_id) = match live {
         LiveState::Known { account_id } => {
             let account = source
                 .account(account_id)
                 .ok_or_else(|| format!("the live account {account_id} is not in accounts.json"))?;
-            let shown = source.usage(account_id, feed.as_ref());
+            let shown = source.usage(account_id, feed);
             (Some(account), shown, Some(account_id.as_str()))
         }
         LiveState::Unknown { .. } => (None, None, None),
@@ -912,9 +946,12 @@ mod tests {
             .as_bytes(),
         );
 
+        // Answered a minute after the poll: newer numbers, still not LB's.
+        let feed = feed_from_payload(&payload, now + chrono::Duration::minutes(1));
         let facts = facts(
             &app,
             &payload,
+            feed.as_ref(),
             &file,
             &LiveState::Known {
                 account_id: LB_ID.to_string(),
@@ -989,8 +1026,12 @@ mod tests {
             br#"{"session_id":"7c1e4b2a-9d3f-4e6a-b8c5-2f0a1d7e9b34","rate_limits":{"seven_day":{"used_percentage":48,"resets_at":1794790800}},"cost":{"total_cost_usd":-0.5}}"#,
         );
 
-        publish_feed(&app, &Settings::default(), &payload, now)
-            .expect("a bad cost does not cost the status line");
+        publish_feed(
+            &app,
+            &Settings::default(),
+            feed_from_payload(&payload, now).as_ref(),
+        )
+        .expect("a bad cost does not cost the status line");
         let stored = feed::read(&app)
             .expect("the feed file")
             .expect("the feed is written");
@@ -1043,6 +1084,107 @@ mod tests {
     }
 
     #[test]
+    fn the_feed_is_dated_by_the_sessions_transcript() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let answered = at("2026-12-02T12:40:12Z");
+        let payload = parse(&crate::test_support::with_transcript(
+            README_PAYLOAD,
+            tmp.path(),
+            answered,
+        ));
+
+        let feed = dated_feed(&payload)
+            .expect("a transcript time")
+            .expect("a feed");
+
+        assert_eq!(feed.at, answered, "the answer's time, not the line's");
+    }
+
+    #[test]
+    fn numbers_without_a_transcript_time_are_an_error() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let error = dated_feed(&parse(README_PAYLOAD.as_bytes()))
+            .expect_err("no transcript_path: the time is unknown");
+        assert!(error.contains("transcript_path"), "{error}");
+
+        let mut gone: serde_json::Value =
+            serde_json::from_str(README_PAYLOAD).expect("the payload");
+        let missing = tmp
+            .path()
+            .join("7c1e4b2a-9d3f-4e6a-b8c5-2f0a1d7e9b34.jsonl");
+        gone["transcript_path"] = serde_json::Value::String(missing.display().to_string());
+        let error = dated_feed(&parse(gone.to_string().as_bytes()))
+            .expect_err("a transcript that is not there has no time");
+        assert!(error.contains("cannot read the time"), "{error}");
+    }
+
+    #[test]
+    fn a_payload_without_a_week_needs_no_transcript() {
+        let payload = parse(
+            br#"{"rate_limits":{"five_hour":{"used_percentage":12,"resets_at":1794490200}}}"#,
+        );
+
+        assert_eq!(dated_feed(&payload), Ok(None));
+        assert_eq!(dated_feed(&parse(b"{}")), Ok(None));
+    }
+
+    /// A plan extended mid-week: the week went back to 0 % without its reset
+    /// moving, and the poll reads 10 %. An idle session last answered before the
+    /// extension and still hands the status line 47 % for the same window; the
+    /// line shows the poll's 10 %, as Claude Code's `/usage` does.
+    #[test]
+    fn an_idle_sessions_older_numbers_are_not_shown_over_the_poll() {
+        let now = at("2026-12-02T22:19:25.967083Z");
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let app = AppPaths::at(&tmp.path().join("data"));
+        let week_reset = at("2026-12-07T15:59:59.947281Z");
+        let session_reset = at("2026-12-03T00:10:00Z");
+        let mut file = AccountsFile::default();
+        file.accounts.push(account(AC_ID, "AC", AC_UUID));
+        let mut cache = UsageCache::default();
+        cache.entries.insert(
+            AC_ID.to_string(),
+            CacheEntry {
+                usage: Some(usage(23.0, 10.0, week_reset)),
+                fetched_at: Some(now - chrono::Duration::minutes(2)),
+                ..CacheEntry::default()
+            },
+        );
+        let idle = format!(
+            r#"{{"model":{{"id":"claude-opus-5-5","display_name":"Opus 5.5"}},"rate_limits":{{"five_hour":{{"used_percentage":23,"resets_at":{}}},"seven_day":{{"used_percentage":47,"resets_at":{}}}}}}}"#,
+            session_reset.timestamp(),
+            at("2026-12-07T16:00:00Z").timestamp()
+        );
+        let payload = parse(&crate::test_support::with_transcript(
+            &idle,
+            tmp.path(),
+            at("2026-12-02T12:40:12Z"),
+        ));
+        let feed = dated_feed(&payload).expect("a transcript time");
+
+        let facts = facts(
+            &app,
+            &payload,
+            feed.as_ref(),
+            &file,
+            &LiveState::Known {
+                account_id: AC_ID.to_string(),
+            },
+            &cache,
+            std::path::Path::new("/home/sam"),
+            "sam".to_string(),
+            now,
+        )
+        .expect("the facts of the live account");
+
+        assert_eq!(
+            facts.week.as_ref().expect("AC's week").percent,
+            10.0,
+            "the poll's week, not the idle session's"
+        );
+    }
+
+    #[test]
     fn the_live_accounts_feed_is_shown_merged() {
         let now = at("2026-11-14T14:00:00.336716Z");
         let tmp = tempfile::tempdir().expect("tempdir");
@@ -1069,10 +1211,13 @@ mod tests {
             )
             .as_bytes(),
         );
+        // The session answered a minute after the poll.
+        let feed = feed_from_payload(&payload, now + chrono::Duration::minutes(1));
 
         let facts = facts(
             &app,
             &payload,
+            feed.as_ref(),
             &file,
             &LiveState::Known {
                 account_id: AC_ID.to_string(),
@@ -1126,6 +1271,7 @@ mod tests {
         let facts = facts(
             &app,
             &payload,
+            None,
             &file,
             &LiveState::Known {
                 account_id: AC_ID.to_string(),
@@ -1180,6 +1326,7 @@ mod tests {
         let facts = facts(
             &app,
             &payload,
+            None,
             &file,
             &LiveState::Known {
                 account_id: AC_ID.to_string(),
@@ -1205,8 +1352,11 @@ mod tests {
         publish_feed(
             &app,
             &settings,
-            &parse(README_PAYLOAD.as_bytes()),
-            at("2026-11-14T14:00:00.336716Z"),
+            feed_from_payload(
+                &parse(README_PAYLOAD.as_bytes()),
+                at("2026-11-14T14:00:00.336716Z"),
+            )
+            .as_ref(),
         )
         .expect("the setting simply writes nothing");
 

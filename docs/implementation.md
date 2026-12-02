@@ -157,6 +157,9 @@ pub enum Access { Private /* Unix 0600 */, Shared /* Unix 0644 */ }
 /// open a folder as a file), and the rename is retried while it fails with OS error 5 or 32
 /// (another program holds the target open without delete sharing): 10 ms, doubling up to
 /// 200 ms, for at most 2 s, then the last OS error. Any error removes the temp file.
+/// After a successful write, the temp files of earlier writes to the same file (the names
+/// temp_path makes) older than STALE_TEMP_AGE (10 min) are removed, best effort: a writer
+/// killed before its rename cannot clean up.
 pub fn write_atomic(path: &Path, bytes: &[u8], access_if_new: Access) -> io::Result<()>;
 
 /// Append `line` plus '\n' as one write to `path` (created with `access_if_new` when
@@ -1606,7 +1609,14 @@ pub fn account_for(feed: &Feed, cache: &UsageCache, accounts: &[Account]) -> Opt
 /// reset is at or before feed.at; the weekly percent when it is not lower. The week's reset,
 /// per-model limits and flags stay.
 pub fn merged(usage: &Usage, feed: &Feed) -> Usage;
+/// account_for, then merged into that account's cached usage, when feed.at is later than the
+/// entry's fetched_at and fed_at; None otherwise or without cached usage. The one rule
+/// Engine::apply_feed and the status line's facts both use.
+pub fn merged_for(feed: &Feed, cache: &UsageCache, accounts: &[Account]) -> Option<(String, Usage)>;
 ```
+
+`Feed.at` is when Claude Code got the numbers: the last write of the session's transcript, not the
+time the status line ran (an idle session keeps handing out its last answer's numbers).
 
 `feed.json` is the shape above. `AppPaths::feed_file()` is `<data_dir>/feed.json`. The status line
 writes it; the tray app only reads it.
@@ -2016,8 +2026,8 @@ impl<R: Remote> Engine<R> {
 }
 ```
 
-`apply_feed` matches the feed's account with `feed::account_for`, ignores a feed at or before the
-entry's `fetched_at` or `fed_at`, merges with `feed::merged`, writes the cache and, through the
+`apply_feed` takes `feed::merged_for` (the feed's account, ignoring a feed at or before the
+entry's `fetched_at` or `fed_at`), and when that changes the reading writes the cache and, through the
 recorder, one `Sample` with `src: statusline`. `AccountView.fetched_at` is the later of
 `fetched_at` and `fed_at`. `PollReason::Stale` polls only an account whose last reading or attempt
 is older than `FRESH_MIN`; the interval timer is not used for it. `NEAR_FULL_POLL_SECS` replaces
@@ -2034,10 +2044,14 @@ pub(crate) struct Effort { level: Option<String> }
 pub(crate) struct RateLimits { five_hour: Option<RateLimit>, seven_day: Option<RateLimit> }
 pub(crate) struct RateLimit { used_percentage: f64, resets_at: i64 }
 pub(crate) fn parse(stdin: &[u8]) -> Payload;                 // any parse error → Payload::default()
-pub(crate) fn feed_from_payload(payload: &Payload, now: DateTime<Utc>) -> Option<Feed>;
-pub(crate) fn publish_feed(app: &AppPaths, settings: &Settings, payload: &Payload,
-                           now: DateTime<Utc>) -> Result<(), String>;
-pub(crate) fn facts(app: &AppPaths, payload: &Payload, file: &AccountsFile, live: &LiveState,
+pub(crate) fn feed_from_payload(payload: &Payload, at: DateTime<Utc>) -> Option<Feed>;
+/// feed_from_payload at the transcript's modification time (payload `transcript_path`); Ok(None)
+/// without a seven_day; Err when the payload has one but the transcript's time cannot be read.
+pub(crate) fn dated_feed(payload: &Payload) -> Result<Option<Feed>, String>;
+pub(crate) fn publish_feed(app: &AppPaths, settings: &Settings,
+                           feed: Option<&Feed>) -> Result<(), String>;
+pub(crate) fn facts(app: &AppPaths, payload: &Payload, feed: Option<&Feed>, file: &AccountsFile,
+                    live: &LiveState,
                     cache: &UsageCache, home: &Path, user: String,
                     now: DateTime<Utc>) -> Result<Facts, String>;
 
@@ -2059,8 +2073,10 @@ pub(crate) fn git_branch(cwd: &Path) -> Option<String>;
 pub(crate) fn terminal_width() -> Option<u16>;
 ```
 
-`facts` shows the payload's numbers only when the feed belongs to the live account; without a
-matching feed it shows the cache. `burn_next` comes from `burn_next::read(app, now)` mapped through
+The command computes `dated_feed` once and hands it to `publish_feed` and `facts` (the window's
+preview passes `None`). `facts` shows the payload's numbers only through `feed::merged_for` for the
+live account: the feed belongs to it and is newer than its last poll and feed; otherwise it shows
+the cache. `burn_next` comes from `burn_next::read(app, now)` mapped through
 the stored accounts to their abbreviations: a missing file, an unknown account id or an old `written`
 is `None`, and an unreadable file is the line's error. `publish_feed` does nothing when
 `statusline_feed` is off or the payload

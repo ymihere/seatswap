@@ -12,6 +12,11 @@
 //! rename is retried briefly while another program holds the target open. An
 //! append is one write of every line and its newline, then fsynced; a new file
 //! gets the mode of `access_if_new`, an existing one keeps its mode.
+//!
+//! A writer that is killed between making its temp file and the rename (Claude
+//! Code stops a status line command that is still running) cannot clean up; the
+//! next successful write of the same file removes that file's temp files older
+//! than [`STALE_TEMP_AGE`], which no running write can still own.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -39,6 +44,10 @@ impl Access {
         }
     }
 }
+
+/// A temp file of a write this old is a killed writer's: a write takes
+/// milliseconds, so no running write can still own it.
+const STALE_TEMP_AGE: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
 /// How long a rename over a file another program holds open is retried (Windows).
 #[cfg(windows)]
@@ -94,7 +103,45 @@ pub fn write_atomic(path: &Path, bytes: &[u8], access_if_new: Access) -> io::Res
     if result.is_err() {
         let _ = fs::remove_file(&tmp);
     }
+    if result.is_ok() {
+        remove_stale_temps(&target);
+    }
     result
+}
+
+/// Remove the temp files of writes to `target` that a killed writer left
+/// behind: the names [`temp_path`] makes for `target`, last written more than
+/// [`STALE_TEMP_AGE`] ago. Cleaning is best effort after a write that
+/// succeeded: a folder that cannot be listed or a file another writer removed
+/// first changes nothing, and the write is not failed for it.
+fn remove_stale_temps(target: &Path) {
+    let (Some(dir), Some(name)) = (target.parent(), target.file_name()) else {
+        return;
+    };
+    let dir = if dir.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        dir
+    };
+    let prefix = format!(".{}.seatswap-tmp-", name.to_string_lossy());
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let now = std::time::SystemTime::now();
+    for entry in entries.flatten() {
+        if !entry.file_name().to_string_lossy().starts_with(&prefix) {
+            continue;
+        }
+        let stale = entry
+            .metadata()
+            .and_then(|metadata| metadata.modified())
+            .ok()
+            .and_then(|modified| now.duration_since(modified).ok())
+            .is_some_and(|age| age > STALE_TEMP_AGE);
+        if stale {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
 }
 
 /// The file a write to `path` must replace: `path` when it is not a symbolic
@@ -408,6 +455,48 @@ mod tests {
         write_atomic(&p, b"{\"version\":1}", Access::Private).unwrap();
         assert_eq!(fs::read(&p).unwrap(), b"{\"version\":1}");
         assert_eq!(names_in(tmp.path()), vec!["accounts.json"]);
+    }
+
+    /// A writer killed before its rename leaves its temp file; the next write
+    /// of the same file removes the old ones, keeps one a running write may
+    /// still own, and leaves other files' temp files alone.
+    #[test]
+    fn a_write_removes_the_temp_files_of_killed_writers() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path().join("feed.json");
+        let old = filetime::FileTime::from_system_time(
+            std::time::SystemTime::now() - std::time::Duration::from_secs(3600),
+        );
+        let killed = tmp
+            .path()
+            .join(".feed.json.seatswap-tmp-1131026-1b757df1055f");
+        let killed_full = tmp
+            .path()
+            .join(".feed.json.seatswap-tmp-1131113-1fb25ce57708");
+        let running = tmp
+            .path()
+            .join(".feed.json.seatswap-tmp-2219487-261560c4bfc9");
+        let other = tmp
+            .path()
+            .join(".google.json.seatswap-tmp-79496-5756cc4f87ce");
+        fs::write(&killed, b"").unwrap();
+        fs::write(&killed_full, b"{\"at\":\"2026-11-30T23:30:00Z\"}").unwrap();
+        fs::write(&running, b"").unwrap();
+        fs::write(&other, b"").unwrap();
+        for path in [&killed, &killed_full, &other] {
+            filetime::set_file_mtime(path, old).unwrap();
+        }
+
+        write_atomic(&p, b"{}", Access::Private).unwrap();
+
+        assert_eq!(
+            names_in(tmp.path()),
+            vec![
+                ".feed.json.seatswap-tmp-2219487-261560c4bfc9",
+                ".google.json.seatswap-tmp-79496-5756cc4f87ce",
+                "feed.json",
+            ]
+        );
     }
 
     #[test]

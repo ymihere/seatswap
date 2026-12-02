@@ -6,6 +6,23 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.6.4] - 2026-12-02
+
+### Fixed
+
+- The status line and the tray app no longer show an older week over a fresh poll. A Claude Code
+  session keeps handing the status line the numbers of its last answer while it sits idle; they
+  were dated by the time the status line ran, so after a plan extension set the week back to 0 %
+  without moving its reset, idle sessions kept putting the old, higher week (47 % instead of 10 %)
+  back into the cache and onto every status line. The feed is now dated by the session's last
+  answer (its transcript's last write), and the tray app and the status line use one rule: a
+  session's numbers count only when they are newer than the account's last poll.
+- Statistics: after an early reset that keeps the reset time, the running week starts at the reset,
+  not seven days before it. The This-week card no longer counts the work from before the reset a
+  second time against the new week's use.
+- Temp files of `feed.json` and `google.json` that a killed status line command left in the data
+  folder are removed by the next write once they are older than 10 minutes.
+
 ## [1.6.3] - 2026-12-01
 
 ### Fixed
@@ -805,7 +822,8 @@ All notable changes to this project are documented here. The format follows
   starts later): it says so and shows the icon as soon as a tray appears; `seatswap panel` opens
   the pop-up meanwhile.
 
-[Unreleased]: https://github.com/ymihere/seatswap/compare/v1.6.3...HEAD
+[Unreleased]: https://github.com/ymihere/seatswap/compare/v1.6.4...HEAD
+[1.6.4]: https://github.com/ymihere/seatswap/compare/v1.6.3...v1.6.4
 [1.6.3]: https://github.com/ymihere/seatswap/compare/v1.6.2...v1.6.3
 [1.6.2]: https://github.com/ymihere/seatswap/compare/v1.6.1...v1.6.2
 [1.6.1]: https://github.com/ymihere/seatswap/compare/v1.6.0...v1.6.1

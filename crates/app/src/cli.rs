@@ -691,7 +691,10 @@ fn statusline_line(cli: &Cli, stdin: &[u8], now: DateTime<Utc>) -> Result<String
     if let Some(line) = statusline::google_line(&app, &payload, now)? {
         return Ok(line);
     }
-    if let Err(reason) = statusline::publish_feed(&app, &file.settings, &payload, now) {
+    // One dated feed for the file and the line: the numbers dated by the
+    // session's last answer, so an idle session's older numbers lose to a poll.
+    let feed = statusline::dated_feed(&payload).map_err(|reason| format!("feed: {reason}"))?;
+    if let Err(reason) = statusline::publish_feed(&app, &file.settings, feed.as_ref()) {
         return Err(format!("feed: {reason}"));
     }
     let paths = resolve_paths(
@@ -706,6 +709,7 @@ fn statusline_line(cli: &Cli, stdin: &[u8], now: DateTime<Utc>) -> Result<String
     let facts = statusline::facts(
         &app,
         &payload,
+        feed.as_ref(),
         &file,
         &live,
         &cache,
@@ -3497,7 +3501,11 @@ pub(crate) mod tests {
         fixture.add_account(0);
         let app = AppPaths::at(&fixture.data_dir);
         let now = Utc::now();
-        let payload = statusline::README_PAYLOAD.as_bytes();
+        let payload = &crate::test_support::with_transcript(
+            statusline::README_PAYLOAD,
+            &fixture.home,
+            now,
+        )[..];
 
         let line_without_recording =
             statusline_output(&fixture.cli(Command::Statusline), payload, now);
@@ -3537,10 +3545,11 @@ pub(crate) mod tests {
         };
         store.save(&file).expect("the empty layout");
 
+        let now = Utc::now();
         let line = statusline_output(
             &fixture.cli(Command::Statusline),
-            statusline::README_PAYLOAD.as_bytes(),
-            Utc::now(),
+            &crate::test_support::with_transcript(statusline::README_PAYLOAD, &fixture.home, now),
+            now,
         );
 
         assert_eq!(line, "");

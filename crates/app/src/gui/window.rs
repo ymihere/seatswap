@@ -1288,6 +1288,7 @@ pub(crate) fn statusline_preview(
             app: &state.app,
         },
         &payload,
+        None,
         &live_state_of(&snapshot.live),
         state.claude.home(),
         paths::user_name()?,

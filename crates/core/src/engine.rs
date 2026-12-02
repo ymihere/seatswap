@@ -421,7 +421,8 @@ impl<R: Remote> Engine<R> {
 
     /// Merge the status line's numbers into the cache entry of the account they
     /// belong to (spec §5.3), when `feed.at` is later than both that entry's
-    /// `fetched_at` and `fed_at` and [`feed::merged`] changes the reading.
+    /// `fetched_at` and `fed_at` ([`feed::merged_for`]) and the merge changes
+    /// the reading.
     /// Only then does it move `fed_at`, save the cache and record the merged
     /// reading as a sample with [`Source::Statusline`], through the same
     /// recorder the poll uses; a history error becomes the account's
@@ -433,28 +434,19 @@ impl<R: Remote> Engine<R> {
         _now: DateTime<Utc>,
     ) -> Result<Option<String>, EngineError> {
         let file = self.store.load()?;
-        let Some(id) = feed::account_for(feed, &self.cache, &file.accounts) else {
+        let Some((id, merged)) = feed::merged_for(feed, &self.cache, &file.accounts) else {
             return Ok(None);
         };
         let Some(account) = file.find(&id) else {
             return Ok(None);
         };
-        let Some(entry) = self.cache.entries.get(&id) else {
-            return Ok(None);
-        };
-        if entry
-            .fetched_at
-            .is_some_and(|fetched_at| feed.at <= fetched_at)
-            || entry.fed_at.is_some_and(|fed_at| feed.at <= fed_at)
-        {
-            return Ok(None);
-        }
-        let Some(usage) = entry.usage.clone() else {
-            return Ok(None);
-        };
-
-        let merged = feed::merged(&usage, feed);
-        if merged == usage {
+        let unchanged = self
+            .cache
+            .entries
+            .get(&id)
+            .and_then(|entry| entry.usage.as_ref())
+            == Some(&merged);
+        if unchanged {
             return Ok(None);
         }
         let account_ref = AccountRef::of(account);

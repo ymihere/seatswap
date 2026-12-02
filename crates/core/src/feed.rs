@@ -6,6 +6,11 @@
 //! whose weekly reset the numbers belong to. A session that has not sent a
 //! request since a switch still carries the old account's numbers, so matching
 //! by the weekly reset is what keeps them off the new account.
+//!
+//! A session also keeps handing its last answer's numbers to the status line
+//! while it sits idle, so a feed is dated by when the session last answered
+//! (its transcript's last write), never by when the status line ran: numbers
+//! older than the account's last poll are not merged ([`merged_for`]).
 
 use std::fs;
 use std::io;
@@ -48,6 +53,8 @@ pub struct FeedLimit {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Feed {
+    /// When Claude Code got these numbers: the session's transcript's last
+    /// write, not the time the status line ran.
     pub at: DateTime<Utc>,
     pub five_hour: Option<FeedLimit>,
     pub seven_day: Option<FeedLimit>,
@@ -170,6 +177,27 @@ pub fn account_for(feed: &Feed, cache: &UsageCache, accounts: &[Account]) -> Opt
         found = Some(account.id.as_str());
     }
     found.map(str::to_string)
+}
+
+/// The account the feed belongs to ([`account_for`]) and its cached usage with
+/// the feed merged in ([`merged`]), when the feed is newer than both that
+/// account's last poll (`fetched_at`) and its last feed (`fed_at`). `None` when
+/// no account matches, the account has no cached usage, or the feed is not
+/// newer: an idle session's numbers that a poll has since replaced must never
+/// come back over it. The one rule the engine and the status line both use.
+pub fn merged_for(
+    feed: &Feed,
+    cache: &UsageCache,
+    accounts: &[Account],
+) -> Option<(String, Usage)> {
+    let id = account_for(feed, cache, accounts)?;
+    let entry = cache.entries.get(&id)?;
+    let older = |time: Option<DateTime<Utc>>| time.is_some_and(|time| feed.at <= time);
+    if older(entry.fetched_at) || older(entry.fed_at) {
+        return None;
+    }
+    let usage = merged(entry.usage.as_ref()?, feed);
+    Some((id, usage))
 }
 
 /// `usage` with the session and weekly-all numbers taken from the feed when
@@ -404,6 +432,77 @@ mod tests {
         );
 
         assert_eq!(account_for(&numbers, &cache, &accounts), None);
+    }
+
+    /// A plan extended mid-week: Anthropic set the week back to 0 % without
+    /// moving its reset, and the polls since read 10 %. An idle session still
+    /// hands the status line its last answer's 47 % for the same window, every
+    /// few seconds. Dated by that answer, it is older than the poll and must not
+    /// come back over it; a session that answers after the poll still counts.
+    #[test]
+    fn an_idle_sessions_numbers_older_than_the_poll_are_not_merged() {
+        let accounts = vec![account(LB_ID, "LB", LB_UUID)];
+        let week_reset = at("2026-12-07T15:59:59.947281Z");
+        let polled_at = at("2026-12-02T22:16:35.816964Z");
+        let mut cache = cached(LB_ID, weekly(10.0, week_reset));
+        if let Some(entry) = cache.entries.get_mut(LB_ID) {
+            entry.fetched_at = Some(polled_at);
+        }
+        let idle = Feed {
+            at: at("2026-12-02T12:40:12.481000Z"),
+            ..feed(
+                Some(FeedLimit {
+                    percent: 47.0,
+                    resets_at: at("2026-12-07T16:00:00Z"),
+                }),
+                None,
+            )
+        };
+        assert_eq!(
+            account_for(&idle, &cache, &accounts).as_deref(),
+            Some(LB_ID)
+        );
+
+        assert_eq!(
+            merged_for(&idle, &cache, &accounts),
+            None,
+            "the idle session's 47 % is older than the poll's 10 %"
+        );
+
+        let answered = Feed {
+            at: polled_at + chrono::Duration::seconds(40),
+            ..feed(
+                Some(FeedLimit {
+                    percent: 11.0,
+                    resets_at: at("2026-12-07T16:00:00Z"),
+                }),
+                None,
+            )
+        };
+        let (id, usage) =
+            merged_for(&answered, &cache, &accounts).expect("an answer after the poll");
+        assert_eq!(id, LB_ID);
+        assert_eq!(usage.weekly_all().map(|limit| limit.percent), Some(11.0));
+    }
+
+    #[test]
+    fn a_feed_not_newer_than_the_last_feed_is_not_merged() {
+        let accounts = vec![account(LB_ID, "LB", LB_UUID)];
+        let reset = weekday(16, 17, 0);
+        let mut cache = cached(LB_ID, weekly(40.0, reset));
+        let numbers = feed(
+            Some(FeedLimit {
+                percent: 48.0,
+                resets_at: reset,
+            }),
+            None,
+        );
+        if let Some(entry) = cache.entries.get_mut(LB_ID) {
+            entry.fetched_at = Some(numbers.at - chrono::Duration::minutes(2));
+            entry.fed_at = Some(numbers.at);
+        }
+
+        assert_eq!(merged_for(&numbers, &cache, &accounts), None);
     }
 
     #[test]
