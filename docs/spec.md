@@ -739,7 +739,7 @@ from its cache, and prints one line.
 - **What it reads from Claude Code:** `workspace.current_dir`, `model.id`, `model.display_name`,
   `effort.level`, and `rate_limits.five_hour` and `.seven_day`, each with `used_percentage` and
   `resets_at` in seconds since the epoch; for the feed it also reads `session_id`,
-  `cost.total_cost_usd` and the modification time of the file `transcript_path` names. Unknown keys are ignored. A missing key, or a `null`
+  `cost.total_cost_usd` and the time of the last answer in the transcript `transcript_path` names. Unknown keys are ignored. A missing key, or a `null`
   whole object such as `"five_hour": null`, is absent; a `null` inside a limit makes the whole
   payload malformed. Anything that is not a JSON object of this shape is treated as an empty
   payload: a malformed payload must not hide the line.
@@ -794,12 +794,15 @@ from its cache, and prints one line.
   status line itself stays a line.
 - **When were the numbers read?** A session hands the status line the numbers of its last answer
   for as long as it runs, also while it sits idle for hours. The feed's `at` is therefore the time
-  the session last answered, read as the last write of its transcript (the payload's
-  `transcript_path`), never the time the command ran. A payload with `rate_limits` but no
-  `transcript_path`, or whose transcript's time cannot be read, writes no feed and the line says why.
-  (Until 1.6.4 `at` was the time the command ran: after a plan extension set the week back to 0 %
-  without moving its reset, idle sessions kept feeding the old, higher week, which the "not lower"
-  rule below let win over every poll.)
+  the session last answered: the `timestamp` of the last `assistant` line of its transcript (the
+  payload's `transcript_path`; only the end of the file is read, at most 16 MiB back), never the
+  time the command ran and never the transcript file's own time, which Claude Code moves with lines
+  that are no answer. A transcript that does not exist yet or holds no answer yet gives no feed, and
+  the line shows the cache's numbers; a payload with `rate_limits` but no `transcript_path`, or a
+  transcript that cannot be read, writes no feed and the line says why. (Until 1.6.3 `at` was the
+  time the command ran, in 1.6.4 the transcript file's time: after a plan extension set the week back
+  to 0 % without moving its reset, idle sessions kept feeding the old, higher week, which the "not
+  lower" rule below let win over every poll.)
 - **Which account do the numbers belong to?** The payload does not name the account. A session
   that has not sent a request since a switch still carries the old account's numbers. The numbers
   are therefore accepted only for the one stored account whose cached weekly reset is within 60

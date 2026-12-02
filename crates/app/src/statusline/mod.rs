@@ -22,6 +22,7 @@ use seatswap_core::store::{Account, AccountsFile, Settings};
 #[cfg(any(feature = "gui", test))]
 use seatswap_core::store::{SegmentKind, StatuslineConfig};
 use seatswap_core::switcher::LiveState;
+use seatswap_core::transcripts;
 
 use crate::format;
 use crate::gui::ipc;
@@ -171,14 +172,19 @@ pub(crate) fn feed_from_payload(payload: &Payload, at: DateTime<Utc>) -> Option<
     })
 }
 
-/// The payload's feed, dated by when the session last answered: the last write
-/// of its transcript (`transcript_path`). An idle session keeps handing the
-/// status line its last answer's numbers, so the time the line runs says
-/// nothing about how old they are; dated by the transcript, numbers a poll has
-/// since replaced are recognised as older and never come back over it
-/// ([`feed::merged_for`]). `Ok(None)` when the payload has no week (no feed);
-/// a payload with a week whose transcript time cannot be read is an error,
-/// never a guessed time.
+/// The payload's feed, dated by when the session last answered: the
+/// `timestamp` of the last answer in its transcript (`transcript_path`,
+/// [`transcripts::last_answer_at`]). An idle session keeps handing the status
+/// line its last answer's numbers, so the time the line runs says nothing about
+/// how old they are, and neither does the transcript file's own time (Claude
+/// Code appends other lines to an idle session's transcript). Dated by the
+/// answer, numbers a poll has since replaced are recognised as older and never
+/// come back over it ([`feed::merged_for`]).
+///
+/// `Ok(None)` when the payload has no week, and when the transcript holds no
+/// answer yet (or does not exist yet): numbers that cannot be dated are not
+/// used, and the line shows the cache's. A payload with a week but no
+/// `transcript_path`, or a transcript that cannot be read, is an error.
 pub(crate) fn dated_feed(payload: &Payload) -> Result<Option<Feed>, String> {
     let has_week = payload
         .rate_limits
@@ -187,21 +193,15 @@ pub(crate) fn dated_feed(payload: &Payload) -> Result<Option<Feed>, String> {
     if !has_week {
         return Ok(None);
     }
-    Ok(feed_from_payload(payload, answered_at(payload)?))
-}
-
-/// When the session last answered: its transcript's modification time.
-fn answered_at(payload: &Payload) -> Result<DateTime<Utc>, String> {
     let Some(serde_json::Value::String(path)) = payload.raw.get("transcript_path") else {
         return Err(
             "Claude Code's payload has rate limits but no transcript_path, so their time is unknown"
                 .to_string(),
         );
     };
-    std::fs::metadata(path)
-        .and_then(|metadata| metadata.modified())
-        .map(DateTime::<Utc>::from)
-        .map_err(|error| format!("cannot read the time of the transcript {path}: {error}"))
+    let answered = transcripts::last_answer_at(std::path::Path::new(path))
+        .map_err(|error| format!("cannot read when the session last answered: {error}"))?;
+    Ok(answered.and_then(|at| feed_from_payload(payload, at)))
 }
 
 /// Claude Code's `session_id`: the session the payload's numbers come from.
@@ -1084,9 +1084,9 @@ mod tests {
     }
 
     #[test]
-    fn the_feed_is_dated_by_the_sessions_transcript() {
+    fn the_feed_is_dated_by_the_sessions_last_answer() {
         let tmp = tempfile::tempdir().expect("tempdir");
-        let answered = at("2026-12-02T12:40:12Z");
+        let answered = at("2026-12-02T09:49:35.018Z");
         let payload = parse(&crate::test_support::with_transcript(
             README_PAYLOAD,
             tmp.path(),
@@ -1097,25 +1097,34 @@ mod tests {
             .expect("a transcript time")
             .expect("a feed");
 
-        assert_eq!(feed.at, answered, "the answer's time, not the line's");
+        assert_eq!(
+            feed.at, answered,
+            "the answer's time, not the line's or the file's"
+        );
     }
 
     #[test]
-    fn numbers_without_a_transcript_time_are_an_error() {
+    fn numbers_that_cannot_be_dated_are_not_a_feed() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let error = dated_feed(&parse(README_PAYLOAD.as_bytes()))
             .expect_err("no transcript_path: the time is unknown");
         assert!(error.contains("transcript_path"), "{error}");
 
-        let mut gone: serde_json::Value =
+        // A transcript that is not there yet, or holds no answer yet (a
+        // session just cleared): no feed, and the line shows the cache.
+        let mut payload: serde_json::Value =
             serde_json::from_str(README_PAYLOAD).expect("the payload");
         let missing = tmp
             .path()
             .join("7c1e4b2a-9d3f-4e6a-b8c5-2f0a1d7e9b34.jsonl");
-        gone["transcript_path"] = serde_json::Value::String(missing.display().to_string());
-        let error = dated_feed(&parse(gone.to_string().as_bytes()))
-            .expect_err("a transcript that is not there has no time");
-        assert!(error.contains("cannot read the time"), "{error}");
+        payload["transcript_path"] = serde_json::Value::String(missing.display().to_string());
+        assert_eq!(dated_feed(&parse(payload.to_string().as_bytes())), Ok(None));
+        fs::write(
+            &missing,
+            "{\"type\":\"user\",\"timestamp\":\"2026-12-02T22:53:03.900Z\",\"message\":{\"role\":\"user\",\"content\":\"hi\"}}\n",
+        )
+        .expect("a transcript without an answer");
+        assert_eq!(dated_feed(&parse(payload.to_string().as_bytes())), Ok(None));
     }
 
     #[test]

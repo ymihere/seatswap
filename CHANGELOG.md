@@ -6,6 +6,15 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.6.5] - 2026-12-03
+
+### Fixed
+
+- The status line's numbers are dated by the time of the session's last answer in its transcript,
+  not by the transcript file's own time. Claude Code appends lines that are no answer to an idle
+  session's transcript, so 1.6.4 still took such a session's old week (47 %) for a new reading. A
+  transcript without an answer yet gives no feed; the line then shows the poll's numbers.
+
 ## [1.6.4] - 2026-12-02
 
 ### Fixed
@@ -822,7 +831,8 @@ All notable changes to this project are documented here. The format follows
   starts later): it says so and shows the icon as soon as a tray appears; `seatswap panel` opens
   the pop-up meanwhile.
 
-[Unreleased]: https://github.com/ymihere/seatswap/compare/v1.6.4...HEAD
+[Unreleased]: https://github.com/ymihere/seatswap/compare/v1.6.5...HEAD
+[1.6.5]: https://github.com/ymihere/seatswap/compare/v1.6.4...v1.6.5
 [1.6.4]: https://github.com/ymihere/seatswap/compare/v1.6.3...v1.6.4
 [1.6.3]: https://github.com/ymihere/seatswap/compare/v1.6.2...v1.6.3
 [1.6.2]: https://github.com/ymihere/seatswap/compare/v1.6.1...v1.6.2

@@ -1262,46 +1262,90 @@ impl AgentEnds {
 /// Blank lines at the end are not entries either, so the last non-blank whole
 /// line decides. A missing or unreadable file is `false`.
 pub fn agent_ended(path: &Path) -> bool {
-    let Ok(mut file) = File::open(path) else {
-        return false;
-    };
-    let Ok(mut end) = last_whole_line_end(&mut file, path) else {
-        return false;
-    };
-    loop {
-        // `end` is just after a '\n'; the line before it ends at that '\n'.
-        let Some(line_end) = end.checked_sub(1) else {
-            return false;
-        };
-        let start = match newline_before(&mut file, line_end, path) {
-            Ok(Some(index)) => index + 1,
-            Ok(None) => 0,
-            Err(_) => return false,
-        };
-        let Ok(len) = usize::try_from(line_end - start) else {
-            return false;
-        };
-        let Ok(mut bytes) = read_at(&mut file, start, len, path) else {
-            return false;
-        };
+    let decided = last_line_where(path, u64::MAX, |bytes| {
+        let ended = serde_json::from_slice::<EndLine>(bytes).is_ok_and(|line| {
+            line.kind.as_deref() == Some("assistant")
+                && line
+                    .message
+                    .and_then(|message| message.stop_reason)
+                    .as_deref()
+                    == Some("end_turn")
+        });
+        Some(ended)
+    });
+    matches!(decided, Ok(Some(true)))
+}
+
+/// How far back from a transcript's end [`last_answer_at`] looks for an answer:
+/// the lines after the last answer (a prompt, tool results) are rarely more.
+const LAST_ANSWER_SCAN_BYTES: u64 = 16 * 1024 * 1024;
+
+/// When the session last answered: the `timestamp` of the transcript's last
+/// `assistant` line. Claude Code also appends lines that are no answer to an
+/// idle session's transcript, so the file's modification time is not this
+/// time. Only the end of the file is read, at most [`LAST_ANSWER_SCAN_BYTES`]
+/// back; a torn last line is ignored. `None` when the file does not exist (yet)
+/// or no answer lies within that reach; an error when the file cannot be read.
+pub fn last_answer_at(path: &Path) -> Result<Option<DateTime<Utc>>, TranscriptError> {
+    match last_line_where(path, LAST_ANSWER_SCAN_BYTES, |bytes| {
+        serde_json::from_slice::<AnswerTime>(bytes)
+            .ok()
+            .filter(|line| line.kind.as_deref() == Some("assistant"))
+            .and_then(|line| line.timestamp)
+    }) {
+        Err(TranscriptError::Io { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
+            Ok(None)
+        }
+        result => result,
+    }
+}
+
+/// The last line's `type` and `timestamp`; nothing else of it is read.
+#[derive(Deserialize)]
+struct AnswerTime {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    timestamp: Option<DateTime<Utc>>,
+}
+
+/// Walk the whole lines of `path` from its end back: `decide` gets each
+/// non-blank line (a trailing '\r' removed) and returns `Some` to stop with that
+/// value or `None` to go on to the line before. A torn last line (no newline
+/// yet) is not a line. `None` when every line was passed over or the walk went
+/// more than `reach` bytes back from the last whole line's end.
+fn last_line_where<T>(
+    path: &Path,
+    reach: u64,
+    mut decide: impl FnMut(&[u8]) -> Option<T>,
+) -> Result<Option<T>, TranscriptError> {
+    let mut file = File::open(path).map_err(|source| TranscriptError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let last_end = last_whole_line_end(&mut file, path)?;
+    let mut end = last_end;
+    // `end` is just after a '\n'; the line before it ends at that '\n'.
+    while let Some(line_end) = end.checked_sub(1) {
+        if last_end - end > reach {
+            return Ok(None);
+        }
+        let start = newline_before(&mut file, line_end, path)?.map_or(0, |index| index + 1);
+        let len = usize::try_from(line_end - start).map_err(|_| TranscriptError::Io {
+            path: path.to_path_buf(),
+            source: io::Error::new(io::ErrorKind::InvalidData, "a line longer than memory"),
+        })?;
+        let mut bytes = read_at(&mut file, start, len, path)?;
         if bytes.last() == Some(&b'\r') {
             bytes.pop();
         }
-        if bytes.iter().all(u8::is_ascii_whitespace) {
-            // A blank line is not an entry: the line before it decides.
-            end = start;
-            continue;
+        if !bytes.iter().all(u8::is_ascii_whitespace) {
+            if let Some(value) = decide(&bytes) {
+                return Ok(Some(value));
+            }
         }
-        let Ok(line) = serde_json::from_slice::<EndLine>(&bytes) else {
-            return false;
-        };
-        return line.kind.as_deref() == Some("assistant")
-            && line
-                .message
-                .and_then(|message| message.stop_reason)
-                .as_deref()
-                == Some("end_turn");
+        end = start;
     }
+    Ok(None)
 }
 
 /// The last line's `type` and `message.stop_reason`; every other field is
@@ -4084,6 +4128,82 @@ mod tests {
         assert!(
             agent_ended(&path),
             "a blank line at the end is not an entry; the end_turn line decides"
+        );
+    }
+
+    /// An idle session's transcript gets lines that are no answer (a prompt,
+    /// Claude Code's own bookkeeping) long after its last answer; the answer's
+    /// own time is the one that dates its numbers, not the file's.
+    #[test]
+    fn last_answer_at_is_the_last_answers_own_time() {
+        let (_tmp, claude, _app) = fixture();
+        let dir = folder(&claude, FOLDER);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("{SESSION}.jsonl"));
+        write_lines(
+            &dir,
+            &format!("{SESSION}.jsonl"),
+            &[
+                answer("msg_first", "2026-12-02T09:45:12.081Z"),
+                answer("msg_last", "2026-12-02T09:49:35.018Z"),
+                user_string("and the MiFID part?", "2026-12-02T22:53:03.900Z"),
+                serde_json::json!({"type": "system", "subtype": "local_command", "timestamp": "2026-12-02T22:53:03.912Z"})
+                    .to_string(),
+            ],
+        );
+        let mut text = fs::read_to_string(&path).unwrap();
+        // A torn line being written is not a line.
+        text.push_str("{\"type\":\"assistant\",\"timestamp\":\"2026-12-02T22:54:00Z\"");
+        fs::write(&path, &text).unwrap();
+
+        assert_eq!(
+            last_answer_at(&path).unwrap(),
+            Some(
+                DateTime::parse_from_rfc3339("2026-12-02T09:49:35.018Z")
+                    .unwrap()
+                    .with_timezone(&Utc)
+            )
+        );
+    }
+
+    #[test]
+    fn last_answer_at_without_an_answer_or_a_file_is_none() {
+        let (_tmp, claude, _app) = fixture();
+        let dir = folder(&claude, FOLDER);
+        fs::create_dir_all(&dir).unwrap();
+        write_lines(
+            &dir,
+            "fresh.jsonl",
+            &[user_string("hello", "2026-12-02T22:53:03.900Z")],
+        );
+
+        assert_eq!(last_answer_at(&dir.join("fresh.jsonl")).unwrap(), None);
+        assert_eq!(last_answer_at(&dir.join("not-yet.jsonl")).unwrap(), None);
+    }
+
+    #[test]
+    fn the_backward_walk_stops_at_its_reach() {
+        let (_tmp, claude, _app) = fixture();
+        let dir = folder(&claude, FOLDER);
+        fs::create_dir_all(&dir).unwrap();
+        let prompt = user_string("x".repeat(2000).as_str(), "2026-12-02T22:53:03.900Z");
+        write_lines(
+            &dir,
+            "long.jsonl",
+            &[answer("msg_last", AT), prompt.clone(), prompt],
+        );
+        let path = dir.join("long.jsonl");
+        let is_answer = |bytes: &[u8]| {
+            serde_json::from_slice::<AnswerTime>(bytes)
+                .ok()
+                .filter(|line| line.kind.as_deref() == Some("assistant"))
+                .map(|_| ())
+        };
+
+        assert_eq!(last_line_where(&path, 1000, is_answer).unwrap(), None);
+        assert_eq!(
+            last_line_where(&path, u64::MAX, is_answer).unwrap(),
+            Some(())
         );
     }
 

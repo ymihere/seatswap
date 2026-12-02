@@ -1144,6 +1144,11 @@ pub fn token_records(answers: &[Answer], state: &ScanState, home: &Path) -> Vec<
 pub const TOKEN_BUCKET_MINUTES: i64 = 5;
 /// The start of the 5-minute bucket `at` falls in, in UTC.
 pub fn bucket_start(at: DateTime<Utc>) -> DateTime<Utc>;
+/// The `timestamp` of the transcript's last `assistant` line, read backwards from the end (a torn
+/// last line ignored) at most LAST_ANSWER_SCAN_BYTES (16 MiB) back. Ok(None) for a missing file or
+/// no answer within reach. The status line dates its feed with it. `agent_ended` walks the same
+/// backward line reader (`last_line_where`).
+pub fn last_answer_at(path: &Path) -> Result<Option<DateTime<Utc>>, TranscriptError>;
 ```
 
 Only numbers and names leave the parser: time, folder, model, block kinds, token counts, session
@@ -1615,8 +1620,10 @@ pub fn merged(usage: &Usage, feed: &Feed) -> Usage;
 pub fn merged_for(feed: &Feed, cache: &UsageCache, accounts: &[Account]) -> Option<(String, Usage)>;
 ```
 
-`Feed.at` is when Claude Code got the numbers: the last write of the session's transcript, not the
-time the status line ran (an idle session keeps handing out its last answer's numbers).
+`Feed.at` is when Claude Code got the numbers: the `timestamp` of the last answer in the session's
+transcript (`transcripts::last_answer_at`), not the time the status line ran and not the file's
+modification time (an idle session keeps handing out its last answer's numbers, and Claude Code
+appends other lines to its transcript).
 
 `feed.json` is the shape above. `AppPaths::feed_file()` is `<data_dir>/feed.json`. The status line
 writes it; the tray app only reads it.
@@ -2045,8 +2052,9 @@ pub(crate) struct RateLimits { five_hour: Option<RateLimit>, seven_day: Option<R
 pub(crate) struct RateLimit { used_percentage: f64, resets_at: i64 }
 pub(crate) fn parse(stdin: &[u8]) -> Payload;                 // any parse error → Payload::default()
 pub(crate) fn feed_from_payload(payload: &Payload, at: DateTime<Utc>) -> Option<Feed>;
-/// feed_from_payload at the transcript's modification time (payload `transcript_path`); Ok(None)
-/// without a seven_day; Err when the payload has one but the transcript's time cannot be read.
+/// feed_from_payload at transcripts::last_answer_at(transcript_path); Ok(None) without a
+/// seven_day or without an answer (or file) yet; Err when the payload has a seven_day but no
+/// transcript_path, or the transcript cannot be read.
 pub(crate) fn dated_feed(payload: &Payload) -> Result<Option<Feed>, String>;
 pub(crate) fn publish_feed(app: &AppPaths, settings: &Settings,
                            feed: Option<&Feed>) -> Result<(), String>;
