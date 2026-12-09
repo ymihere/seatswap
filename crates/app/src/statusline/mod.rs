@@ -1294,13 +1294,25 @@ mod tests {
     fn agys_line_is_drawn_with_the_builders_layout() {
         let now = at("2026-11-14T14:00:00Z");
         let reading = agy_reading(now);
-        let payload = agy_payload("Gemini 4 Argon (Medium)");
+        // The folder under the tests' made-up home, spelled as the platform
+        // spells it, so `~` is drawn as on that platform.
+        let folder = crate::test_support::at_home("projects/atlas");
+        let payload = parse(
+            AGY.replace(
+                r#""cwd":"/home/sam/projects/atlas""#,
+                &format!(
+                    r#""cwd":{}"#,
+                    serde_json::Value::String(folder.display().to_string())
+                ),
+            )
+            .as_bytes(),
+        );
         let facts = agy_facts(
             Some("atlas"),
             &payload,
             Some(&reading),
             Some(go_badge()),
-            std::path::Path::new("/home/sam"),
+            crate::test_support::home(),
             "sam".to_string(),
             now,
         )
@@ -1315,7 +1327,10 @@ mod tests {
         let text: String = spans.iter().map(|span| span.text.as_str()).collect();
         assert_eq!(
             text.trim_end(),
-            "sam@atlas:~/projects/atlas Gemini 4 Argon medium           GO 50% 2h 10min  25% 4d 18h"
+            format!(
+                "sam@atlas:{} Gemini 4 Argon medium           GO 50% 2h 10min  25% 4d 18h",
+                crate::test_support::tilde("projects/atlas")
+            )
         );
     }
 
@@ -1370,14 +1385,19 @@ mod tests {
     /// by the same `parse`, in a folder under the live home.
     #[test]
     fn the_agy_preview_is_a_made_up_agy_session() {
-        let payload = agy_preview_payload(std::path::Path::new("/home/sam"));
+        let payload = agy_preview_payload(crate::test_support::home());
         assert!(google::is_payload(&payload.raw));
         assert_eq!(
             payload
                 .workspace
                 .and_then(|workspace| workspace.current_dir)
                 .as_deref(),
-            Some("/home/sam/projects/atlas")
+            Some(
+                crate::test_support::at_home("projects/atlas")
+                    .display()
+                    .to_string()
+                    .as_str()
+            )
         );
         assert_eq!(
             payload.effort.and_then(|effort| effort.level).as_deref(),
