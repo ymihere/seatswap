@@ -571,6 +571,120 @@ fn status_prints_text_json_and_waybar() {
     assert!(line["percentage"].is_null(), "{line}");
 }
 
+/// `status --limits` end to end: one JSON object and nothing else, exit 0,
+/// within the two seconds a reader allows, from the usage cache and the tray
+/// app's readings file; the switch conflicts exit 2; an account without an
+/// email fails and names it.
+#[test]
+fn status_limits_prints_one_json_object_from_what_seatswap_has() {
+    let fixture = Fixture::new();
+    assert_ok(&fixture.run(&["add"]));
+    let mut accounts = fixture.accounts();
+    let id = accounts["accounts"][0]["id"]
+        .as_str()
+        .expect("account id")
+        .to_string();
+    let fetched_at = chrono::Utc::now();
+    let resets_at = fetched_at + chrono::Duration::minutes(100);
+    let cache = json!({
+        "version": 1,
+        "entries": {
+            id.clone(): {
+                "usage": {
+                    "limits": [
+                        { "kind": "session", "percent": 97.0, "severity": "critical",
+                          "resetsAt": resets_at.to_rfc3339(), "model": null, "isActive": true },
+                        { "kind": "weekly_all", "percent": 48.0, "severity": "normal",
+                          "resetsAt": null, "model": null, "isActive": false }
+                    ],
+                    "extraUsageEnabled": false
+                },
+                "fetchedAt": fetched_at.to_rfc3339(),
+                "lastError": null,
+                "failures": 0,
+                "backoffUntil": null
+            }
+        }
+    });
+    write_private(
+        &fixture.data_dir.join("usage-cache.json"),
+        cache.to_string().as_bytes(),
+    );
+    accounts["providerSubscriptions"] = json!([{
+        "account": { "acc": "ollama", "org": "ollama" },
+        "label": "Ollama", "abbr": "OL", "color": "#ea580c"
+    }]);
+    write_private(
+        &fixture.data_dir.join("accounts.json"),
+        serde_json::to_string_pretty(&accounts)
+            .expect("JSON")
+            .as_bytes(),
+    );
+    write_private(
+        &fixture.data_dir.join("provider-readings.json"),
+        json!({
+            "version": 1,
+            "logins": [{
+                "account": { "acc": "ollama", "org": "ollama" },
+                "email": null, "plan": null, "at": "2026-11-14T09:00:00Z", "usage": null,
+                "credits": { "left": 212.4, "allowance": 300.0,
+                             "until": "2026-12-03T00:00:00Z", "purchased": 0.0 },
+                "spend24h": 3.18, "live": false, "ended": false
+            }]
+        })
+        .to_string()
+        .as_bytes(),
+    );
+
+    let started = std::time::Instant::now();
+    let output = fixture.run(&["status", "--limits"]);
+    let took = started.elapsed();
+    assert_ok(&output);
+    assert!(took < std::time::Duration::from_secs(2), "took {took:?}");
+    let text = stdout(&output);
+    assert_eq!(text.lines().count(), 1, "one line: {text:?}");
+    let value: Value = serde_json::from_str(text.trim()).expect("status --limits is JSON");
+    assert_eq!(value["form"], 1);
+    let printed = value["accounts"].as_array().expect("accounts");
+    assert_eq!(printed.len(), 2, "{value}");
+    assert_eq!(printed[0]["provider"], "claude");
+    assert_eq!(printed[0]["name"], "Acme");
+    assert_eq!(printed[0]["email"], "one@example.com");
+    assert_eq!(printed[0]["organization"], FIRST_ORG_UUID);
+    assert_eq!(printed[0]["updated_at"], fetched_at.timestamp_millis());
+    assert_eq!(
+        printed[0]["limits"],
+        json!([
+            { "kind": "session", "scope": null, "permille": 970,
+              "resets_at": resets_at.timestamp_millis(), "blocks_account": true },
+            { "kind": "weekly_all", "scope": null, "permille": 480,
+              "resets_at": null, "blocks_account": true }
+        ])
+    );
+    assert_eq!(printed[1]["provider"], "ollama");
+    assert_eq!(printed[1]["credits"]["left_cents"], 21240);
+
+    for other in ["--json", "--waybar", "--i3blocks", "--refresh"] {
+        assert_code(&fixture.run(&["status", "--limits", other]), 2);
+    }
+
+    accounts["accounts"][0]["email"] = Value::Null;
+    write_private(
+        &fixture.data_dir.join("accounts.json"),
+        serde_json::to_string_pretty(&accounts)
+            .expect("JSON")
+            .as_bytes(),
+    );
+    let failed = fixture.run(&["status", "--limits"]);
+    assert_code(&failed, 1);
+    assert_eq!(stdout(&failed), "", "nothing beside the error");
+    assert!(
+        stderr(&failed).contains("the account Acme (AC) has no email"),
+        "{}",
+        stderr(&failed)
+    );
+}
+
 #[test]
 fn status_i3blocks_prints_three_lines() {
     let fixture = Fixture::new();

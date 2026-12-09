@@ -13,18 +13,21 @@ use chrono::{DateTime, FixedOffset, Local, LocalResult, NaiveDate, NaiveTime, Ti
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use serde::Serialize;
 
+use seatswap_core::api::LimitKind;
 use seatswap_core::api::{Api, Usage};
 use seatswap_core::burn::decide::Regime;
 use seatswap_core::burn::live::{self, Readiness};
 use seatswap_core::burn::plan::{follow, slack, Inputs, Policy};
 use seatswap_core::burn::replay::replay;
 use seatswap_core::burn::usd_hours;
-use seatswap_core::engine::{AccountView, Engine, PollReason, UsageCache};
+use seatswap_core::engine::{self, AccountView, Engine, LoginWarning, PollReason, UsageCache};
 use seatswap_core::history::{
     export_csv, export_json, AccountRef, By, EventKind, HistoryDir, Imported, Range, Recorder,
 };
 use seatswap_core::money::{self, Prices};
 use seatswap_core::paths::{self, AppPaths, ClaudePaths, CodexPaths, PathsError};
+use seatswap_core::providers::google::GoogleReading;
+use seatswap_core::providers::readings::{LoginReading, Readings};
 use seatswap_core::providers::{self, CODEX_ORG};
 use seatswap_core::shared;
 use seatswap_core::store::{
@@ -35,7 +38,8 @@ use seatswap_core::switcher::{self, LiveState, SwitchError, UnsavedPolicy};
 use crate::agent_skill::{self, SkillError};
 use crate::burn_text;
 use crate::format::{
-    class_name, format_age, format_reset_at, integer_percent, login_ends_text, percent, tooltip,
+    self, class_name, format_age, format_reset_at, integer_percent, login_ends_text, percent,
+    tooltip,
 };
 use crate::gui::ipc;
 use crate::ops;
@@ -224,16 +228,22 @@ pub(crate) enum Command {
         /// null) and `burnError` (a history or planner error, or null). `next` is planned without
         /// the sessions' thinking data, as `burn plan` is, so it can name another account than the
         /// pop-up while sessions on a model that would lose their thinking run.
-        #[arg(long, conflicts_with_all = ["waybar", "i3blocks"])]
+        #[arg(long, conflicts_with_all = ["waybar", "i3blocks", "limits"])]
         json: bool,
 
         /// Print one waybar JSON line.
-        #[arg(long, conflicts_with_all = ["json", "i3blocks"])]
+        #[arg(long, conflicts_with_all = ["json", "i3blocks", "limits"])]
         waybar: bool,
 
         /// Print i3blocks' three lines.
-        #[arg(long, conflicts_with_all = ["json", "waybar"])]
+        #[arg(long, conflicts_with_all = ["json", "waybar", "limits"])]
         i3blocks: bool,
+
+        /// Print every account of every provider with its limits as one JSON
+        /// object (`form` 1), from what seatswap already has: no provider is
+        /// asked, so it never takes `--refresh`.
+        #[arg(long, conflicts_with_all = ["json", "waybar", "i3blocks", "refresh"])]
+        limits: bool,
 
         /// Poll the usage before printing.
         #[arg(long)]
@@ -638,11 +648,13 @@ fn run_command(
         Command::Codex { action } => codex(context, action),
         // Handled before the store was opened; kept for exhaustiveness.
         Command::Panel { .. } | Command::Window { .. } | Command::Statusline => Ok(()),
+        Command::Status { limits: true, .. } => status_limits(context),
         Command::Status {
             json,
             waybar,
             i3blocks,
             refresh,
+            limits: false,
         } => status(context, json, waybar, i3blocks, refresh),
     }
 }
@@ -892,12 +904,14 @@ fn command_text(command: &Command) -> String {
             waybar,
             i3blocks,
             refresh,
+            limits,
         } => flags(
             "status",
             &[
                 ("--json", *json),
                 ("--waybar", *waybar),
                 ("--i3blocks", *i3blocks),
+                ("--limits", *limits),
                 ("--refresh", *refresh),
             ],
         ),
@@ -2319,6 +2333,327 @@ struct SuggestionJson {
     text: String,
 }
 
+/// `status --limits`: every account of every provider seatswap has figures
+/// of, with its limits, as one JSON object (spec §6.1, "status --limits").
+/// Nothing is asked: Claude's numbers come from the usage cache, Codex's and
+/// Ollama's from the tray app's `provider-readings.json`, Google's from
+/// `google.json`, and the history is not read.
+fn status_limits(context: Context) -> Result<(), CliError> {
+    let now = Utc::now();
+    let app = context.store.app_paths().clone();
+    let file = context.store.load()?;
+    let engine = Engine::new(context.claude, context.store, Api::new())?;
+    let views = engine.views(now)?;
+    let readings = Readings::load(&app).map_err(|error| CliError::Message(error.to_string()))?;
+    let google = providers::google::read(&app, now).map_err(|error| {
+        CliError::Message(format!("the Google numbers cannot be read: {error}"))
+    })?;
+    let output = limits_output(&LimitsSources {
+        views: &views,
+        accounts: &file.accounts,
+        subscriptions: &file.provider_subscriptions,
+        readings: &readings,
+        google: google.as_ref(),
+    })?;
+    println!("{}", serde_json::to_string(&output)?);
+    Ok(())
+}
+
+/// The form number `status --limits` prints.
+const LIMITS_FORM: u32 = 1;
+const NO_USAGE_YET: &str = "No usage has been read for this account yet.";
+const CREDITS_ONLY: &str = "This plan counts credits, not usage limits.";
+
+/// What `status --limits` is made of.
+struct LimitsSources<'a> {
+    views: &'a [AccountView],
+    accounts: &'a [Account],
+    subscriptions: &'a [ProviderSubscription],
+    readings: &'a Readings,
+    google: Option<&'a GoogleReading>,
+}
+
+#[derive(Debug, Serialize)]
+struct LimitsJson {
+    form: u32,
+    accounts: Vec<LimitsAccount>,
+}
+
+#[derive(Debug, Serialize)]
+struct LimitsAccount {
+    provider: &'static str,
+    name: String,
+    email: Option<String>,
+    organization: Option<String>,
+    plan: Option<String>,
+    updated_at: Option<i64>,
+    limits: Vec<LimitsLimit>,
+    credits: Option<LimitsCredits>,
+    note: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct LimitsLimit {
+    kind: &'static str,
+    scope: Option<String>,
+    permille: u64,
+    resets_at: Option<i64>,
+    blocks_account: bool,
+}
+
+#[derive(Debug, Serialize)]
+struct LimitsCredits {
+    left_cents: i64,
+    allowance_cents: Option<i64>,
+    purchased_cents: Option<i64>,
+    spend_24h_cents: Option<i64>,
+}
+
+/// The accounts in the order they are shown: Claude's in list order, then
+/// Codex's logins (the live one first), Ollama, Google.
+fn limits_output(sources: &LimitsSources) -> Result<LimitsJson, CliError> {
+    let mut accounts = Vec::new();
+    for view in sources.views {
+        accounts.push(claude_limits(view, sources.accounts)?);
+    }
+    let mut codex: Vec<&LoginReading> = sources
+        .readings
+        .logins
+        .iter()
+        .filter(|login| login.account.org == CODEX_ORG)
+        .collect();
+    codex.sort_by_key(|login| !login.live);
+    for login in codex {
+        accounts.push(login_limits("codex", login, sources.subscriptions)?);
+    }
+    for login in sources
+        .readings
+        .logins
+        .iter()
+        .filter(|login| login.account.org == providers::OLLAMA_ORG)
+    {
+        accounts.push(login_limits("ollama", login, sources.subscriptions)?);
+    }
+    if let Some(google) = sources.google {
+        accounts.push(google_limits(google, sources.subscriptions)?);
+    }
+    Ok(LimitsJson {
+        form: LIMITS_FORM,
+        accounts,
+    })
+}
+
+/// A Claude account. An ended or logged-out login prints no limits; the note
+/// is the login warning seatswap shows anyway (`engine::login_warnings`), or
+/// that no usage was read yet.
+fn claude_limits(view: &AccountView, accounts: &[Account]) -> Result<LimitsAccount, CliError> {
+    let Some(email) = view.email.clone() else {
+        return Err(CliError::Message(format!(
+            "the account {} ({}) has no email in accounts.json, so status --limits cannot \
+             name its login",
+            view.label, view.abbr
+        )));
+    };
+    let account = accounts
+        .iter()
+        .find(|account| account.id == view.id)
+        .ok_or_else(|| {
+            CliError::Message(format!(
+                "the account {} ({}) is not in accounts.json",
+                view.label, view.abbr
+            ))
+        })?;
+    let warning = engine::login_warnings(std::slice::from_ref(view))
+        .into_iter()
+        .next();
+    let ended = view.login_state == LoginState::LoggedOut
+        || matches!(warning, Some(LoginWarning::Ended { .. }));
+    let ended_warning = LoginWarning::Ended {
+        id: view.id.clone(),
+    };
+    let usage = view.usage.as_ref().filter(|_| !ended);
+    let note = if ended {
+        Some(format::login_warning_text(None, &ended_warning))
+    } else if usage.is_none() {
+        Some(NO_USAGE_YET.to_string())
+    } else {
+        warning.map(|warning| format::login_warning_text(None, &warning))
+    };
+    let limits = limit_rows(usage, &view.label)?;
+    Ok(LimitsAccount {
+        provider: "claude",
+        name: view.label.clone(),
+        email: Some(email),
+        organization: Some(account.organization_uuid.clone()),
+        plan: view.plan.clone(),
+        updated_at: updated_at(&limits, None, view.fetched_at),
+        limits,
+        credits: None,
+        note,
+    })
+}
+
+/// A Codex or Ollama login from the tray app's readings, named by its
+/// subscription.
+fn login_limits(
+    provider: &'static str,
+    login: &LoginReading,
+    subscriptions: &[ProviderSubscription],
+) -> Result<LimitsAccount, CliError> {
+    let name = subscription_label(provider, &login.account, subscriptions)?;
+    let usage = login.usage.as_ref().filter(|_| !login.ended);
+    let limits = limit_rows(usage, &name)?;
+    let credits = match &login.credits {
+        Some(credits) if !login.ended => Some(LimitsCredits {
+            left_cents: cents(credits.left, &name)?,
+            allowance_cents: credits
+                .allowance
+                .map(|value| cents(value, &name))
+                .transpose()?,
+            purchased_cents: credits
+                .purchased
+                .map(|value| cents(value, &name))
+                .transpose()?,
+            spend_24h_cents: login
+                .spend_24h
+                .map(|value| cents(value, &name))
+                .transpose()?,
+        }),
+        _ => None,
+    };
+    let note = if login.ended {
+        Some(format!(
+            "The login has ended. {}",
+            providers::codex::SIGN_IN_AGAIN
+        ))
+    } else if limits.is_empty() && credits.is_some() {
+        Some(CREDITS_ONLY.to_string())
+    } else if limits.is_empty() {
+        Some(NO_USAGE_YET.to_string())
+    } else {
+        None
+    };
+    Ok(LimitsAccount {
+        provider,
+        updated_at: updated_at(&limits, credits.as_ref(), login.at),
+        email: login.email.clone(),
+        organization: None,
+        plan: login.plan.clone(),
+        name,
+        limits,
+        credits,
+        note,
+    })
+}
+
+/// The Google account `agy` reported last. Its notes name the limits it left
+/// out (a window that ended since agy's reading), as one sentence.
+fn google_limits(
+    google: &GoogleReading,
+    subscriptions: &[ProviderSubscription],
+) -> Result<LimitsAccount, CliError> {
+    let reading = &google.reading;
+    let name = subscription_label("agy", &reading.account, subscriptions)?;
+    let limits = limit_rows(reading.usage.as_ref(), &name)?;
+    let note = if !google.notes.is_empty() {
+        Some(format!("{}.", google.notes.join("; ")))
+    } else if limits.is_empty() {
+        Some(NO_USAGE_YET.to_string())
+    } else {
+        None
+    };
+    Ok(LimitsAccount {
+        provider: "agy",
+        updated_at: updated_at(&limits, None, Some(google.at)),
+        email: reading.email.clone(),
+        organization: None,
+        plan: reading.plan.clone(),
+        name,
+        limits,
+        credits: None,
+        note,
+    })
+}
+
+/// A provider login's name: its subscription's label. A login without one has
+/// no name, and the command says so instead of making one up.
+fn subscription_label(
+    provider: &str,
+    account: &AccountRef,
+    subscriptions: &[ProviderSubscription],
+) -> Result<String, CliError> {
+    subscriptions
+        .iter()
+        .find(|subscription| &subscription.account == account)
+        .map(|subscription| subscription.label.clone())
+        .ok_or_else(|| {
+            CliError::Message(format!(
+                "the {provider} login {} has no subscription in accounts.json",
+                account.acc
+            ))
+        })
+}
+
+/// The form's rows of a usage, in the provider's order.
+fn limit_rows(usage: Option<&Usage>, name: &str) -> Result<Vec<LimitsLimit>, CliError> {
+    let Some(usage) = usage else {
+        return Ok(Vec::new());
+    };
+    usage
+        .limits
+        .iter()
+        .map(|limit| {
+            let (kind, scope) = match &limit.kind {
+                LimitKind::Session => ("session", limit.model.clone()),
+                LimitKind::WeeklyAll => ("weekly_all", None),
+                LimitKind::WeeklyScoped => ("weekly_scoped", limit.model.clone()),
+                LimitKind::Other(other) => (
+                    "other",
+                    Some(match &limit.model {
+                        Some(model) => format!("{model} · {other}"),
+                        None => other.clone(),
+                    }),
+                ),
+            };
+            if !limit.percent.is_finite() || limit.percent < 0.0 {
+                return Err(CliError::Message(format!(
+                    "{name}'s {kind} limit has the percent {}, which is no share used",
+                    limit.percent
+                )));
+            }
+            Ok(LimitsLimit {
+                kind,
+                scope,
+                permille: (limit.percent * 10.0).round() as u64,
+                resets_at: limit.resets_at.map(|at| at.timestamp_millis()),
+                blocks_account: limit.blocks_whole_account(),
+            })
+        })
+        .collect()
+}
+
+/// When the figures were read, or `null` for an account without figures.
+fn updated_at(
+    limits: &[LimitsLimit],
+    credits: Option<&LimitsCredits>,
+    at: Option<DateTime<Utc>>,
+) -> Option<i64> {
+    if limits.is_empty() && credits.is_none() {
+        return None;
+    }
+    at.map(|at| at.timestamp_millis())
+}
+
+/// US dollars in whole cents.
+fn cents(dollars: f64, name: &str) -> Result<i64, CliError> {
+    if !dollars.is_finite() {
+        return Err(CliError::Message(format!(
+            "{name}'s credits hold {dollars} dollars, which is no amount"
+        )));
+    }
+    Ok((dollars * 100.0).round() as i64)
+}
+
 #[derive(Debug, Serialize)]
 struct WaybarLine {
     text: String,
@@ -2399,6 +2734,7 @@ pub(crate) mod tests {
     use seatswap_core::history::{LimitSample, Sample, Source, TokenRecord};
     use seatswap_core::paths::ClaudePaths;
     use seatswap_core::project::ProjectKey;
+    use seatswap_core::providers::ProviderReading;
     use seatswap_core::store::{FileSecrets, LoginState, Settings, StatuslineConfig, Store};
     use seatswap_core::types::OAuthAccount;
 
@@ -2874,6 +3210,7 @@ pub(crate) mod tests {
                 waybar: false,
                 i3blocks: false,
                 refresh: false,
+                limits: false,
             },
             Command::Prices { refresh: false },
             Command::Prices { refresh: true },
@@ -3167,12 +3504,14 @@ pub(crate) mod tests {
                         waybar: false,
                         i3blocks: false,
                         refresh: false,
+                        limits: false,
                     },
                     Command::Status {
                         json: false,
                         waybar: true,
                         i3blocks: false,
                         refresh: true,
+                        limits: false,
                     },
                     Command::Burn {
                         action: BurnAction::Plan { json: true },
@@ -3618,6 +3957,7 @@ pub(crate) mod tests {
                 waybar: false,
                 i3blocks: false,
                 refresh: true,
+                limits: false,
             }),
             "status --json --refresh"
         );
@@ -4742,6 +5082,7 @@ pub(crate) mod tests {
             waybar: false,
             i3blocks: false,
             refresh: false,
+            limits: false,
         }))
         .expect("the context opens");
         status(context, true, false, false, false).expect("the status is written");
@@ -5089,6 +5430,540 @@ pub(crate) mod tests {
                 );
             }
         }
+    }
+
+    // ---- status --limits --------------------------------------------------
+
+    const WORK_ORG: &str = "0b9d6c1e-5a44-4c0e-9a57-3f1f2f6f7a10";
+    const SIDE_ORG: &str = "5e1f7a2c-9b3d-4f6e-8a0c-1d2e3f4a5b6c";
+    const OLD_ORG: &str = "9c8b7a6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
+    const CODEX_LIVE: &str = "0f3a6c2e-7b1d-4e9a-8c5f-2d4b6a8e0c13";
+    const CODEX_SAVED: &str = "7d2b9e4c-1a3f-4c5e-8b6d-9f0a1c2e3d4b";
+    const CODEX_ENDED: &str = "3a4b5c6d-7e8f-4a0b-9c1d-2e3f4a5b6c7d";
+
+    fn at(text: &str) -> DateTime<Utc> {
+        text.parse().expect("a time")
+    }
+
+    fn ms(text: &str) -> i64 {
+        at(text).timestamp_millis()
+    }
+
+    fn limit(kind: LimitKind, model: Option<&str>, percent: f64, resets: Option<&str>) -> Limit {
+        Limit {
+            kind,
+            percent,
+            severity: Severity::Normal,
+            resets_at: resets.map(at),
+            model: model.map(str::to_string),
+            is_active: false,
+        }
+    }
+
+    fn usage_of(limits: Vec<Limit>) -> Usage {
+        Usage {
+            limits,
+            extra_usage_enabled: false,
+            warnings: Vec::new(),
+        }
+    }
+
+    /// A stored account and its view: label, email, organization, plan, the
+    /// days its login has left, its limits and when they were fetched.
+    #[allow(clippy::too_many_arguments)]
+    fn limits_account(
+        id: &str,
+        label: &str,
+        email: Option<&str>,
+        org: &str,
+        plan: &str,
+        days_left: i64,
+        usage: Option<Usage>,
+        active: bool,
+    ) -> (Account, AccountView) {
+        let mut account = burn_account(id, &label[..2].to_uppercase(), id);
+        account.label = label.to_string();
+        account.email = email.map(str::to_string);
+        account.organization_uuid = org.to_string();
+        account.plan = Some(plan.to_string());
+        let mut view = account_view(true);
+        view.id = id.to_string();
+        view.label = label.to_string();
+        view.abbr = account.abbr.clone();
+        view.email = account.email.clone();
+        view.plan = account.plan.clone();
+        view.is_active = active;
+        view.login_days_left = Some(days_left);
+        view.fetched_at = usage.as_ref().map(|_| at("2026-11-14T08:58:20Z"));
+        view.usage = usage;
+        (account, view)
+    }
+
+    /// The three-account world: Work is live and has a session, a week and
+    /// Fable's week; Side has never used its 5h (no reset) and its login ends
+    /// in three days; Old's login has ended.
+    fn three_accounts() -> (Vec<Account>, Vec<AccountView>) {
+        let work = limits_account(
+            "4f1c2b3a4d5e6f708192a3b4c5d6e7f8",
+            "Work",
+            Some("sam@work.example"),
+            WORK_ORG,
+            "Max",
+            20,
+            Some(usage_of(vec![
+                limit(LimitKind::Session, None, 41.2, Some("2026-11-14T13:40:00Z")),
+                limit(
+                    LimitKind::WeeklyAll,
+                    None,
+                    9.7,
+                    Some("2026-11-20T02:00:00Z"),
+                ),
+                limit(
+                    LimitKind::WeeklyScoped,
+                    Some("Fable"),
+                    3.1,
+                    Some("2026-11-20T02:00:00Z"),
+                ),
+            ])),
+            true,
+        );
+        let side = limits_account(
+            "8e9fa0b1c2d3e4f5a6b7c8d9e0f1a2b3",
+            "Side",
+            Some("sam@side.example"),
+            SIDE_ORG,
+            "Pro",
+            3,
+            Some(usage_of(vec![
+                limit(LimitKind::Session, None, 0.0, None),
+                limit(
+                    LimitKind::WeeklyAll,
+                    None,
+                    12.0,
+                    Some("2026-11-18T06:00:00Z"),
+                ),
+            ])),
+            false,
+        );
+        let old = limits_account(
+            "c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9",
+            "Old",
+            Some("sam@old.example"),
+            OLD_ORG,
+            "Pro",
+            -2,
+            Some(usage_of(vec![limit(
+                LimitKind::WeeklyAll,
+                None,
+                70.0,
+                Some("2026-11-12T00:00:00Z"),
+            )])),
+            false,
+        );
+        let accounts = vec![work.0, side.0, old.0];
+        let views = vec![work.1, side.1, old.1];
+        (accounts, views)
+    }
+
+    fn limits_json(sources: &LimitsSources) -> serde_json::Value {
+        serde_json::to_value(limits_output(sources).expect("the limits")).expect("JSON")
+    }
+
+    #[test]
+    fn status_limits_prints_every_claude_account_field_by_field() {
+        let (accounts, views) = three_accounts();
+        let readings = Readings::default();
+        let sources = LimitsSources {
+            views: &views,
+            accounts: &accounts,
+            subscriptions: &[],
+            readings: &readings,
+            google: None,
+        };
+        let updated = ms("2026-11-14T08:58:20Z");
+        assert_eq!(
+            limits_json(&sources),
+            json!({
+                "form": 1,
+                "accounts": [
+                    {
+                        "provider": "claude",
+                        "name": "Work",
+                        "email": "sam@work.example",
+                        "organization": WORK_ORG,
+                        "plan": "Max",
+                        "updated_at": updated,
+                        "limits": [
+                            { "kind": "session", "scope": null, "permille": 412,
+                              "resets_at": ms("2026-11-14T13:40:00Z"), "blocks_account": true },
+                            { "kind": "weekly_all", "scope": null, "permille": 97,
+                              "resets_at": ms("2026-11-20T02:00:00Z"), "blocks_account": true },
+                            { "kind": "weekly_scoped", "scope": "Fable", "permille": 31,
+                              "resets_at": ms("2026-11-20T02:00:00Z"), "blocks_account": false }
+                        ],
+                        "credits": null,
+                        "note": null
+                    },
+                    {
+                        "provider": "claude",
+                        "name": "Side",
+                        "email": "sam@side.example",
+                        "organization": SIDE_ORG,
+                        "plan": "Pro",
+                        "updated_at": updated,
+                        "limits": [
+                            { "kind": "session", "scope": null, "permille": 0,
+                              "resets_at": null, "blocks_account": true },
+                            { "kind": "weekly_all", "scope": null, "permille": 120,
+                              "resets_at": ms("2026-11-18T06:00:00Z"), "blocks_account": true }
+                        ],
+                        "credits": null,
+                        "note": "The login ends in 3d. Run `claude` and `/login` to renew it."
+                    },
+                    {
+                        "provider": "claude",
+                        "name": "Old",
+                        "email": "sam@old.example",
+                        "organization": OLD_ORG,
+                        "plan": "Pro",
+                        "updated_at": null,
+                        "limits": [],
+                        "credits": null,
+                        "note": "The login has ended. Run `claude` and `/login` to renew it."
+                    }
+                ]
+            })
+        );
+    }
+
+    /// More than all of a limit used stays more than 1000 permille; a
+    /// logged-out login is an ended one; an account with no usage read yet
+    /// says so.
+    #[test]
+    fn status_limits_keeps_a_percent_over_100_and_names_missing_figures() {
+        let (accounts, mut views) = three_accounts();
+        views[0].usage = Some(usage_of(vec![limit(
+            LimitKind::WeeklyAll,
+            None,
+            104.56,
+            Some("2026-11-20T02:00:00Z"),
+        )]));
+        views[1].login_state = LoginState::LoggedOut;
+        views[2].login_days_left = Some(20);
+        views[2].usage = None;
+        views[2].fetched_at = None;
+        let readings = Readings::default();
+        let sources = LimitsSources {
+            views: &views,
+            accounts: &accounts,
+            subscriptions: &[],
+            readings: &readings,
+            google: None,
+        };
+        let json = limits_json(&sources);
+        assert_eq!(json["accounts"][0]["limits"][0]["permille"], json!(1046));
+        assert_eq!(json["accounts"][1]["limits"], json!([]));
+        assert_eq!(
+            json["accounts"][1]["note"],
+            json!("The login has ended. Run `claude` and `/login` to renew it.")
+        );
+        assert_eq!(json["accounts"][2]["limits"], json!([]));
+        assert_eq!(json["accounts"][2]["updated_at"], json!(null));
+        assert_eq!(
+            json["accounts"][2]["note"],
+            json!("No usage has been read for this account yet.")
+        );
+    }
+
+    #[test]
+    fn status_limits_fails_on_a_claude_account_without_an_email() {
+        let (accounts, mut views) = three_accounts();
+        views[1].email = None;
+        let readings = Readings::default();
+        let sources = LimitsSources {
+            views: &views,
+            accounts: &accounts,
+            subscriptions: &[],
+            readings: &readings,
+            google: None,
+        };
+        let error = limits_output(&sources).expect_err("no email").to_string();
+        assert_eq!(
+            error,
+            "the account Side (SI) has no email in accounts.json, so status --limits cannot \
+             name its login"
+        );
+    }
+
+    fn subscription(acc: &str, org: &str, label: &str, abbr: &str) -> ProviderSubscription {
+        ProviderSubscription {
+            account: AccountRef {
+                acc: acc.to_string(),
+                org: org.to_string(),
+            },
+            label: label.to_string(),
+            abbr: abbr.to_string(),
+            color: "#db2777".to_string(),
+            plan: None,
+            price: None,
+            price_currency: None,
+        }
+    }
+
+    fn login(acc: &str, org: &str, email: Option<&str>, plan: Option<&str>) -> LoginReading {
+        LoginReading {
+            account: AccountRef {
+                acc: acc.to_string(),
+                org: org.to_string(),
+            },
+            email: email.map(str::to_string),
+            plan: plan.map(str::to_string),
+            at: Some(at("2026-11-14T08:55:00Z")),
+            usage: None,
+            credits: None,
+            spend_24h: None,
+            live: false,
+            ended: false,
+        }
+    }
+
+    /// Codex's logins (the live one first, a saved one, an ended one), Ollama's
+    /// credits in cents, and Google's four limits with the note of a window
+    /// that ended since agy's reading, after the Claude accounts.
+    #[test]
+    fn status_limits_prints_the_other_providers_after_claude() {
+        let (accounts, views) = three_accounts();
+        let views = &views[..1];
+        let accounts = &accounts[..1];
+        let mut saved = login(
+            CODEX_SAVED,
+            CODEX_ORG,
+            Some("kim@mail.example"),
+            Some("Pro"),
+        );
+        saved.usage = Some(usage_of(vec![
+            limit(LimitKind::Session, None, 3.0, Some("2026-11-14T13:00:00Z")),
+            limit(
+                LimitKind::WeeklyAll,
+                None,
+                20.0,
+                Some("2026-11-19T10:00:00Z"),
+            ),
+        ]));
+        let mut live = login(
+            CODEX_LIVE,
+            CODEX_ORG,
+            Some("sam@mail.example"),
+            Some("Plus"),
+        );
+        live.live = true;
+        live.usage = Some(usage_of(vec![
+            limit(
+                LimitKind::WeeklyAll,
+                None,
+                48.0,
+                Some("2026-11-20T09:13:15Z"),
+            ),
+            limit(
+                LimitKind::Session,
+                Some("gpt-6-astra"),
+                30.0,
+                Some("2026-11-14T12:40:00Z"),
+            ),
+            limit(
+                LimitKind::Other("1d limit".to_string()),
+                Some("gpt-6-astra"),
+                5.0,
+                None,
+            ),
+        ]));
+        // Ended after a reading: its old numbers stay in the file but are no
+        // current figures.
+        let mut ended = login(CODEX_ENDED, CODEX_ORG, None, None);
+        ended.usage = Some(usage_of(vec![limit(
+            LimitKind::WeeklyAll,
+            None,
+            90.0,
+            None,
+        )]));
+        ended.ended = true;
+        let mut ollama = login(providers::OLLAMA_ORG, providers::OLLAMA_ORG, None, None);
+        ollama.credits = Some(providers::Credits {
+            left: 212.4,
+            allowance: Some(300.0),
+            until: Some(at("2026-12-03T00:00:00Z")),
+            purchased: Some(0.0),
+        });
+        ollama.spend_24h = Some(3.18);
+        let readings = Readings {
+            version: providers::readings::READINGS_VERSION,
+            logins: vec![saved, live, ended, ollama],
+        };
+        let subscriptions = vec![
+            subscription(CODEX_LIVE, CODEX_ORG, "OpenAI", "OA"),
+            subscription(CODEX_SAVED, CODEX_ORG, "OpenAI Pro", "O2"),
+            subscription(CODEX_ENDED, CODEX_ORG, "OpenAI Old", "O3"),
+            subscription(providers::OLLAMA_ORG, providers::OLLAMA_ORG, "Ollama", "OL"),
+            subscription("sam@mail.example", providers::GOOGLE_ORG, "Google", "GO"),
+        ];
+        let google_usage = usage_of(vec![
+            limit(
+                LimitKind::Session,
+                Some("Claude/GPT"),
+                75.0,
+                Some("2026-11-14T12:00:00Z"),
+            ),
+            limit(
+                LimitKind::WeeklyScoped,
+                Some("Claude/GPT"),
+                12.0,
+                Some("2026-11-20T13:00:00Z"),
+            ),
+            limit(
+                LimitKind::WeeklyScoped,
+                Some("Gemini"),
+                25.0,
+                Some("2026-11-19T05:00:00Z"),
+            ),
+        ]);
+        let google_reading = ProviderReading {
+            account: AccountRef {
+                acc: "sam@mail.example".to_string(),
+                org: providers::GOOGLE_ORG.to_string(),
+            },
+            email: Some("sam@mail.example".to_string()),
+            plan: Some("Google AI Pro".to_string()),
+            usage: Some(google_usage),
+            credits: None,
+            spend_24h: None,
+            hours: None,
+        };
+        let google = GoogleReading {
+            reading: google_reading.clone(),
+            recorded: google_reading,
+            at: at("2026-11-14T08:50:00Z"),
+            notes: vec!["Gemini 5h was reset since the last reading".to_string()],
+        };
+        let sources = LimitsSources {
+            views,
+            accounts,
+            subscriptions: &subscriptions,
+            readings: &readings,
+            google: Some(&google),
+        };
+        let json = limits_json(&sources);
+        let others = &json["accounts"].as_array().expect("accounts")[1..];
+        let read = ms("2026-11-14T08:55:00Z");
+        assert_eq!(
+            serde_json::Value::Array(others.to_vec()),
+            json!([
+                {
+                    "provider": "codex", "name": "OpenAI", "email": "sam@mail.example",
+                    "organization": null, "plan": "Plus", "updated_at": read,
+                    "limits": [
+                        { "kind": "weekly_all", "scope": null, "permille": 480,
+                          "resets_at": ms("2026-11-20T09:13:15Z"), "blocks_account": true },
+                        { "kind": "session", "scope": "gpt-6-astra", "permille": 300,
+                          "resets_at": ms("2026-11-14T12:40:00Z"), "blocks_account": false },
+                        { "kind": "other", "scope": "gpt-6-astra · 1d limit", "permille": 50,
+                          "resets_at": null, "blocks_account": false }
+                    ],
+                    "credits": null, "note": null
+                },
+                {
+                    "provider": "codex", "name": "OpenAI Pro", "email": "kim@mail.example",
+                    "organization": null, "plan": "Pro", "updated_at": read,
+                    "limits": [
+                        { "kind": "session", "scope": null, "permille": 30,
+                          "resets_at": ms("2026-11-14T13:00:00Z"), "blocks_account": true },
+                        { "kind": "weekly_all", "scope": null, "permille": 200,
+                          "resets_at": ms("2026-11-19T10:00:00Z"), "blocks_account": true }
+                    ],
+                    "credits": null, "note": null
+                },
+                {
+                    "provider": "codex", "name": "OpenAI Old", "email": null,
+                    "organization": null, "plan": null, "updated_at": null,
+                    "limits": [], "credits": null,
+                    "note": "The login has ended. Sign in again with codex login."
+                },
+                {
+                    "provider": "ollama", "name": "Ollama", "email": null,
+                    "organization": null, "plan": null, "updated_at": read,
+                    "limits": [],
+                    "credits": { "left_cents": 21240, "allowance_cents": 30000,
+                                 "purchased_cents": 0, "spend_24h_cents": 318 },
+                    "note": "This plan counts credits, not usage limits."
+                },
+                {
+                    "provider": "agy", "name": "Google", "email": "sam@mail.example",
+                    "organization": null, "plan": "Google AI Pro",
+                    "updated_at": ms("2026-11-14T08:50:00Z"),
+                    "limits": [
+                        { "kind": "session", "scope": "Claude/GPT", "permille": 750,
+                          "resets_at": ms("2026-11-14T12:00:00Z"), "blocks_account": false },
+                        { "kind": "weekly_scoped", "scope": "Claude/GPT", "permille": 120,
+                          "resets_at": ms("2026-11-20T13:00:00Z"), "blocks_account": false },
+                        { "kind": "weekly_scoped", "scope": "Gemini", "permille": 250,
+                          "resets_at": ms("2026-11-19T05:00:00Z"), "blocks_account": false }
+                    ],
+                    "credits": null,
+                    "note": "Gemini 5h was reset since the last reading."
+                }
+            ])
+        );
+    }
+
+    /// A provider login without a subscription has no name to print: the
+    /// command fails and names it, never a made-up name.
+    #[test]
+    fn status_limits_fails_on_a_provider_login_without_a_subscription() {
+        let readings = Readings {
+            version: providers::readings::READINGS_VERSION,
+            logins: vec![login(
+                CODEX_SAVED,
+                CODEX_ORG,
+                Some("kim@mail.example"),
+                Some("Pro"),
+            )],
+        };
+        let sources = LimitsSources {
+            views: &[],
+            accounts: &[],
+            subscriptions: &[],
+            readings: &readings,
+            google: None,
+        };
+        let error = limits_output(&sources)
+            .expect_err("no subscription")
+            .to_string();
+        assert_eq!(
+            error,
+            format!("the codex login {CODEX_SAVED} has no subscription in accounts.json")
+        );
+    }
+
+    /// `--limits` is a fourth form of `status`: it conflicts with the other
+    /// three and refuses `--refresh` (a reader must never make seatswap ask
+    /// Claude more often than its own polling).
+    #[test]
+    fn status_limits_conflicts_with_the_other_forms_and_refresh() {
+        for other in ["--json", "--waybar", "--i3blocks", "--refresh"] {
+            for args in [["status", "--limits", other], ["status", other, "--limits"]] {
+                let error = Cli::try_parse_from(std::iter::once("seatswap").chain(args))
+                    .expect_err("a conflict");
+                assert_eq!(
+                    error.kind(),
+                    clap::error::ErrorKind::ArgumentConflict,
+                    "{args:?}"
+                );
+            }
+        }
+        let cli = Cli::try_parse_from(["seatswap", "status", "--limits"]).expect("parsed");
+        assert!(matches!(
+            cli.command,
+            Some(Command::Status { limits: true, .. })
+        ));
     }
 
     fn account_view(usable: bool) -> AccountView {

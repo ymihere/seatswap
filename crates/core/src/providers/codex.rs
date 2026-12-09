@@ -35,7 +35,7 @@ pub const CODEX_LOCK_TIMEOUT_SECS: u64 = 10;
 const CODEX_ISSUER: &str = "https://auth.openai.com";
 
 /// What a renewal failure tells the user to do.
-const SIGN_IN_AGAIN: &str = "Sign in again with codex login.";
+pub const SIGN_IN_AGAIN: &str = "Sign in again with codex login.";
 
 /// The refusal a Remove of the live Codex login gets (R8). The worker uses it as
 /// the action's error and the provider snapshot sends it to Settings, so the

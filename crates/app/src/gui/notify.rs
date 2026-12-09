@@ -487,18 +487,8 @@ pub(crate) fn send_error(paths: &AppPaths, message: &str) {
     });
 }
 
-/// The body of a login warning's notification.
-fn login_warning_text(account: &str, warning: &LoginWarning) -> String {
-    let ends = match warning {
-        LoginWarning::Soon { days_left, .. } => crate::format::login_ends_text(*days_left),
-        LoginWarning::Tomorrow { .. } => "login ends tomorrow".to_string(),
-        LoginWarning::Ended { .. } => "login has ended".to_string(),
-    };
-    format!("{account} — the {ends}. Run `claude` and `/login` to renew it.")
-}
-
 pub(crate) fn send_login_warning(paths: &AppPaths, warning: &LoginWarning, account: &str) {
-    let body = login_warning_text(account, warning);
+    let body = crate::format::login_warning_text(Some(account), warning);
     let paths = paths.clone();
     notify_in_background(move || {
         let _ = base(&paths).body(&body).show();
@@ -1173,7 +1163,7 @@ mod tests {
             days_left: 5,
         };
         assert_eq!(
-            login_warning_text("LB", &soon),
+            crate::format::login_warning_text(Some("LB"), &soon),
             "LB — the login ends in 5d. Run `claude` and `/login` to renew it."
         );
 
@@ -1181,8 +1171,13 @@ mod tests {
             id: "ac".to_string(),
         };
         assert_eq!(
-            login_warning_text("AC", &tomorrow),
+            crate::format::login_warning_text(Some("AC"), &tomorrow),
             "AC — the login ends tomorrow. Run `claude` and `/login` to renew it."
+        );
+        // Without an account name (`status --limits`' note) it is a sentence.
+        assert_eq!(
+            crate::format::login_warning_text(None, &tomorrow),
+            "The login ends tomorrow. Run `claude` and `/login` to renew it."
         );
     }
 

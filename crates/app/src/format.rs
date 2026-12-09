@@ -9,7 +9,7 @@ use chrono::{DateTime, FixedOffset, TimeZone, Utc};
 
 use seatswap_core::api::{LimitKind, LoadLevel, Usage};
 use seatswap_core::duration::duration_text;
-use seatswap_core::engine::AccountView;
+use seatswap_core::engine::{AccountView, LoginWarning};
 
 /// A percentage without the `%` sign, rounded to a whole number.
 pub(crate) fn integer_percent(value: f64) -> i64 {
@@ -32,6 +32,21 @@ pub(crate) fn login_ends_text(days_left: i64) -> String {
             "login ends in {}",
             seatswap_core::duration::duration_text(days.unsigned_abs() * 86_400)
         ),
+    }
+}
+
+/// A login warning as the notification's body (`LB — the login ends in 5d.
+/// Run …`) or, without an account, as one sentence (`status --limits`' note).
+pub(crate) fn login_warning_text(account: Option<&str>, warning: &LoginWarning) -> String {
+    let ends = match warning {
+        LoginWarning::Soon { days_left, .. } => login_ends_text(*days_left),
+        LoginWarning::Tomorrow { .. } => "login ends tomorrow".to_string(),
+        LoginWarning::Ended { .. } => "login has ended".to_string(),
+    };
+    let sentence = format!("{ends}. Run `claude` and `/login` to renew it.");
+    match account {
+        Some(account) => format!("{account} — the {sentence}"),
+        None => format!("The {sentence}"),
     }
 }
 
