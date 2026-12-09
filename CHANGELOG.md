@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.7.2] - 2026-12-09
+
 ### Changed
 
 - `agy`'s status line is drawn with the layout of the status line builder, as Claude Code's is: one
@@ -880,7 +882,8 @@ All notable changes to this project are documented here. The format follows
   starts later): it says so and shows the icon as soon as a tray appears; `seatswap panel` opens
   the pop-up meanwhile.
 
-[Unreleased]: https://github.com/ymihere/seatswap/compare/v1.7.1...HEAD
+[Unreleased]: https://github.com/ymihere/seatswap/compare/v1.7.2...HEAD
+[1.7.2]: https://github.com/ymihere/seatswap/compare/v1.7.1...v1.7.2
 [1.7.1]: https://github.com/ymihere/seatswap/compare/v1.7.0...v1.7.1
 [1.7.0]: https://github.com/ymihere/seatswap/compare/v1.6.5...v1.7.0
 [1.6.5]: https://github.com/ymihere/seatswap/compare/v1.6.4...v1.6.5
