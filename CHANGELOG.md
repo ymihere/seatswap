@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-09
+
 ### Added
 
 - `seatswap status --limits` prints every account seatswap has figures of, of every provider, as
@@ -859,7 +861,8 @@ All notable changes to this project are documented here. The format follows
   starts later): it says so and shows the icon as soon as a tray appears; `seatswap panel` opens
   the pop-up meanwhile.
 
-[Unreleased]: https://github.com/ymihere/seatswap/compare/v1.6.5...HEAD
+[Unreleased]: https://github.com/ymihere/seatswap/compare/v1.7.0...HEAD
+[1.7.0]: https://github.com/ymihere/seatswap/compare/v1.6.5...v1.7.0
 [1.6.5]: https://github.com/ymihere/seatswap/compare/v1.6.4...v1.6.5
 [1.6.4]: https://github.com/ymihere/seatswap/compare/v1.6.3...v1.6.4
 [1.6.3]: https://github.com/ymihere/seatswap/compare/v1.6.2...v1.6.3
