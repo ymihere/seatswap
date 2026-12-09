@@ -538,6 +538,7 @@ fn reading_from(answer: &Value, login_account_id: &str) -> Result<ProviderReadin
     }
     Ok(ProviderReading {
         account,
+        email: email(answer.get("email"))?,
         plan,
         usage: Some(usage),
         credits: None,
@@ -768,6 +769,19 @@ fn window_kind(seconds: u64, additional: bool) -> LimitKind {
         (604_800, false) => LimitKind::WeeklyAll,
         (604_800, true) => LimitKind::WeeklyScoped,
         _ => LimitKind::Other(format!("{} limit", crate::duration::duration_text(seconds))),
+    }
+}
+
+/// The usage answer's `email`: missing, `null` or empty is none, as for
+/// `plan_type`.
+fn email(value: Option<&Value>) -> Result<Option<String>, ProviderError> {
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) if text.is_empty() => Ok(None),
+        Some(Value::String(text)) => Ok(Some(text.clone())),
+        Some(_) => Err(ProviderError::Shape(
+            "the Codex answer's email is not a string".to_string(),
+        )),
     }
 }
 
@@ -1021,6 +1035,41 @@ mod tests {
             .expect("the fake server received no request");
         handle.join().unwrap();
         request
+    }
+
+    /// The usage answer names the login's email; an answer without one (or
+    /// with `null` or an empty one) has none, and a value that is no string
+    /// is a shape error naming the field, never its value.
+    #[test]
+    fn the_usage_answer_names_the_logins_email() {
+        let reading = reading_from(&answer(), ACCOUNT_ID).expect("a reading");
+        assert_eq!(reading.email.as_deref(), Some("sam@mail.example"));
+
+        for none in [None, Some(Value::Null), Some(json!(""))] {
+            let mut answer = answer();
+            let object = answer.as_object_mut().expect("an object");
+            match none {
+                None => {
+                    object.remove("email");
+                }
+                Some(value) => {
+                    object.insert("email".to_string(), value);
+                }
+            }
+            assert_eq!(
+                reading_from(&answer, ACCOUNT_ID).expect("a reading").email,
+                None
+            );
+        }
+
+        let mut answer = answer();
+        answer["email"] = json!(["sam@mail.example"]);
+        match reading_from(&answer, ACCOUNT_ID) {
+            Err(ProviderError::Shape(text)) => {
+                assert_eq!(text, "the Codex answer's email is not a string")
+            }
+            other => panic!("expected a shape error, got {other:?}"),
+        }
     }
 
     #[test]

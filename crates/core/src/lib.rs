@@ -22,7 +22,8 @@
 //! - `live_sessions` the rows of the Sessions area: running and closed sessions, their agents and values
 //! - `money`    API prices with their dates, the dollar rate, the value of tokens
 //! - `projects` projects and organizations: names, joins, the shared log (spec §3.6)
-//! - `providers` one reader per company (OpenAI's Codex, Ollama) and Codex's saved logins, into the usage types here
+//! - `providers` one reader per company (OpenAI's Codex, Ollama) and Codex's saved logins, into the usage types here,
+//!   and `provider-readings.json`, the tray app's last reading of each login
 //! - `store`    accounts.json (no secrets) + secrets (OS keyring, or 0600 files)
 //! - `api`      the HTTP endpoints: usage, token refresh, Codex, prices, the dollar rate
 //! - `switcher` the switch algorithm (spec §6.2) and saving the current login

@@ -553,6 +553,11 @@ impl AppPaths {
     pub fn google_file(&self) -> PathBuf {
         self.data_dir.join("google.json")
     }
+    /// The tray app's last reading of every Codex and Ollama login
+    /// (`providers::readings`).
+    pub fn provider_readings_file(&self) -> PathBuf {
+        self.data_dir.join("provider-readings.json")
+    }
     /// The field names and JSON kinds `seatswap statusline` recorded while the
     /// recorder is on (spec §5.4).
     pub fn statusline_keys_file(&self) -> PathBuf {

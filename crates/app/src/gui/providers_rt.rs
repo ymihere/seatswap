@@ -33,6 +33,7 @@ use seatswap_core::api::{Api, Usage};
 use seatswap_core::history::{AccountRef, Event, HistoryDir, Hosts, Range, Recorder, Source};
 use seatswap_core::paths::{self, AgyPaths, AppPaths, CodexPaths, PathsError};
 use seatswap_core::providers::google::{Agy, AgyLink};
+use seatswap_core::providers::readings::Readings;
 use seatswap_core::providers::{self, Credits, ProviderReading, CODEX_ORG, GOOGLE_ORG, OLLAMA_ORG};
 use seatswap_core::store::{self, ProviderSubscription, Settings, Store};
 use seatswap_core::types::CodexLogin;
@@ -459,6 +460,11 @@ pub(crate) struct ProvidersRuntime {
     last_live: Option<AccountRef>,
     /// The lists the UI received last; a send happens only when they change.
     published: (Vec<ProviderView>, Vec<CodexLoginView>),
+    /// The last reading of every Codex and Ollama login this run read, card on
+    /// or off: what `provider-readings.json` holds for `status --limits`.
+    readings: Readings,
+    /// What the file was last written with; it is written only on a change.
+    readings_written: Readings,
 }
 
 /// One saved login whose renewal failed: the account, the stored copy that
@@ -587,6 +593,8 @@ impl ProvidersRuntime {
             live_seen: false,
             last_live: None,
             published: (Vec::new(), Vec::new()),
+            readings: Readings::default(),
+            readings_written: Readings::default(),
         }
     }
 
@@ -868,6 +876,7 @@ impl ProvidersRuntime {
         let view = match result {
             Ok(reading) => {
                 self.ollama_not_running = false;
+                self.readings.read(&reading, now);
                 self.record(&reading, now, Source::Poll, on);
                 self.ensure_subscription(&reading.account, reading.plan.as_deref(), now, on);
                 on.then(|| success(Provider::Ollama, reading, now))
@@ -957,6 +966,7 @@ impl ProvidersRuntime {
                     copy: None,
                     live: true,
                 });
+                self.readings.read(&reading, now);
                 self.record(&reading, now, Source::Poll, on);
                 self.ensure_subscription(&reading.account, reading.plan.as_deref(), now, on);
                 on.then(|| success(Provider::Codex, reading, now))
@@ -997,11 +1007,28 @@ impl ProvidersRuntime {
         }
         for answer in &answers {
             if let Some(reading) = &answer.reading {
+                self.readings.read(reading, now);
                 self.record(reading, now, Source::Poll, on);
                 self.ensure_subscription(&reading.account, reading.plan.as_deref(), now, on);
             }
+            // An ended login keeps its last numbers, marked; any other failed
+            // answer keeps them as they were, dated by their own reading.
+            if answer.state == CodexLoginState::Expired {
+                self.readings.ended(&answer.account);
+            }
+        }
+        // The live login is known whenever `auth.json` was read; with the
+        // whole list read, no live login means none is live, and a saved copy
+        // that is gone leaves the file.
+        if round.live.is_some() || !round.keep_logins {
+            self.readings.mark_live(CODEX_ORG, round.live.as_ref());
         }
         if !round.keep_logins {
+            let accounts: Vec<AccountRef> = answers
+                .iter()
+                .map(|answer| answer.account.clone())
+                .collect();
+            self.readings.keep_only(CODEX_ORG, &accounts);
             // A login whose renewal failed is kept out of the requests until
             // its stored copy changes (R8): a new copy means the user signed
             // in again. An expired answer without its message or copy cannot
@@ -1447,6 +1474,7 @@ impl ProvidersRuntime {
     }
 
     fn publish(&mut self) {
+        self.write_readings();
         let list = (self.views(), self.codex_logins.clone());
         if list == self.published {
             return;
@@ -1457,6 +1485,20 @@ impl ProvidersRuntime {
                 cards: list.0,
                 codex_logins: list.1,
             }));
+        }
+    }
+}
+
+impl ProvidersRuntime {
+    /// Write `provider-readings.json` when this run's readings changed. A file
+    /// that cannot be written is reported, and tried again after the next poll.
+    fn write_readings(&mut self) {
+        if self.readings == self.readings_written {
+            return;
+        }
+        match self.readings.save(&self.app) {
+            Ok(()) => self.readings_written = self.readings.clone(),
+            Err(error) => self.report_error(&error.to_string()),
         }
     }
 }
@@ -2668,6 +2710,197 @@ mod tests {
         assert!(
             runtime.codex_logins().is_empty(),
             "the rows are gone while the card is off"
+        );
+    }
+
+    /// A Codex login and its saved copy, with the copy's subscription: the
+    /// world of the readings-file tests.
+    fn a_saved_codex_login(dir: &Path) -> (Store, AccountRef) {
+        let store = test_store(dir);
+        let other = account(SAVED_ACCOUNT_ID);
+        store
+            .secrets()
+            .set_codex(
+                &providers::codex::secret_id(&other),
+                &codex_login(SAVED_AUTH),
+            )
+            .expect("the saved copy");
+        let mut file = store.load().expect("accounts.json");
+        file.provider_subscriptions.push(ProviderSubscription {
+            account: other.clone(),
+            label: "OpenAI".to_string(),
+            abbr: "OA2".to_string(),
+            color: "#db2777".to_string(),
+            plan: Some("Pro".to_string()),
+            price: None,
+            price_currency: None,
+        });
+        store.save(&file).expect("accounts.json");
+        (store, other)
+    }
+
+    /// Every login the thread reads goes into `provider-readings.json`, card
+    /// on or off: here the Codex card is off but its login is found, and the
+    /// Ollama card is on.
+    #[test]
+    fn the_readings_file_holds_every_login_read_whatever_the_cards() {
+        let dir = tempdir().expect("tempdir");
+        let codex_home = dir.path().join("codex");
+        write_auth(&codex_home);
+        a_saved_codex_login(dir.path());
+        let server = Fake::start(vec![
+            (200, PLUS_ANSWER.to_string()),
+            (200, PRO_ANSWER.to_string()),
+            (200, BALANCE.to_string()),
+            (200, USAGE_ANSWER.to_string()),
+        ]);
+        let mut runtime = test_runtime(dir.path(), codex_api(&server.base), &codex_home);
+        let settings = Settings {
+            ollama_card: true,
+            ollama_url: server.base.clone(),
+            ..settings()
+        };
+        let at = utc("2026-11-14T09:00:00Z");
+        runtime.poll_round(&settings, at);
+        server.finish();
+
+        let readings = Readings::load(&test_app(dir.path())).expect("the readings file");
+        let rows: Vec<_> = readings
+            .logins
+            .iter()
+            .map(|login| {
+                let week = login
+                    .usage
+                    .as_ref()
+                    .and_then(|usage| usage.weekly_all())
+                    .map(|limit| limit.percent);
+                (
+                    login.account.acc.as_str(),
+                    login.email.as_deref(),
+                    login.plan.as_deref(),
+                    login.live,
+                    login.at,
+                    week,
+                )
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            vec![
+                (
+                    LIVE_ACCOUNT_ID,
+                    Some("sam@mail.example"),
+                    Some("Plus"),
+                    true,
+                    Some(at),
+                    Some(48.0)
+                ),
+                (
+                    SAVED_ACCOUNT_ID,
+                    Some("sam@mail.example"),
+                    Some("Pro"),
+                    false,
+                    Some(at),
+                    Some(20.0)
+                ),
+                (providers::OLLAMA_ORG, None, None, false, Some(at), None),
+            ]
+        );
+        let ollama = &readings.logins[2];
+        assert_eq!(
+            ollama.credits.as_ref().map(|credits| credits.left),
+            Some(212.4)
+        );
+        assert_eq!(ollama.spend_24h, Some(3.18));
+    }
+
+    /// A saved login that has ended stays in the file, marked and without
+    /// numbers; once its copy is forgotten it leaves the file.
+    #[test]
+    fn an_ended_login_is_marked_and_a_forgotten_one_leaves_the_readings_file() {
+        let dir = tempdir().expect("tempdir");
+        let codex_home = dir.path().join("codex");
+        write_auth(&codex_home);
+        let (store, other) = a_saved_codex_login(dir.path());
+        let server = Fake::start(vec![
+            (200, PLUS_ANSWER.to_string()),
+            (401, String::new()),
+            (400, String::new()),
+            (200, PLUS_ANSWER.to_string()),
+        ]);
+        let api =
+            codex_api(&server.base).with_codex_token_url(&format!("{}/oauth/token", server.base));
+        let mut runtime = test_runtime(dir.path(), api, &codex_home);
+        let app = test_app(dir.path());
+        runtime.poll_round(&codex_on(), utc("2026-11-14T09:00:00Z"));
+        let readings = Readings::load(&app).expect("the readings file");
+        let ended = readings
+            .logins
+            .iter()
+            .find(|login| login.account == other)
+            .expect("the ended login");
+        assert!(ended.ended);
+        assert_eq!((ended.at, ended.usage.as_ref()), (None, None));
+
+        providers::codex::forget(&app, store.secrets(), &other).expect("forgotten");
+        runtime.poll_round(&codex_on(), utc("2026-11-14T09:05:00Z"));
+        server.finish();
+        let left: Vec<String> = Readings::load(&app)
+            .expect("the readings file")
+            .logins
+            .into_iter()
+            .map(|login| login.account.acc)
+            .collect();
+        assert_eq!(left, vec![LIVE_ACCOUNT_ID.to_string()]);
+    }
+
+    /// The file is written only when a reading changed it, and a file that
+    /// cannot be written is reported, not dropped in silence.
+    #[test]
+    fn the_readings_file_is_written_on_a_change_and_a_failed_write_is_reported() {
+        let dir = tempdir().expect("tempdir");
+        let server = Fake::start(vec![
+            (200, BALANCE.to_string()),
+            (200, USAGE_ANSWER.to_string()),
+            (200, BALANCE.to_string()),
+            (200, USAGE_ANSWER.to_string()),
+        ]);
+        let (sender, reports) = mpsc::channel();
+        let mut runtime = test_runtime_with(
+            dir.path(),
+            codex_api(&server.base),
+            explicit_codex_paths(),
+            same_settings(),
+            Box::new(move |text: &str| {
+                let _ = sender.send(text.to_string());
+            }),
+        );
+        let settings = Settings {
+            ollama_card: true,
+            ollama_url: server.base.clone(),
+            ..settings()
+        };
+        let app = test_app(dir.path());
+        let file = app.provider_readings_file();
+        runtime.poll_round(&settings, utc("2026-11-14T09:00:00Z"));
+        assert!(file.is_file(), "the first reading writes the file");
+
+        // The pop-up opens within the minute: nothing is polled, nothing
+        // changed, so the file is not written again.
+        std::fs::remove_file(&file).expect("removed");
+        runtime.opened(&settings, utc("2026-11-14T09:00:30Z"));
+        assert!(!file.exists(), "an unchanged reading wrote the file");
+
+        // A folder where the file belongs: the next reading cannot be written.
+        std::fs::create_dir(&file).expect("a folder in the file's place");
+        runtime.poll_round(&settings, utc("2026-11-14T09:05:00Z"));
+        server.finish();
+        let reported: Vec<String> = reports.try_iter().collect();
+        assert!(
+            reported
+                .iter()
+                .any(|text| text.contains("provider-readings.json")),
+            "{reported:?}"
         );
     }
 

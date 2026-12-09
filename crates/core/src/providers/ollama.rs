@@ -66,6 +66,7 @@ pub fn read(base_url: &str, api: &Api) -> Result<ProviderReading, ProviderError>
             acc: OLLAMA_ORG.to_string(),
             org: OLLAMA_ORG.to_string(),
         },
+        email: None,
         plan: None,
         usage,
         credits,

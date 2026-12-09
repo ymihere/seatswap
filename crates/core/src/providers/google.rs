@@ -262,6 +262,7 @@ pub fn reading(feed: GoogleFeed, now: DateTime<Utc>) -> GoogleReading {
             acc: feed.email.clone(),
             org: GOOGLE_ORG.to_string(),
         },
+        email: Some(feed.email.clone()),
         plan: feed.plan.clone(),
         usage,
         credits: None,

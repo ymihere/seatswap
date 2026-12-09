@@ -11,7 +11,7 @@ use std::io;
 use std::path::PathBuf;
 
 use chrono::{DateTime, Utc};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::api::{ApiError, Usage};
 use crate::history::{AccountRef, OllamaHourRecord};
@@ -20,6 +20,7 @@ use crate::locks::LockError;
 pub mod codex;
 pub mod google;
 pub mod ollama;
+pub mod readings;
 
 /// The `org` of a Codex [`AccountRef`]; its `acc` is the account id.
 pub const CODEX_ORG: &str = "codex";
@@ -87,7 +88,7 @@ pub enum ProviderError {
 }
 
 /// A provider's credit balance, in US dollars.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Credits {
     pub left: f64,
@@ -100,6 +101,9 @@ pub struct Credits {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProviderReading {
     pub account: AccountRef,
+    /// The login's email, when the provider names it (Codex's usage answer,
+    /// `agy`'s payload); Ollama's login has none.
+    pub email: Option<String>,
     pub plan: Option<String>,
     pub usage: Option<Usage>,
     pub credits: Option<Credits>,

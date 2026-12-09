@@ -4854,7 +4854,9 @@ pub enum ProviderError {
 
 pub struct Credits { pub left: f64, pub allowance: Option<f64>,
     pub until: Option<DateTime<Utc>>, pub purchased: Option<f64> }
-pub struct ProviderReading { pub account: AccountRef, pub plan: Option<String>,
+pub struct ProviderReading { pub account: AccountRef,
+    pub email: Option<String>,   // Codex's usage answer, agy's payload; None for Ollama
+    pub plan: Option<String>,
     pub usage: Option<Usage>, pub credits: Option<Credits>,
     pub spend_24h: Option<Result<f64, String>>,
     pub hours: Option<Result<Vec<OllamaHourRecord>, String>> }
@@ -4893,7 +4895,12 @@ pub fn switch_to(app: &AppPaths, paths: &CodexPaths, secrets: &dyn SecretStore,
 pub fn usage_from(answer: &Value) -> Result<(Usage, Option<String>, AccountRef), ProviderError>;
 fn window_kind(seconds: i64, additional: bool) -> LimitKind;
 fn plan_type(value: Option<&Value>) -> Result<Option<String>, ProviderError>;
+fn email(value: Option<&Value>) -> Result<Option<String>, ProviderError>;
 ```
+
+The usage answer's `email` is the reading's `email`: missing, `null` or `""` is `None`, as for
+`plan_type`; any other value that is no string is `Shape("the Codex answer's email is not a
+string")`.
 
 `read` reads `paths.auth_file` once and never writes it. A missing file is `NoLogin`; a file that
 is not a JSON object, or whose `tokens` is not an object, is `Shape` with a sentence that never
@@ -4994,6 +5001,39 @@ count of the answer is at least the hour's stored line and at least one is large
 smaller count is an older answer, dropped whole and named once per hour through the recorder's
 warnings, which the thread prints once per text. An answer without `buckets` is a warning once per
 text too. The account is `AccountRef { acc: "ollama", org: "ollama" }`, the plan `None`.
+
+## readings — `provider-readings.json` (`status --limits`)
+
+```rust
+pub const READINGS_VERSION: u32 = 1;
+pub enum ReadingsError { Io { path, source }, Unreadable { path: PathBuf, reason: String } }
+pub struct Readings { pub version: u32, pub logins: Vec<LoginReading> }   // camelCase
+pub struct LoginReading { pub account: AccountRef, pub email: Option<String>,
+    pub plan: Option<String>, pub at: Option<DateTime<Utc>>, pub usage: Option<Usage>,
+    pub credits: Option<Credits>, pub spend_24h: Option<f64>, pub live: bool, pub ended: bool }
+impl Readings {
+    pub fn load(app: &AppPaths) -> Result<Readings, ReadingsError>; // no file = no logins
+    pub fn save(&self, app: &AppPaths) -> Result<(), ReadingsError>; // atomic, 0600
+    pub fn read(&mut self, reading: &ProviderReading, at: DateTime<Utc>);
+    pub fn mark_live(&mut self, org: &str, live: Option<&AccountRef>);
+    pub fn ended(&mut self, account: &AccountRef);
+    pub fn keep_only(&mut self, org: &str, accounts: &[AccountRef]);
+}
+```
+
+The last reading of every Codex and Ollama login the provider thread read this run, **whatever the
+cards**: a login found while its card is off is in it too. Google is not: its numbers are in
+`google.json`. `read` replaces the login's entry (a new login is appended, so the order is the order
+of first reading) and keeps its `live`; a failed 24 h spend is `None`. A Codex round then
+`mark_live`s the login `auth.json` names (none when the whole list was read without one), marks an
+`Expired` answer `ended` (its last numbers stay; a login this run never read is listed without
+numbers, `at: None`), leaves any other failed answer as it was, and `keep_only`s the logins of its
+answers, so a forgotten copy leaves the file. An Ollama poll that fails keeps the last entry. The
+thread writes the file in `publish`, only when it differs from what it last wrote; a failed write
+goes through `report_error` and is tried again after the next poll. The file is never read back by
+the thread: a new run starts empty and writes what it reads. A file of another version, or one that
+does not parse, is `Unreadable` with the reason. `AppPaths::provider_readings_file()` is
+`<data_dir>/provider-readings.json`.
 
 ## api.rs additions (step D)
 
