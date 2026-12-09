@@ -29,7 +29,11 @@ const SECOND_ORG_UUID: &str = "5f2c8a1b-9d4e-4f6a-8b3c-7e2d1a9c4b5e";
 const THIRD_ACCOUNT_UUID: &str = "0f5f8b7e-6f0a-4d6e-9b0a-8c1d2e3f4a5b";
 const THIRD_ORG_UUID: &str = "7c3a9e1d-2b4f-4a6c-8d0e-3f5b7a9c1d2e";
 
-const ENDS_AT_MS: i64 = 1_796_772_840_000;
+/// The logins' end, 300 days after the test runs: a fixed date became a
+/// login that had ended once the calendar passed it.
+fn ends_at_ms() -> i64 {
+    (chrono::Utc::now() + chrono::Duration::days(300)).timestamp_millis()
+}
 
 /// One real-shaped Claude Code login + identity.
 struct Live {
@@ -104,7 +108,7 @@ impl Live {
                 "accessToken": self.access_token(),
                 "refreshToken": self.refresh_token(),
                 "expiresAt": 1_794_356_040_000_i64,
-                "refreshTokenExpiresAt": ENDS_AT_MS,
+                "refreshTokenExpiresAt": ends_at_ms(),
                 "scopes": [
                     "user:inference", "user:profile", "user:file_upload",
                     "user:mcp_servers", "user:plugins", "user:sessions:claude_code"

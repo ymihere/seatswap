@@ -639,6 +639,9 @@ pub struct Limit {
     pub percent: f64,
     pub severity: Severity,
     pub resets_at: Option<DateTime<Utc>>,
+    /// The model group the limit counts, in the provider's words (`Fable`,
+    /// `Gemini`, `Claude/GPT`): always for a `weekly_scoped` limit, and for a
+    /// session that counts only some models. `None` counts every model.
     pub model: Option<String>,
     pub is_active: bool,
 }
@@ -660,16 +663,6 @@ impl LimitKind {
             "weekly_scoped" => LimitKind::WeeklyScoped,
             other => LimitKind::Other(other.to_string()),
         }
-    }
-
-    /// Whether a limit of this kind blocks the whole account at 100 %, without
-    /// knowing its sessions (spec §7.2, "Usable"): the 5 h session and the week
-    /// of all models do; a per-model weekly limit blocks only while a session on
-    /// that model runs (`engine::blocking_limit`), and any other limit never
-    /// blocks. The history still records every kind's 100 % moment, so a reader
-    /// that asks whether an *account* was blocked uses this.
-    pub fn blocks_whole_account(&self) -> bool {
-        matches!(self, LimitKind::Session | LimitKind::WeeklyAll)
     }
 
     /// The text the server uses for this kind, the inverse of [`from_api`](Self::from_api).
@@ -723,7 +716,23 @@ impl LoadLevel {
     }
 }
 
+/// [`Limit::blocks_whole_account`] for a limit the history names by its kind
+/// and model group: the one rule both use.
+pub fn blocks_whole_account(kind: &LimitKind, model: Option<&str>) -> bool {
+    matches!(kind, LimitKind::Session | LimitKind::WeeklyAll) && model.is_none()
+}
+
 impl Limit {
+    /// Whether this limit blocks the whole account at 100 %, without knowing
+    /// its sessions (spec §7.2, "Usable"): a 5 h session or a week that counts
+    /// every model does; a limit of one model group blocks only while a session
+    /// on that model runs (`engine::blocking_limit`), and any other limit never
+    /// blocks. The history still records every limit's 100 % moment, so a
+    /// reader that asks whether an *account* was blocked uses this.
+    pub fn blocks_whole_account(&self) -> bool {
+        blocks_whole_account(&self.kind, self.model.as_deref())
+    }
+
     /// Whether this limit blocks at `now` (spec §2.7): at 100 % or more and its
     /// window is not over. A session limit's window is over when its reset is
     /// at or before `now`; a week is played from 0 % after its reset by the
@@ -821,16 +830,18 @@ impl Usage {
         })
     }
 
+    /// The account's 5 h session: the one that counts every model. A session
+    /// of one model group is a limit beside it, never this one.
     pub fn session(&self) -> Option<&Limit> {
         self.limits
             .iter()
-            .find(|limit| limit.kind == LimitKind::Session)
+            .find(|limit| limit.kind == LimitKind::Session && limit.model.is_none())
     }
 
     pub fn weekly_all(&self) -> Option<&Limit> {
         self.limits
             .iter()
-            .find(|limit| limit.kind == LimitKind::WeeklyAll)
+            .find(|limit| limit.kind == LimitKind::WeeklyAll && limit.model.is_none())
     }
 
     pub fn weekly_scoped(&self) -> impl Iterator<Item = &Limit> {
@@ -1610,14 +1621,51 @@ mod tests {
         assert_eq!(LoadLevel::Locked.color(), "#ef4444");
     }
 
-    /// Only the 5 h session and the week of all models block the whole account;
-    /// a per-model weekly limit and any other kind do not (spec §7.2, "Usable").
+    fn limit_of(kind: LimitKind, model: Option<&str>) -> Limit {
+        Limit {
+            kind,
+            percent: 40.0,
+            severity: Severity::Normal,
+            resets_at: None,
+            model: model.map(str::to_string),
+            is_active: false,
+        }
+    }
+
+    /// Only a 5 h session and a week that count every model block the whole
+    /// account; a limit of one model group and any other kind do not (spec
+    /// §7.2, "Usable").
     #[test]
-    fn only_session_and_weekly_all_block_the_whole_account() {
-        assert!(LimitKind::Session.blocks_whole_account());
-        assert!(LimitKind::WeeklyAll.blocks_whole_account());
-        assert!(!LimitKind::WeeklyScoped.blocks_whole_account());
-        assert!(!LimitKind::Other("monthly_extra".to_string()).blocks_whole_account());
+    fn only_limits_of_every_model_block_the_whole_account() {
+        assert!(limit_of(LimitKind::Session, None).blocks_whole_account());
+        assert!(limit_of(LimitKind::WeeklyAll, None).blocks_whole_account());
+        assert!(!limit_of(LimitKind::Session, Some("Gemini")).blocks_whole_account());
+        assert!(!limit_of(LimitKind::WeeklyScoped, Some("Fable")).blocks_whole_account());
+        assert!(!limit_of(LimitKind::WeeklyScoped, None).blocks_whole_account());
+        assert!(
+            !limit_of(LimitKind::Other("monthly_extra".to_string()), None).blocks_whole_account()
+        );
+    }
+
+    /// The account's session is the one that counts every model: a session of
+    /// one model group is neither found nor mistaken for it, whatever the order.
+    #[test]
+    fn the_session_of_one_model_group_is_not_the_accounts_session() {
+        let scoped_only = Usage {
+            limits: vec![limit_of(LimitKind::Session, Some("Claude/GPT"))],
+            extra_usage_enabled: false,
+            warnings: Vec::new(),
+        };
+        assert!(scoped_only.session().is_none());
+
+        let mut every = limit_of(LimitKind::Session, None);
+        every.percent = 12.0;
+        let both = Usage {
+            limits: vec![limit_of(LimitKind::Session, Some("Claude/GPT")), every],
+            extra_usage_enabled: false,
+            warnings: Vec::new(),
+        };
+        assert_eq!(both.session().map(|limit| limit.percent), Some(12.0));
     }
 
     #[test]

@@ -601,22 +601,25 @@ input[type="checkbox"] {
   color: var(--danger);
 }
 
+/* One grid for a card's rows, so every bar starts at the same place: the name
+   column is as wide as the card's longest name, at least 46px (Week, Session,
+   a model's week) and at most 120px (Claude/GPT · 5h, gpt-6-astra · 5h). */
 .usage-rows {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
+  display: grid;
+  grid-template-columns: fit-content(120px) minmax(0, 1fr) 44px 56px;
+  align-items: center;
+  column-gap: 6px;
+  row-gap: 4px;
   margin-top: 2px;
 }
 
 .usage-row {
-  display: grid;
-  grid-template-columns: 46px minmax(0, 1fr) 44px 56px;
-  align-items: center;
-  column-gap: 6px;
+  display: contents;
   font-size: 11px;
 }
 
 .usage-name {
+  min-width: 46px;
   color: var(--muted);
   white-space: nowrap;
   overflow: hidden;

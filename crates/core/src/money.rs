@@ -708,6 +708,29 @@ fn is_month_kind(kind: &LimitKind) -> bool {
     matches!(kind, LimitKind::Other(name) if name == "monthly_credits")
 }
 
+/// The kind a subscription's limit is valued under, or `None` for a limit
+/// that values nothing: the week of every model ([`LimitKind::WeeklyAll`]),
+/// Ollama's month, and for Google, which has no week of every model, the
+/// Gemini week, filed as its week. The one rule every reading and window of
+/// the [`Valuer`] passes.
+pub(crate) fn valued_kind(
+    account: &AccountRef,
+    kind: &LimitKind,
+    model: Option<&str>,
+) -> Option<LimitKind> {
+    match kind {
+        LimitKind::WeeklyAll if model.is_none() => Some(LimitKind::WeeklyAll),
+        LimitKind::WeeklyScoped
+            if Company::of_account(account) == Company::Google
+                && model == Some(crate::providers::google::GEMINI) =>
+        {
+            Some(LimitKind::WeeklyAll)
+        }
+        _ if is_month_kind(kind) => Some(kind.clone()),
+        _ => None,
+    }
+}
+
 /// A model id's company and its id in that company's models.dev list: the
 /// decision behind [`Company::of_model`] and [`model_price_key`]. An Ollama
 /// cloud id loses Ollama's `-cloud` marker there: `<name>:cloud` is `<name>`,
@@ -1446,7 +1469,10 @@ impl Valuer {
             HashMap::new();
         for hosted in &windows.records {
             let record = &hosted.record;
-            if !matches!(record.k, LimitKind::WeeklyAll | LimitKind::Other(_)) || !record.reset {
+            let Some(kind) = valued_kind(&record.account, &record.k, record.m.as_deref()) else {
+                continue;
+            };
+            if !record.reset {
                 continue;
             }
             let start_of = |sample: &Hosted<Sample>| {
@@ -1454,7 +1480,7 @@ impl Valuer {
                     .record
                     .l
                     .iter()
-                    .find(|limit| limit.k == record.k && limit.r.is_some())
+                    .find(|limit| limit.k == record.k && limit.m == record.m && limit.r.is_some())
                     .map(|limit| (sample.record.t, limit.p))
             };
             // The samples are sorted by time: the first one at or after the
@@ -1470,7 +1496,7 @@ impl Valuer {
                 window_starts
                     .entry(record.account.clone())
                     .or_default()
-                    .insert((record.k.as_api().to_string(), t), percent);
+                    .insert((kind.as_api().to_string(), t), percent);
             }
         }
 
@@ -1537,7 +1563,9 @@ impl Valuer {
             // Only a window of the page's own range is named (its midpoint in
             // `range`, as the weeks list places it), not one of the neighbouring
             // weeks the widened read takes in for valuing.
-            if hosted.record.k == crate::api::LimitKind::WeeklyAll
+            let record = &hosted.record;
+            if valued_kind(&record.account, &record.k, record.m.as_deref())
+                == Some(LimitKind::WeeklyAll)
                 && window_used(&hosted.record).is_none()
                 && window_midpoint(&hosted.record)
                     .is_some_and(|midpoint| range.from <= midpoint && midpoint < range.to)
@@ -1638,15 +1666,15 @@ impl Valuer {
     }
 
     fn finished_window(&mut self, record: &WindowRecord) -> Result<(), MoneyError> {
-        if record.k != LimitKind::WeeklyAll && !is_month_kind(&record.k) {
+        let Some(kind) = valued_kind(&record.account, &record.k, record.m.as_deref()) else {
             return Ok(());
-        }
+        };
         let end = record.end;
-        let start = match &record.k {
+        let start = match &kind {
             LimitKind::WeeklyAll => record.weekly_start(),
             _ => Self::month_start(end)?,
         };
-        let index = self.window_index(&record.account, &record.k, start, end);
+        let index = self.window_index(&record.account, &kind, start, end);
         let window = &mut self.windows[index];
         // A window that ends below its start has no use (`stats::window_used`
         // says `None`): it adds nothing to the week's use, and `Valuer::build`
@@ -1684,10 +1712,10 @@ impl Valuer {
 
     fn sample_window(&mut self, sample: &Sample) -> Result<(), MoneyError> {
         for limit in &sample.l {
-            let month = is_month_kind(&limit.k);
-            if limit.k != LimitKind::WeeklyAll && !month {
+            let Some(kind) = valued_kind(&sample.account, &limit.k, limit.m.as_deref()) else {
                 continue;
-            }
+            };
+            let month = is_month_kind(&kind);
             let Some(end) = limit.r else {
                 continue;
             };
@@ -1696,8 +1724,8 @@ impl Valuer {
             } else {
                 end - Duration::days(7)
             };
-            let start = self.after_early_reset(&sample.account, &limit.k, start, end);
-            let index = self.window_index(&sample.account, &limit.k, start, end);
+            let start = self.after_early_reset(&sample.account, &kind, start, end);
+            let index = self.window_index(&sample.account, &kind, start, end);
             let window = &mut self.windows[index];
             if window.finished {
                 continue;
@@ -1707,7 +1735,7 @@ impl Valuer {
                 if let Some(from) = self
                     .window_starts
                     .get(&sample.account)
-                    .and_then(|starts| starts.get(&(limit.k.as_api().to_string(), sample.t)))
+                    .and_then(|starts| starts.get(&(kind.as_api().to_string(), sample.t)))
                     .copied()
                 {
                     window.from = Some(from);

@@ -6,6 +6,22 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- A limit that counts only one model group says so, and never blocks the whole account. Google's
+  four limits are what they are: `Gemini 5h` and `Claude/GPT 5h` are 5h sessions, `Gemini week` and
+  `Claude/GPT week` weeks, each of its group; before, Gemini's pair passed for the account's session
+  and week, and the Claude/GPT pair was neither recorded nor known as a 5h or a week. A Codex model's
+  own 5h limit is that model's session instead of a nameless `5h limit`. The Google card shows its
+  four limits as bars without a gauge, a per-model 5h as `{model} · 5h`, and agy's status line names
+  each limit by its group. A card's limit names are shown whole (up to 120 px) instead of being cut
+  after 46 px, and every bar of a card starts at the same place. The history now records all four Google limits; an older Google record
+  is read as Gemini's, and a Google subscription's week in the statistics stays its Gemini week.
+- Update every host that shares one history folder together. Until then an older version on another
+  host shows two Google figures wrong: the Google row of the This-week card says it has no reading
+  of this week's usage, and the Subscriptions page leaves out Google's weeks recorded by an updated
+  host.
+
 ## [1.6.5] - 2026-12-03
 
 ### Fixed

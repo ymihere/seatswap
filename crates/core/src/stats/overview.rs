@@ -3268,9 +3268,10 @@ mod tests {
                         t: utc("2026-11-17T09:00:00Z"),
                         account: google.clone(),
                         src: Source::Statusline,
+                        // Google's subscription is valued by its Gemini week.
                         l: vec![crate::history::LimitSample {
-                            k: LimitKind::WeeklyAll,
-                            m: None,
+                            k: LimitKind::WeeklyScoped,
+                            m: Some(crate::providers::google::GEMINI.to_string()),
                             p: percent,
                             r: Some(utc("2026-11-23T10:00:00Z")),
                             b: true,

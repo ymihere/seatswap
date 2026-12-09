@@ -570,7 +570,7 @@ fn read_file<R: Record>(
                 continue;
             }
         };
-        match serde_json::from_str::<R>(text) {
+        match parse::<R>(text) {
             Ok(record) => {
                 let at = record.at();
                 if at >= range.from && at < range.to {
@@ -690,7 +690,7 @@ impl HistoryDir {
                 let Ok(text) = std::str::from_utf8(line) else {
                     continue;
                 };
-                if let Ok(record) = serde_json::from_str::<R>(text) {
+                if let Ok(record) = parse::<R>(text) {
                     if keep(&record) {
                         let at = record.at();
                         earliest = Some(earliest.map_or(at, |first| first.min(at)));
@@ -727,7 +727,7 @@ impl HistoryDir {
             let Ok(text) = std::str::from_utf8(line) else {
                 continue;
             };
-            if let Ok(record) = serde_json::from_str::<R>(text) {
+            if let Ok(record) = parse::<R>(text) {
                 let at = record.at();
                 if newest.is_none_or(|newest| at > newest) {
                     newest = Some(at);
@@ -1287,6 +1287,14 @@ fn time_text(time: DateTime<Utc>) -> String {
 /// A number in the export, without a trailing `.0` for a whole percentage.
 fn number_text(value: f64) -> String {
     format!("{value}")
+}
+
+/// One line as a record of today's form ([`Record::read_as_today`]): the one
+/// way every reader turns a line into a record.
+fn parse<R: Record>(text: &str) -> serde_json::Result<R> {
+    let mut record = serde_json::from_str::<R>(text)?;
+    record.read_as_today();
+    Ok(record)
 }
 
 #[cfg(test)]

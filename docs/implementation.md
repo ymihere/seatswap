@@ -487,16 +487,22 @@ pub struct Limit {
     pub percent: f64,
     pub severity: Severity,          // Normal | Warning | Critical | Other(String)
     pub resets_at: Option<DateTime<Utc>>,
-    pub model: Option<String>,       // scope.model.display_name
+    pub model: Option<String>,       // scope.model.display_name: the model group the limit counts; None = every model
     pub is_active: bool,
 }
+impl Limit {
+    /// A Session or WeeklyAll that names no model ([`blocks_whole_account`]).
+    pub fn blocks_whole_account(&self) -> bool;
+}
+/// The one rule, also for a limit the history names by kind and model.
+pub fn blocks_whole_account(kind: &LimitKind, model: Option<&str>) -> bool;
 impl Usage {
     /// limits[] when present; else build Session from five_hour and WeeklyAll from seven_day
     /// (utilization → percent, severity Normal); null or missing parts are left out.
     /// Unknown keys ignored. A reply that is not an object → Decode.
     pub fn from_json(v: &serde_json::Value) -> Result<Usage, ApiError>;
-    pub fn session(&self) -> Option<&Limit>;
-    pub fn weekly_all(&self) -> Option<&Limit>;
+    pub fn session(&self) -> Option<&Limit>;      // the Session without a model
+    pub fn weekly_all(&self) -> Option<&Limit>;   // the WeeklyAll without a model
     pub fn weekly_scoped(&self) -> impl Iterator<Item = &Limit>;
     /// The limit with is_active, else the highest percent, else None.
     pub fn binding(&self) -> Option<&Limit>;
@@ -837,7 +843,10 @@ pub enum HistoryError { Io { path, source }, Json { path, line, source }, HostTa
 pub enum Kind { Samples, Windows, Events, Tokens, Sessions, Up, Projects, Ollama }
 // stems: samples windows events tokens sessions up projects ollama
 pub trait Record: Serialize + DeserializeOwned { const KIND: Kind; fn at(&self) -> DateTime<Utc>;
-    fn is_claude(&self) -> bool { true } }                  // see step D
+    fn is_claude(&self) -> bool { true }                    // see step D
+    // An earlier version's record in today's form; every line read passes it (read.rs `parse`).
+    // Sample, WindowRecord and a Blocked/Unblocked event run providers::google::read_old_limit.
+    fn read_as_today(&mut self) {} }
 
 pub struct AccountRef { pub acc: String, pub org: String }        // accountUuid and organizationUuid
 impl AccountRef { pub fn of(account: &Account) -> AccountRef;
@@ -845,6 +854,7 @@ impl AccountRef { pub fn of(account: &Account) -> AccountRef;
 pub enum Source { Poll, Statusline }
 pub struct LimitSample { pub k: LimitKind, pub m: Option<String>, pub p: f64, pub r: Option<DateTime<Utc>>, pub b: bool }
 pub struct Sample { pub t: DateTime<Utc>, #[serde(flatten)] pub account: AccountRef, pub src: Source, pub l: Vec<LimitSample> }
+impl Sample { pub fn limit(&self, kind: &LimitKind) -> Option<&LimitSample>; }  // that kind without a model
 pub struct WindowRecord { #[serde(flatten)] pub account: AccountRef, pub k: LimitKind, pub m: Option<String>,
     pub start: Option<DateTime<Utc>>, pub end: DateTime<Utc>, #[serde(rename = "final")] pub final_percent: f64,
     pub lost: Option<f64>, #[serde(rename = "lastSample")] pub last_sample: DateTime<Utc>,
@@ -1202,9 +1212,10 @@ impl<R: Remote> Engine<R> {
     pub fn set_models_in_use(&mut self, models: Option<BTreeSet<String>>);
 }
 pub enum Blocker { Week, Session, Model(String) }
-/// Why this usage blocks the account, or None. Week: weekly_all >= 100. Session: session >= 100.
-/// Model(m): a weekly_scoped limit of m >= 100 and a model in use contains m lower-cased; with
-/// models_in_use None, only while the server marks that limit active.
+/// Why this usage blocks the account, or None. Week: weekly_all >= 100. Session: the session
+/// without a model >= 100. Model(m): a weekly_scoped limit or a session of model m >= 100 and a
+/// model in use contains m lower-cased; with models_in_use None, only while the server marks that
+/// limit active.
 pub fn blocker(usage: &Usage, models_in_use: Option<&BTreeSet<String>>) -> Option<Blocker>;
 /// At least one view has a working login, and every view with a working login has a Blocker.
 pub fn all_blocked(views: &[AccountView]) -> bool;
@@ -2680,6 +2691,11 @@ pub(crate) fn openai_subscription_at(timelines: &HashMap<String, Timeline>,
     stored: &BTreeSet<AccountRef>, host: &str, t: DateTime<Utc>)
     -> Result<AccountRef, Missing>;
 pub(crate) fn ollama_subscription() -> AccountRef;   // acc and org both "ollama"
+/// The kind a limit is valued under, or None: WeeklyAll without a model, Google's Gemini
+/// WeeklyScoped (filed as WeeklyAll: Google has no week of every model), Ollama's month. Every
+/// reading and window of the Valuer, and the weeks of the Subscriptions page, pass it.
+pub(crate) fn valued_kind(account: &AccountRef, kind: &LimitKind, model: Option<&str>)
+    -> Option<LimitKind>;
 
 pub struct Valuer { … }
 impl Valuer {
@@ -4921,8 +4937,8 @@ mode 0600, atomic. A missing `auth.json` is no `from`. It writes no history; the
 `usage_from` reads `rate_limit.primary_window` and `.secondary_window`: `used_percent` is the
 percent, `limit_window_seconds` picks the kind, `reset_at` is the reset when present. An entry of
 `additional_rate_limits` has its own `rate_limit` (a `null` one skipped) and a required
-`limit_name` that becomes the limit's `model`. `window_kind` is the one mapping: 18000 no → `Session`,
-604800 no → `WeeklyAll`, 604800 yes → `WeeklyScoped`, a multiple of 3600 → `Other("{h}h limit")`, a
+`limit_name` that becomes the limit's `model`. `window_kind` is the one mapping: 18000 → `Session`
+(with the entry's model: that model's session), 604800 no → `WeeklyAll`, 604800 yes → `WeeklyScoped`, a multiple of 3600 → `Other("{h}h limit")`, a
 multiple of 60 → `Other("{m}min limit")`, else `Other("{s}s limit")`. `plan_type` is `None` when
 absent, `null` or the empty string, otherwise its first character is uppercased; any other type is a
 shape error. Every limit's `severity` is `Normal`; `api::mark_highest_active` runs last. Codex leaves
@@ -5256,11 +5272,13 @@ the `stale` class (the CSS greys the gauge and both row lists, opacity 0.55) and
 `card-note error` under the rows; a first failure with no numbers leaves the title and the error
 text.
 
-The limit rows are the account card's `renderLimitRows`: `Week`, `Session`, the scoped limits by
-their model (or `Scoped`) and every other limit by its kind name, in that order, each with its reset
-when it has one. An `Other` limit that names a model is labelled `{model} · {name}`
-(`gpt-6-astra · 5h limit`), so two per-model limits of the same length do not become two identical
-rows. With no rows the card says `No usage limits in the reply.` A credits card instead uses
+The limit rows are the account card's `renderLimitRows`: `Week` and `Session` (`findLimit`: the
+limit of that kind without a model), the limits of one model group (`scopedLimits`: a per-model week
+by its model or `Scoped`, with its reset only on a card without `Week`; a per-model session as
+`{model} · 5h` with its reset) and every other limit
+by its kind name, in that order, each with its reset when it has one. An `Other` limit that names a
+model is labelled `{model} · {name}` (`gpt-6-astra · 24h limit`), so two per-model limits of the same
+length do not become two identical rows. With no rows the card says `No usage limits in the reply.` A credits card instead uses
 `renderCreditRows`:
 
 | Row | Value |
@@ -5313,14 +5331,21 @@ pub struct GoogleBucket { pub id: String, pub percent: Option<f64>,
 pub struct GoogleFeed { pub at: DateTime<Utc>, pub email: String, pub plan: Option<String>,
     pub buckets: Vec<GoogleBucket> }                       // <data>/google.json
 pub struct GoogleReading { pub reading: ProviderReading,
-    pub recorded: ProviderReading,   // Session and WeeklyAll as they were at `at`, an unused one without its reset; no usage without either
+    pub recorded: ProviderReading,   // the four known limits as they were at `at`, an unused one without its reset; no usage without one
     pub at: DateTime<Utc>, pub notes: Vec<String> }
 pub fn is_payload(raw: &Value) -> bool;
 pub fn feed_from_payload(raw: &Value, now: DateTime<Utc>) -> Option<GoogleFeed>;
 pub fn write_if_due(app: &AppPaths, feed: &GoogleFeed) -> io::Result<bool>; // never back to an older number
 pub fn read(app: &AppPaths, now: DateTime<Utc>) -> Result<Option<GoogleReading>, ProviderError>;
 pub fn reading(feed: GoogleFeed, now: DateTime<Utc>) -> GoogleReading;
-pub fn limit_name(kind: &LimitKind) -> &str;
+pub const GEMINI: &str = "Gemini";          // the model groups of Google's limits
+pub const CLAUDE_GPT: &str = "Claude/GPT";
+/// gemini-5h / 3p-5h → Session, gemini-weekly / 3p-weekly → WeeklyScoped, each with its group as
+/// `model`; any other id → Other(id). `Gemini 5h`, `Claude/GPT week`, or the id.
+pub fn limit_name(limit: &Limit) -> String;
+/// A Google limit without a model, as the history is read: Session → Gemini's session, WeeklyAll →
+/// Gemini's WeeklyScoped. Every other limit stays.
+pub fn read_old_limit(account: &AccountRef, kind: &mut LimitKind, model: &mut Option<String>);
 pub struct Agy { pub paths: AgyPaths, pub program: PathBuf }   // program: the console seatswap
 pub enum AgyLink { NotInstalled, NotConnected, Connected, Other(String) }
 pub fn agy_status_line(program: &Path) -> Result<Value, ProviderError>;

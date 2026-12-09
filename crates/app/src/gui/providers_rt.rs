@@ -1613,8 +1613,8 @@ mod tests {
             "product": "antigravity", "email": email, "plan_tier": plan,
             "quota": {"gemini-weekly": {"remaining_fraction": week.0, "reset_time": week.1},
                       "gemini-5h": {"remaining_fraction": session.0, "reset_time": session.1},
-                      "3p-weekly": {"remaining_fraction": 0.9, "reset_time": week.1},
-                      "3p-5h": {"remaining_fraction": 1.0, "reset_time": session.1}}
+                      "3p-weekly": {"remaining_fraction": week.0, "reset_time": week.1},
+                      "3p-5h": {"remaining_fraction": session.0, "reset_time": session.1}}
         });
         let feed = providers::google::feed_from_payload(&raw, utc(at)).expect("a feed");
         providers::google::write_if_due(app, &feed).expect("the Google file");
@@ -1649,7 +1649,7 @@ mod tests {
     }
 
     /// A Google file appears and goes with its card, and its account is a
-    /// subscription whose Gemini limits are recorded at the time `agy` said them,
+    /// subscription whose four limits are recorded at the time `agy` said them,
     /// once, whatever the tray's own time is.
     #[test]
     fn the_google_card_shows_once_an_account_is_found() {
@@ -1677,8 +1677,8 @@ mod tests {
         assert_eq!(
             view.notes,
             vec![
-                "5h Claude/GPT was reset since the last reading",
-                "5h was reset since the last reading"
+                "Claude/GPT 5h was reset since the last reading",
+                "Gemini 5h was reset since the last reading"
             ]
         );
         assert_eq!(view.usage.expect("usage").limits.len(), 2);
@@ -1693,14 +1693,19 @@ mod tests {
         assert_eq!(samples[0].src, Source::Statusline);
         assert_eq!(samples[0].account.acc, "sam@mail.example");
         assert_eq!(samples[0].account.org, GOOGLE_ORG);
-        let limits: Vec<(LimitKind, f64)> = samples[0]
+        let limits: Vec<(LimitKind, Option<&str>, f64)> = samples[0]
             .l
             .iter()
-            .map(|limit| (limit.k.clone(), limit.p))
+            .map(|limit| (limit.k.clone(), limit.m.as_deref(), limit.p))
             .collect();
         assert_eq!(
             limits,
-            vec![(LimitKind::Session, 50.0), (LimitKind::WeeklyAll, 25.0)]
+            vec![
+                (LimitKind::Session, Some("Claude/GPT"), 50.0),
+                (LimitKind::WeeklyScoped, Some("Claude/GPT"), 25.0),
+                (LimitKind::Session, Some("Gemini"), 50.0),
+                (LimitKind::WeeklyScoped, Some("Gemini"), 25.0),
+            ]
         );
         let added = |event: &Event| matches!(&event.kind, EventKind::AccountAdded { .. });
         let events = google_events(dir.path());

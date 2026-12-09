@@ -260,7 +260,7 @@ On Windows, Codex's saved logins are always private files in the same `secrets` 
 
 **The app's own files.** Besides `accounts.json`, the secrets, `usage-cache.json`, `prices.json` and `fx.json`, the data folder holds the status line's `feed.json` and `burn-next.json`, `machine-id`, `history-root.json` (the history folder this host last wrote, below), the transcript state under `transcripts-state/`, `statusline-keys.json` while a recording runs, and `<data folder>/notification-icon.png`: the picture a notification shows, written when it is missing or holds another picture (a new data folder, one a cleaner emptied, or the icon of an older seatswap). A failed icon write is printed and the notification still goes out without an image.
 
-**History.** seatswap keeps what it saw and did in a folder of its own: `<data folder>/history` (`historyDir` names another one). Every host writes only into its own subfolder `<host>/`, and only appends, so several hosts can share one synced folder without producing a conflict. `<host>/host.json` holds the id of the machine that writes there; when it names another machine, seatswap refuses to write into that subfolder and says why.
+**History.** seatswap keeps what it saw and did in a folder of its own: `<data folder>/history` (`historyDir` names another one). Every host writes only into its own subfolder `<host>/`, and only appends, so several hosts can share one synced folder without producing a conflict. `<host>/host.json` holds the id of the machine that writes there; when it names another machine, seatswap refuses to write into that subfolder and says why. A line is never rewritten, so a record an earlier version wrote is read in today's form, by one rule for every reader (`history::Record::read_as_today`): a Google limit without a model group is Gemini's (§7.9). Hosts that share one folder should run the same version: an older one reads a newer record only as far as it knows its form.
 
 **A new history folder.** When `historyDir` names another folder, this host's history comes along at
 the next start. `<data folder>/history-root.json` (`{"historyRoot":"…"}`) remembers the folder this
@@ -488,10 +488,10 @@ For each account it shows:
 - **Session (5h):** percentage and time until reset (`1h 12min`, `35min`). Only if the reply has a session limit (§3).
 - **Week, all models:** percentage and the reset: more than 48h away the weekday and clock time (`Sun 02:00`); otherwise the time until it, `1d 18h` from 24h on, `5h 40min` below.
 - One rule for every reset shown (pop-up, tray menu, CLI): under 24h hours and minutes, 24–48h days and hours, beyond 48h weekday and clock time. Minutes round up, and a reset time is shown rounded up to the full minute: the server sends a moment just before the boundary (`00:59:59.59`), which is meant as `01:00`.
-- **Week, scoped:** one row per scoped weekly limit (e.g. Fable), percentage only.
+- **Week, scoped:** one row per scoped weekly limit (e.g. Fable), percentage only beside the week of every model; on a card without that week (Google's) with its reset, as the week's.
 - **Binding limit:** the one with `is_active: true`, or else the highest percentage, the first of
   equals. This drives the tray icon.
-- **Usable:** the login works, the usage is known, and no limit blocks the account. The week is below 100 %, the 5h session below 100 %, and a per-model weekly limit below 100 % while a running session uses that model. A per-model limit at 100 % blocks the account only while a session on that model is open (busy or idle); with `readSessions` off, it blocks only while the server marks it as the binding one.
+- **Usable:** the login works, the usage is known, and no limit blocks the account. The week is below 100 %, the 5h session below 100 %, and a per-model limit below 100 % while a running session uses that model. A limit names a model group (its `model`) when it counts only those models: always a `weekly_scoped` week, and a `session` of one group (Google's and a Codex model's own 5h). Only a session and a week that name no model block the whole account; a per-model limit at 100 %, a week or a 5h session, blocks the account only while a session on that model is open (busy or idle); with `readSessions` off, it blocks only while the server marks it as the binding one.
 - **Which limit blocks:** when several limits are at 100 %, the one with the latest reset time is named; one without a reset time comes before one with a time. On a tie the week comes before a model, and a model before the 5h session.
 - **Extra usage / spend:** only if enabled.
 
@@ -957,8 +957,8 @@ The answer becomes the same limits a Claude account has:
   5h session and 604800 s the week; `used_percent` is the percent and `reset_at` (seconds since the
   epoch) the reset time. `reset_after_seconds` is ignored.
 - An `additional_rate_limits` entry is a per-model limit: its `limit_name` is the model. A 604800 s
-  window is a scoped week; 18000 s and every other length keep their own name instead of becoming the
-  account's session or week: `5h limit`, `24h limit`, `30min limit`, `45s limit`.
+  window is that model's scoped week and 18000 s that model's 5h session, neither the account's own;
+  every other length keeps its own name: `24h limit`, `30min limit`, `45s limit`.
 - The plan is `plan_type` with its first letter capitalised (`plus` → `Plus`); the account is the
   answer's `account_id` under the organization `codex`.
 - One limit is marked active: the one with the highest percent, the first of equals. The answer has
@@ -1056,11 +1056,15 @@ sentence `agy's status line already runs {command}; seatswap does not replace it
 "seatswap statusline" in {path}.`
 A payload whose `product` is `antigravity` is agy's: it touches neither the feed nor the recorded keys,
 and the line printed for `agy` is the plan as `agy` names it and each limit,
-`Google AI Pro · 5h 60% · week 6%` (`Google` without a plan, empty without an account). With an `email`
+`Google AI Pro · Claude/GPT 5h 20% · Claude/GPT week 3% · Gemini 5h 60% · Gemini week 6%` (`Google`
+without a plan, empty without an account). With an `email`
 and a non-empty `quota` the numbers go to `<data>/google.json` under the feed's write rule. The percent
-is `100 × (1 − remaining_fraction)`, the reset is `reset_time`. `gemini-5h` is the session and
-`gemini-weekly` the week; `3p-5h` and `3p-weekly` are `5h Claude/GPT` and `week Claude/GPT`; any other
-bucket keeps its id as its name. The four ids were seen in a real payload of agy 1.5.17.
+is `100 × (1 − remaining_fraction)`, the reset is `reset_time`. Each of Google's limits counts one
+model group, so none is the account's session or week and none blocks the whole account: `gemini-5h`
+is a `session` and `gemini-weekly` a `weekly_scoped` week of the model group `Gemini`, `3p-5h` and
+`3p-weekly` the same pair of `Claude/GPT`. A limit is named by its group and window (`Gemini 5h`,
+`Claude/GPT week`); any other bucket keeps its id as its name and kind `other`. The four ids were seen
+in a real payload of agy 1.5.17.
 
 An open `agy` session keeps saying the numbers of its own last answer while another one works on, so a
 stored number is kept against an older one of the same email and plan: less use of the same window (the
@@ -1092,18 +1096,22 @@ last one signed in, so a week can read too low. `Show a Google card` only hides 
 
 A Google account is a provider subscription (`GO`, `#0d9488`), created at its first reading and edited
 like an account's; its plan comes from `agy`. One reading of the file is recorded once, at the time
-`agy` said it and as a status-line reading, so a drop in it is never an early reset: the session and the
-week as they were then, whatever has ended since. A limit nobody has used is recorded without a reset:
-it has no window that could end unused, like a Claude limit without one. The Claude/GPT limits stay on
-the card. seatswap does
+`agy` said it and as a status-line reading, so a drop in it is never an early reset: the four limits as
+they were then, whatever has ended since; a bucket of another id has no known window and is not
+recorded. A limit nobody has used is recorded without a reset: it has no window that could end unused,
+like a Claude limit without one. Before limits named their model group, the history held only the
+Gemini pair, written as the session and the week of every model; such a Google record, also one that a
+host of an older version still writes, is read as Gemini's 5h session and Gemini's week (§5). A Google
+subscription's week, the one its use and money are valued by (the Subscriptions page, the This-week
+card), is its Gemini week. seatswap does
 not record the work `agy` does: what a Google week was worth is unknown with that reason, never 0, and a
 figure that sets recorded work against what was paid (the Subscriptions totals and total row, the
 This-week card's paid sum and its share) leaves Google out.
 
 **What the card shows.** One card per switched-on provider, Codex first. A Codex card has the
 account card's rings and bars, the plan and a row per limit with its reset and its own name; a
-per-model limit of another length is labelled `{model} · {name}`, for example
-`gpt-6-astra · 5h limit`. Under the OpenAI card it lists every saved Codex login with its own usage,
+per-model week is labelled by its model, a per-model 5h session `{model} · 5h`, and a per-model limit
+of another length `{model} · {name}`, for example `gpt-6-astra · 24h limit`. Under the OpenAI card it lists every saved Codex login with its own usage,
 the live one first; a click switches to it, with a pending row until the answer and then the note
 above. An Ollama card on a new plan has the credit rows, in the page's one money rule (§11.5): whole
 dollars from 10 on, two decimals below, so `212 USD of 300 USD` and `3.18 USD`. A first reading
@@ -1367,7 +1375,7 @@ The target is somewhere between the macOS Control Centre and Raycast: one floati
   - Dark: background `#0f1115`, cards `#171a21`, text `#e7e9ee`, muted text `#8b93a7`.
   - Light: background `#f6f7f9`, cards `#ffffff`, text `#0f1115`.
 - **Type:** Inter, or the system UI font as a fallback. Numbers use tabular figures so percentages don't jitter.
-- **Gauges:** two concentric rings per account. The outer ring is the week, the inner the 5h session; the week's percent is the large figure in the middle. The bars beside the gauge follow the same order: week, then session, then the per-model limits. On a plan without a session limit the inner ring is left out (no grey track) and the week's figure sits centred.
+- **Gauges:** two concentric rings per account. The outer ring is the week, the inner the 5h session, each the one that counts every model; the week's percent is the large figure in the middle. The bars beside the gauge follow the same order: week, then session, then the per-model limits (a per-model week named by its model, a per-model 5h session `{model} · 5h`). A card with neither, Google's, has no gauge, only the bars. On a plan without a session limit the inner ring is left out (no grey track) and the week's figure sits centred.
   - Rings fill with an ease-out animation (400 ms) when the pop-up opens and when values change.
   - Colours follow §7.3, drawn as a soft gradient along the arc, with a faint glow on the red state.
   - Clicking the gauge of an account that is not in use switches to it, like its Switch button. The pointer becomes a hand over it.

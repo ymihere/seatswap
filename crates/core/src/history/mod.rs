@@ -146,6 +146,12 @@ pub trait Record: Serialize + DeserializeOwned + Send {
     fn is_claude(&self) -> bool {
         true
     }
+
+    /// Bring a record written by an earlier version into today's form, as it
+    /// is read ([`crate::providers::google::read_old_limit`]). Files are only
+    /// ever appended to and several hosts write them, so an old line is never
+    /// rewritten; every reader sees it through this.
+    fn read_as_today(&mut self) {}
 }
 
 /// An account by the ids the server uses, never by seatswap's local id.
@@ -203,9 +209,15 @@ pub struct Sample {
 }
 
 impl Sample {
-    /// The sample's limit of `kind`: the one way to find a limit in a sample.
+    /// The sample's limit of `kind` that counts every model: the account's
+    /// session or week, never a limit of one model group ([`Usage::session`]'s
+    /// rule). The one way to find such a limit in a sample.
+    ///
+    /// [`Usage::session`]: crate::api::Usage::session
     pub fn limit(&self, kind: &LimitKind) -> Option<&LimitSample> {
-        self.l.iter().find(|limit| &limit.k == kind)
+        self.l
+            .iter()
+            .find(|limit| &limit.k == kind && limit.m.is_none())
     }
 }
 
@@ -218,6 +230,12 @@ impl Record for Sample {
 
     fn is_claude(&self) -> bool {
         self.account.is_claude()
+    }
+
+    fn read_as_today(&mut self) {
+        for limit in &mut self.l {
+            crate::providers::google::read_old_limit(&self.account, &mut limit.k, &mut limit.m);
+        }
     }
 }
 
@@ -271,6 +289,10 @@ impl Record for WindowRecord {
 
     fn is_claude(&self) -> bool {
         self.account.is_claude()
+    }
+
+    fn read_as_today(&mut self) {
+        crate::providers::google::read_old_limit(&self.account, &mut self.k, &mut self.m);
     }
 }
 
@@ -472,6 +494,14 @@ impl Record for Event {
     fn is_claude(&self) -> bool {
         let accounts = self.kind.accounts();
         accounts.is_empty() || accounts.iter().any(|account| account.is_claude())
+    }
+
+    fn read_as_today(&mut self) {
+        if let EventKind::Blocked { account, k, m } | EventKind::Unblocked { account, k, m } =
+            &mut self.kind
+        {
+            crate::providers::google::read_old_limit(account, k, m);
+        }
     }
 }
 
@@ -1371,6 +1401,147 @@ mod tests {
         AccountRef {
             acc: "sam@mail.example".to_string(),
             org: crate::providers::GOOGLE_ORG.to_string(),
+        }
+    }
+
+    /// A sample's session is the account's own: a session of one model group
+    /// written before it is passed over, and a sample with only such a session
+    /// has none.
+    #[test]
+    fn a_samples_session_counts_every_model() {
+        let limit = |m: Option<&str>, p: f64| LimitSample {
+            k: LimitKind::Session,
+            m: m.map(str::to_string),
+            p,
+            r: None,
+            b: false,
+        };
+        let mut sample = Sample {
+            t: utc("2026-11-14T10:00:00Z"),
+            account: atlas_account(),
+            src: Source::Poll,
+            l: vec![limit(Some("Fable"), 80.0), limit(None, 12.0)],
+        };
+        assert_eq!(sample.limit(&LimitKind::Session).map(|l| l.p), Some(12.0));
+        sample.l.pop();
+        assert_eq!(sample.limit(&LimitKind::Session), None);
+    }
+
+    /// Before Google's limits named their model group, its Gemini pair was
+    /// written as the session and the week of every model. Read back, such a
+    /// record is Gemini's 5 h session and Gemini's week, wherever it is read
+    /// (samples, windows, block events); a record of another company, and a
+    /// Google record that names its group, stay as written.
+    #[test]
+    fn an_old_google_record_reads_as_geminis() {
+        let dir = tempdir().unwrap();
+        let history = HistoryDir::at(dir.path(), "atlas");
+        let at = utc("2026-11-14T10:00:00Z");
+        let google = google_account();
+        let gemini = Some(crate::providers::google::GEMINI.to_string());
+        let claude_gpt = Some(crate::providers::google::CLAUDE_GPT.to_string());
+        let limit = |k: LimitKind, m: Option<String>| LimitSample {
+            k,
+            m,
+            p: 12.0,
+            r: None,
+            b: false,
+        };
+        let sample = |account: &AccountRef, l: Vec<LimitSample>| Sample {
+            t: at,
+            account: account.clone(),
+            src: Source::Statusline,
+            l,
+        };
+        let old = vec![
+            limit(LimitKind::Session, None),
+            limit(LimitKind::WeeklyAll, None),
+        ];
+        history.append(&sample(&google, old.clone())).unwrap();
+        history
+            .append(&sample(&atlas_account(), old.clone()))
+            .unwrap();
+        history
+            .append(&sample(
+                &google,
+                vec![limit(LimitKind::Session, claude_gpt.clone())],
+            ))
+            .unwrap();
+        history
+            .append(&WindowRecord {
+                account: google.clone(),
+                k: LimitKind::WeeklyAll,
+                m: None,
+                start: Some(at - chrono::Duration::days(7)),
+                end: at,
+                final_percent: 12.0,
+                lost: Some(88.0),
+                last_sample: at,
+                plan: None,
+                uncertain: false,
+                reset: false,
+                from: None,
+            })
+            .unwrap();
+        history
+            .append(&Event {
+                t: at,
+                kind: EventKind::Blocked {
+                    account: google.clone(),
+                    k: LimitKind::Session,
+                    m: None,
+                },
+            })
+            .unwrap();
+
+        let samples = history
+            .read::<Sample>(&wide_range(), &Hosts::All)
+            .unwrap()
+            .records;
+        let limits_of = |account: &AccountRef| -> Vec<Vec<(LimitKind, Option<String>)>> {
+            samples
+                .iter()
+                .filter(|hosted| &hosted.record.account == account)
+                .map(|hosted| {
+                    hosted
+                        .record
+                        .l
+                        .iter()
+                        .map(|l| (l.k.clone(), l.m.clone()))
+                        .collect()
+                })
+                .collect()
+        };
+        assert_eq!(
+            limits_of(&google),
+            vec![
+                vec![
+                    (LimitKind::Session, gemini.clone()),
+                    (LimitKind::WeeklyScoped, gemini.clone())
+                ],
+                vec![(LimitKind::Session, claude_gpt)],
+            ]
+        );
+        assert_eq!(
+            limits_of(&atlas_account()),
+            vec![vec![
+                (LimitKind::Session, None),
+                (LimitKind::WeeklyAll, None)
+            ]]
+        );
+
+        let windows = history
+            .read::<WindowRecord>(&wide_range(), &Hosts::All)
+            .unwrap();
+        let window = &windows.records[0].record;
+        assert_eq!((&window.k, &window.m), (&LimitKind::WeeklyScoped, &gemini));
+
+        let events = history.read::<Event>(&wide_range(), &Hosts::All).unwrap();
+        match &events.records[0].record.kind {
+            EventKind::Blocked { k, m, .. } => {
+                assert_eq!((k, m), (&LimitKind::Session, &gemini));
+            }
+            other => panic!("not a block: {other:?}"),
         }
     }
 

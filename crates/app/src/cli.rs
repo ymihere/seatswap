@@ -3443,7 +3443,7 @@ pub(crate) mod tests {
         let now = Utc::now();
 
         let line = statusline_output(&fixture.cli(Command::Statusline), AGY_PAYLOAD, now);
-        assert_eq!(line, "Pro · week 6%");
+        assert_eq!(line, "Pro · Gemini week 6%");
         assert!(app.google_file().is_file());
         assert!(!app.feed_file().exists());
         assert!(!app.statusline_keys_file().exists());
@@ -3466,8 +3466,11 @@ pub(crate) mod tests {
         fixture.add_account(0);
         let text = std::str::from_utf8(AGY_PAYLOAD).expect("the payload");
         for (plan, line) in [
-            (r#""plan_tier":"Google AI Pro","#, "Google AI Pro · week 6%"),
-            ("", "Google · week 6%"),
+            (
+                r#""plan_tier":"Google AI Pro","#,
+                "Google AI Pro · Gemini week 6%",
+            ),
+            ("", "Google · Gemini week 6%"),
         ] {
             let payload = text.replace(r#""plan_tier":"Pro","#, plan);
             let cli = fixture.cli(Command::Statusline);
@@ -3491,7 +3494,7 @@ pub(crate) mod tests {
         fs::write(&path, file.to_string()).expect("accounts.json");
 
         let line = statusline_output(&fixture.cli(Command::Statusline), AGY_PAYLOAD, Utc::now());
-        assert_eq!(line, "Pro · week 6%");
+        assert_eq!(line, "Pro · Gemini week 6%");
         assert!(app.google_file().is_file());
     }
 

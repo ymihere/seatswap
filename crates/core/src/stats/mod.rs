@@ -654,7 +654,10 @@ fn weeks_of_windows<Tz: TimeZone + Copy>(
     });
     let mut weeks: Vec<AccountWeek> = Vec::new();
     for (window, running) in windows {
-        if window.k != LimitKind::WeeklyAll {
+        // A subscription's week ([`crate::money::valued_kind`]): the week of
+        // every model, or the one week a provider's subscription is valued by.
+        let valued = crate::money::valued_kind(&window.account, &window.k, window.m.as_deref());
+        if valued != Some(LimitKind::WeeklyAll) {
             continue;
         }
         let Some(midpoint) = window_midpoint(&window) else {
@@ -1220,9 +1223,10 @@ pub struct Empty {
 /// count only while the blocked subscription was the one in use on the block's
 /// host (the `providerSwitch` rule of decision P-2 2); Ollama has one
 /// subscription, so its `monthly_credits` block always counts, and Google's
-/// readings are of the account agy was signed in to, so its `session` and
-/// `weekly_all` blocks count too; no caller asks for Google's yet, because a
-/// company without recorded work has no blocked hours. No sum across companies.
+/// readings are of the account agy was signed in to, but each of its limits
+/// counts one model group, so none blocks the whole account; no caller asks
+/// for Google's yet, because a company without recorded work has no blocked
+/// hours. No sum across companies.
 pub fn blocked_spans<Tz: TimeZone + Copy>(
     ctx: &Ctx<Tz>,
     range: &Range,
@@ -1236,8 +1240,9 @@ pub fn blocked_spans<Tz: TimeZone + Copy>(
         .records
         .iter()
         .filter(|hosted| match &hosted.record.kind {
-            EventKind::Blocked { account, k, .. } | EventKind::Unblocked { account, k, .. } => {
-                Company::of_account(account) == company && blocks_whole_account(company, k)
+            EventKind::Blocked { account, k, m } | EventKind::Unblocked { account, k, m } => {
+                Company::of_account(account) == company
+                    && blocks_whole_account(company, k, m.as_deref())
             }
             _ => false,
         })
@@ -1365,14 +1370,14 @@ pub fn blocked_spans<Tz: TimeZone + Copy>(
 }
 
 /// Whether a limit of `company` blocks the whole account when it is at 100 %
-/// (decision P-2 5): every kind for Claude (today's rule), the 5 h session and
-/// the week of all models for OpenAI and Google, Ollama's credits month.
-fn blocks_whole_account(company: Company, kind: &LimitKind) -> bool {
+/// (decision P-2 5): every kind for Claude (today's rule); for OpenAI and
+/// Google the 5 h session and the week of every model
+/// ([`crate::api::blocks_whole_account`]: Google has neither, its limits count
+/// one model group each); Ollama's credits month.
+fn blocks_whole_account(company: Company, kind: &LimitKind, model: Option<&str>) -> bool {
     match company {
         Company::Anthropic => true,
-        Company::OpenAI | Company::Google => {
-            matches!(kind, LimitKind::Session | LimitKind::WeeklyAll)
-        }
+        Company::OpenAI | Company::Google => crate::api::blocks_whole_account(kind, model),
         Company::Ollama => matches!(
             kind,
             LimitKind::Other(name) if name == "monthly_credits"

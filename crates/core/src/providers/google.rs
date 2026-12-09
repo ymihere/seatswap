@@ -118,9 +118,9 @@ impl GoogleFeed {
 #[derive(Debug, Clone, PartialEq)]
 pub struct GoogleReading {
     pub reading: ProviderReading,
-    /// What the history records: the account's Gemini session and week as they
-    /// were at `at`, whatever has ended since. A limit nobody has used has no
-    /// window that could end, so it has no reset here. No usage without either.
+    /// What the history records: the account's four known limits as they were
+    /// at `at`, whatever has ended since. A limit nobody has used has no window
+    /// that could end, so it has no reset here. No usage without one of them.
     pub recorded: ProviderReading,
     pub at: DateTime<Utc>,
     pub notes: Vec<String>,
@@ -250,7 +250,9 @@ pub fn connect_agy(agy: &Agy) -> Result<(), ProviderError> {
 pub fn reading(feed: GoogleFeed, now: DateTime<Utc>) -> GoogleReading {
     let (limits, notes) = limits_at(&feed.buckets, now);
     let (mut recorded, _) = limits_at(&feed.buckets, feed.at);
-    recorded.retain(|limit| matches!(limit.kind, LimitKind::Session | LimitKind::WeeklyAll));
+    // A limit of a length seatswap knows has windows the history can follow;
+    // one Google does not name keeps its id and has none.
+    recorded.retain(|limit| !matches!(limit.kind, LimitKind::Other(_)));
     for limit in recorded.iter_mut().filter(|limit| limit.percent == 0.0) {
         limit.resets_at = None;
     }
@@ -290,52 +292,82 @@ fn limits_at(buckets: &[GoogleBucket], now: DateTime<Utc>) -> (Vec<Limit>, Vec<S
     let mut limits = Vec::new();
     let mut notes = Vec::new();
     for bucket in buckets {
-        let kind = limit_of(&bucket.id);
+        let (kind, model) = limit_of(&bucket.id);
         let Some(percent) = bucket.percent else {
             let reason = bucket.problem.as_deref().unwrap_or("no percent");
             notes.push(format!("{} not read: {reason}", bucket.id));
             continue;
         };
-        if bucket.resets_at.is_some_and(|reset| reset <= now) {
-            notes.push(format!(
-                "{} was reset since the last reading",
-                limit_name(&kind)
-            ));
-            continue;
-        }
-        limits.push(Limit {
+        let limit = Limit {
             kind,
             percent,
             severity: Severity::Normal,
             resets_at: bucket.resets_at,
-            model: None,
+            model,
             is_active: false,
-        });
+        };
+        if bucket.resets_at.is_some_and(|reset| reset <= now) {
+            notes.push(format!(
+                "{} was reset since the last reading",
+                limit_name(&limit)
+            ));
+            continue;
+        }
+        limits.push(limit);
     }
     (limits, notes)
 }
 
-/// A limit's name in a note and in the status line.
-pub fn limit_name(kind: &LimitKind) -> &str {
-    match kind {
+/// The model group of Google's Gemini models.
+pub const GEMINI: &str = "Gemini";
+/// The model group of the other companies' models in Antigravity.
+pub const CLAUDE_GPT: &str = "Claude/GPT";
+
+/// A limit's name in a note and in agy's status line: its model group, then
+/// its window (`Gemini 5h`, `Claude/GPT week`); a limit Google does not name
+/// keeps its id.
+pub fn limit_name(limit: &Limit) -> String {
+    let window = match &limit.kind {
         LimitKind::Session => "5h",
         LimitKind::WeeklyAll | LimitKind::WeeklyScoped => "week",
-        LimitKind::Other(name) => name,
+        LimitKind::Other(name) => return name.clone(),
+    };
+    match &limit.model {
+        Some(model) => format!("{model} {window}"),
+        None => window.to_string(),
     }
 }
 
-/// The limit a bucket id names. Google's Gemini models share one 5h and one
-/// weekly limit, which are the account's session and week; the Claude and GPT
-/// models share another pair, named window first because the pop-up cuts a long
-/// name. An id seatswap does not know keeps its own name.
-fn limit_of(id: &str) -> LimitKind {
-    match id {
-        "gemini-5h" => LimitKind::Session,
-        "gemini-weekly" => LimitKind::WeeklyAll,
-        "3p-5h" => LimitKind::Other("5h Claude/GPT".to_string()),
-        "3p-weekly" => LimitKind::Other("week Claude/GPT".to_string()),
-        _ => LimitKind::Other(id.to_string()),
+/// A Google limit of the history as it is read: before limits named their
+/// model group, the Gemini pair was written as the session and the week of
+/// every model, and the Claude/GPT pair not at all. So a Google limit that
+/// names no model group is Gemini's 5 h session or Gemini's week; every other
+/// limit stays as written.
+pub fn read_old_limit(account: &AccountRef, kind: &mut LimitKind, model: &mut Option<String>) {
+    if account.org != GOOGLE_ORG || model.is_some() {
+        return;
     }
+    match kind {
+        LimitKind::Session => {}
+        LimitKind::WeeklyAll => *kind = LimitKind::WeeklyScoped,
+        LimitKind::WeeklyScoped | LimitKind::Other(_) => return,
+    }
+    *model = Some(GEMINI.to_string());
+}
+
+/// The limit and model group a bucket id names. Google's Gemini models share
+/// one 5h and one weekly limit, and the Claude and GPT models share another
+/// pair; none of them counts every model, so none is the account's session or
+/// week. An id seatswap does not know keeps its own name.
+fn limit_of(id: &str) -> (LimitKind, Option<String>) {
+    let (kind, model) = match id {
+        "gemini-5h" => (LimitKind::Session, GEMINI),
+        "gemini-weekly" => (LimitKind::WeeklyScoped, GEMINI),
+        "3p-5h" => (LimitKind::Session, CLAUDE_GPT),
+        "3p-weekly" => (LimitKind::WeeklyScoped, CLAUDE_GPT),
+        _ => return (LimitKind::Other(id.to_string()), None),
+    };
+    (kind, Some(model.to_string()))
 }
 
 fn bucket(id: &str, value: &Value) -> GoogleBucket {
@@ -522,26 +554,59 @@ mod tests {
         assert_eq!(read.reading.plan.as_deref(), Some("Pro"));
         assert!(read.notes.is_empty(), "{:?}", read.notes);
         let usage = read.reading.usage.unwrap();
-        let rows: Vec<(String, f64, bool)> = usage
+        let rows: Vec<(LimitKind, Option<&str>, String, f64, bool)> = usage
             .limits
             .iter()
             .map(|limit| {
                 (
-                    limit_name(&limit.kind).to_string(),
+                    limit.kind.clone(),
+                    limit.model.as_deref(),
+                    limit_name(limit),
                     limit.percent,
                     limit.is_active,
                 )
             })
             .collect();
+        // Every limit counts one model group: none is the account's session or
+        // week, and none blocks the whole account.
         assert_eq!(
             rows,
             vec![
-                ("5h Claude/GPT".to_string(), 75.0, true),
-                ("week Claude/GPT".to_string(), 0.0, false),
-                ("5h".to_string(), 50.0, false),
-                ("week".to_string(), 25.0, false),
+                (
+                    LimitKind::Session,
+                    Some("Claude/GPT"),
+                    "Claude/GPT 5h".to_string(),
+                    75.0,
+                    true
+                ),
+                (
+                    LimitKind::WeeklyScoped,
+                    Some("Claude/GPT"),
+                    "Claude/GPT week".to_string(),
+                    0.0,
+                    false
+                ),
+                (
+                    LimitKind::Session,
+                    Some("Gemini"),
+                    "Gemini 5h".to_string(),
+                    50.0,
+                    false
+                ),
+                (
+                    LimitKind::WeeklyScoped,
+                    Some("Gemini"),
+                    "Gemini week".to_string(),
+                    25.0,
+                    false
+                ),
             ]
         );
+        assert!(usage.session().is_none() && usage.weekly_all().is_none());
+        assert!(usage
+            .limits
+            .iter()
+            .all(|limit| !limit.blocks_whole_account()));
     }
 
     #[test]
@@ -588,7 +653,10 @@ mod tests {
     fn a_window_that_ended_is_a_note_not_a_row() {
         let feed = feed_from_payload(&payload(), now()).unwrap();
         let read = reading(feed, "2026-11-25T14:10:00Z".parse().unwrap());
-        assert_eq!(read.notes, vec!["5h was reset since the last reading"]);
+        assert_eq!(
+            read.notes,
+            vec!["Gemini 5h was reset since the last reading"]
+        );
         assert_eq!(read.reading.usage.unwrap().limits.len(), 3);
         assert_eq!(read.at, now());
     }
@@ -736,34 +804,44 @@ mod tests {
         assert_eq!(
             read.notes,
             vec![
-                "5h Claude/GPT was reset since the last reading",
-                "5h was reset since the last reading"
+                "Claude/GPT 5h was reset since the last reading",
+                "Gemini 5h was reset since the last reading"
             ]
         );
         let recorded = read.recorded;
         assert_eq!(recorded.account, read.reading.account);
         assert_eq!(recorded.plan.as_deref(), Some("Pro"));
-        let limits: Vec<(LimitKind, f64, bool)> = recorded
+        let limits: Vec<(LimitKind, Option<String>, f64, bool)> = recorded
             .usage
             .unwrap()
             .limits
             .into_iter()
-            .map(|limit| (limit.kind, limit.percent, limit.is_active))
+            .map(|limit| (limit.kind, limit.model, limit.percent, limit.is_active))
             .collect();
+        let gemini = Some("Gemini".to_string());
+        let claude_gpt = Some("Claude/GPT".to_string());
         assert_eq!(
             limits,
             vec![
-                (LimitKind::Session, 50.0, true),
-                (LimitKind::WeeklyAll, 25.0, false)
+                (LimitKind::Session, claude_gpt.clone(), 75.0, true),
+                (LimitKind::WeeklyScoped, claude_gpt, 0.0, false),
+                (LimitKind::Session, gemini.clone(), 50.0, false),
+                (LimitKind::WeeklyScoped, gemini, 25.0, false)
             ]
         );
 
-        // A window that had ended when agy said it is not a reading of it, and
-        // a feed without a Gemini limit records no usage.
+        // A window that had ended when agy said it is not a reading of it; a
+        // limit Google does not name has no window and is not recorded.
         let ended = one_bucket(0, "gemini-5h", 40.0, "2026-11-25T11:00:00Z");
         assert_eq!(reading(ended, now()).recorded.usage, None);
-        let other = one_bucket(0, "3p-weekly", 40.0, "2026-11-30T11:00:00Z");
-        assert_eq!(reading(other, now()).recorded.usage, None);
+        let unknown = one_bucket(0, "veo-daily", 40.0, "2026-11-30T11:00:00Z");
+        assert_eq!(reading(unknown, now()).recorded.usage, None);
+        let claude_week = one_bucket(0, "3p-weekly", 40.0, "2026-11-30T11:00:00Z");
+        let recorded = reading(claude_week, now())
+            .recorded
+            .usage
+            .expect("recorded");
+        assert_eq!(recorded.limits[0].kind, LimitKind::WeeklyScoped);
     }
 
     #[test]

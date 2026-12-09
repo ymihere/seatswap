@@ -172,17 +172,34 @@ function limitKindName(limit) {
   return "";
 }
 
+// The model group a limit counts, or "" for a limit of every model.
+function limitModel(limit) {
+  return typeof limit.model === "string" ? limit.model : "";
+}
+
+// The limit of `kind` that counts every model: the account's own session or
+// week, never a limit of one model group.
 function findLimit(view, kind) {
-  return accountLimits(view).find((limit) => limitKindName(limit) === kind) || null;
+  return (
+    accountLimits(view).find(
+      (limit) => limitKindName(limit) === kind && limitModel(limit) === ""
+    ) || null
+  );
 }
 
+// The limits of one model group, in the reply's order: every per-model week
+// and every 5 h session of one model group (Google's Gemini and Claude/GPT, a
+// Codex model's own 5 h).
 function scopedLimits(view) {
-  return accountLimits(view).filter((limit) => limitKindName(limit) === "weekly_scoped");
+  return accountLimits(view).filter((limit) => {
+    const kind = limitKindName(limit);
+    return kind === "weekly_scoped" || (kind === "session" && limitModel(limit) !== "");
+  });
 }
 
-// Every limit that is neither the session nor a week: its own kind name, and
+// Every limit that is neither a session nor a week: its own kind name, and
 // the model's name before it when the reply names one (a Codex per-model limit
-// of another length, e.g. "gpt-6-astra · 5h limit").
+// of another length, e.g. "gpt-6-astra · 1d limit").
 function otherLimits(view) {
   const known = new Set(["session", "weekly_all", "weekly_scoped"]);
   return accountLimits(view)
@@ -1261,15 +1278,25 @@ function renderLoggedOut() {
 }
 
 // One account card's and one provider card's limit rows: the week, the 5 h
-// session, the scoped limits and any other limit, in that order.
+// session, the limits of one model group and any other limit, in that order.
 function renderLimitRows(view) {
   const rows = [];
   const week = findLimit(view, "weekly_all");
   if (week) rows.push(renderUsageRow("Week", week, true));
   const session = findLimit(view, "session");
   if (session) rows.push(renderUsageRow("Session", session, true));
+  // A per-model week is named by its model; a per-model 5 h session by its
+  // model and its window, with its reset as the session's. A per-model week
+  // shows its reset only on a card without the week of every model: beside
+  // that week (Claude's Fable week) it resets with it, without it (Google's
+  // weeks) its own reset is the only one the card has.
   for (const scoped of scopedLimits(view)) {
-    rows.push(renderUsageRow(scoped.model || "Scoped", scoped, false));
+    const model = limitModel(scoped) || "Scoped";
+    if (limitKindName(scoped) === "session") {
+      rows.push(renderUsageRow(`${model} · 5h`, scoped, true));
+    } else {
+      rows.push(renderUsageRow(model, scoped, !week));
+    }
   }
   for (const other of otherLimits(view)) {
     rows.push(renderUsageRow(other.name, other.limit, Boolean(other.limit.resetsAt)));

@@ -571,10 +571,9 @@ fn string_field<'a>(tokens: &'a Map<String, Value>, name: &str) -> Result<&'a st
 ///
 /// `rate_limit`'s own windows give [`LimitKind::Session`] (18000 s) and
 /// [`LimitKind::WeeklyAll`] (604800 s). An entry of `additional_rate_limits`
-/// never gives the account's session: 604800 s is
-/// [`LimitKind::WeeklyScoped`], every other length keeps its own label
-/// (`Other("5h limit")` and so on), and the entry's `limit_name` is the
-/// limit's model.
+/// counts only its model, its `limit_name`: 18000 s is that model's session,
+/// 604800 s its [`LimitKind::WeeklyScoped`] week, and every other length keeps
+/// its own label (`Other("1d limit")` and so on).
 pub fn usage_from(answer: &Value) -> Result<(Usage, Option<String>, AccountRef), ProviderError> {
     let object = answer
         .as_object()
@@ -761,11 +760,11 @@ fn limit_from_window(
 }
 
 /// Codex's window lengths: `rate_limit`'s own 5 h and week have names; an
-/// additional limit's week is scoped to its model, and every other length keeps
-/// its own duration (review item 42): `24h limit`, `1h 30min limit`.
+/// additional limit's 5 h and week are its model's, and every other length
+/// keeps its own duration (review item 42): `24h limit`, `1h 30min limit`.
 fn window_kind(seconds: u64, additional: bool) -> LimitKind {
     match (seconds, additional) {
-        (18_000, false) => LimitKind::Session,
+        (18_000, _) => LimitKind::Session,
         (604_800, false) => LimitKind::WeeklyAll,
         (604_800, true) => LimitKind::WeeklyScoped,
         _ => LimitKind::Other(format!("{} limit", crate::duration::duration_text(seconds))),
@@ -1419,7 +1418,7 @@ mod tests {
     }
 
     #[test]
-    fn an_additional_5h_limit_is_not_the_account_session() {
+    fn an_additional_5h_limit_is_its_models_session() {
         let mut answer = answer();
         answer["rate_limit"] = Value::Null;
         answer["additional_rate_limits"] = json!([{
@@ -1435,14 +1434,14 @@ mod tests {
         }]);
         let (usage, _, _) = usage_from(&answer).unwrap();
 
+        // A 5 h session of its model: not the account's session, and it does
+        // not block the whole account.
         assert!(usage.session().is_none());
         assert!(usage.weekly_all().is_none());
         assert_eq!(usage.limits.len(), 1);
-        assert_eq!(
-            usage.limits[0].kind,
-            LimitKind::Other("5h limit".to_string())
-        );
+        assert_eq!(usage.limits[0].kind, LimitKind::Session);
         assert_eq!(usage.limits[0].model.as_deref(), Some("gpt-6-astra"));
+        assert!(!usage.limits[0].blocks_whole_account());
     }
 
     #[test]

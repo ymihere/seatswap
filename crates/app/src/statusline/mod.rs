@@ -306,7 +306,7 @@ pub(crate) fn google_line(
     for limit in read.reading.usage.iter().flat_map(|usage| &usage.limits) {
         parts.push(format!(
             "{} {}",
-            google::limit_name(&limit.kind),
+            google::limit_name(limit),
             format::percent(limit.percent)
         ));
     }

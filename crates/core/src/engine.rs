@@ -257,16 +257,18 @@ pub enum Blocker {
 pub const UNKNOWN_MODEL: &str = "unknown model";
 
 impl Blocker {
-    /// The limit of `usage` this blocker names: the week, the five hours, or the
-    /// per-model week of its model ([`UNKNOWN_MODEL`]: the one without a model).
+    /// The limit of `usage` this blocker names: the week, the five hours of
+    /// every model, or the first limit of its model group, a week or a 5 h
+    /// session ([`UNKNOWN_MODEL`]: the per-model week without a model).
     pub fn limit_in<'a>(&self, usage: &'a Usage) -> Option<&'a Limit> {
         usage.limits.iter().find(|limit| match (self, &limit.kind) {
             (Blocker::Week, LimitKind::WeeklyAll) => true,
-            (Blocker::Session, LimitKind::Session) => true,
+            (Blocker::Session, LimitKind::Session) => scoped_model(limit).is_none(),
             (Blocker::Model(model), LimitKind::WeeklyScoped) => match scoped_model(limit) {
                 Some(name) => name == model,
                 None => model == UNKNOWN_MODEL,
             },
+            (Blocker::Model(model), LimitKind::Session) => scoped_model(limit) == Some(model),
             _ => false,
         })
     }
@@ -1163,8 +1165,10 @@ fn blocking_limit<'a>(
         }
         let blocker = match &limit.kind {
             LimitKind::WeeklyAll => Blocker::Week,
-            LimitKind::Session => Blocker::Session,
-            LimitKind::WeeklyScoped => match scoped_model(limit) {
+            LimitKind::Session if scoped_model(limit).is_none() => Blocker::Session,
+            // A week or a 5 h session of one model group blocks only while a
+            // session on that model runs.
+            LimitKind::WeeklyScoped | LimitKind::Session => match scoped_model(limit) {
                 Some(model) => {
                     let model_lower = model.to_lowercase();
                     let blocks = match models_in_use {
@@ -3241,6 +3245,38 @@ mod tests {
         );
         cache_usage(&mut engine, A_ID, active_scoped, t0());
         assert!(!view_by_id(&engine, A_ID, t0()).usable);
+    }
+
+    /// A 5 h session of one model group blocks like that group's week: only
+    /// while a session on that model runs, never the whole account.
+    #[test]
+    fn a_full_session_of_one_model_blocks_only_with_that_model() {
+        let session_reset = at(3600);
+        let usage = usage_of(vec![
+            limit_of(LimitKind::WeeklyAll, 60.0, Some(at(7200)), None, true),
+            limit_of(
+                LimitKind::Session,
+                100.0,
+                Some(session_reset),
+                Some("Fable"),
+                false,
+            ),
+        ]);
+        let opus: BTreeSet<String> = ["claude-opus-5-5".to_string()].into_iter().collect();
+        assert_eq!(blocker(&usage, Some(&opus), t0()), None);
+        assert_eq!(blocker(&usage, None, t0()), None);
+
+        let fable: BTreeSet<String> = ["claude-fable-5-2".to_string()].into_iter().collect();
+        assert_eq!(
+            blocker(&usage, Some(&fable), t0()),
+            Some(Blocker::Model("Fable".to_string()))
+        );
+        let named = Blocker::Model("Fable".to_string()).limit_in(&usage);
+        assert_eq!(
+            named.map(|limit| limit.resets_at),
+            Some(Some(session_reset))
+        );
+        assert_eq!(Blocker::Session.limit_in(&usage), None);
     }
 
     #[test]
