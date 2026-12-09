@@ -258,7 +258,7 @@ On Windows, Codex's saved logins are always private files in the same `secrets` 
 
 **Money.** `prices.json` holds the API prices with their dates; `fx.json` the dollar rate with its dates. Both are written under the app lock, atomically and with mode 0600; their shapes are in §11.5.
 
-**The app's own files.** Besides `accounts.json`, the secrets, `usage-cache.json`, `prices.json` and `fx.json`, the data folder holds the status line's `feed.json` and `burn-next.json`, `provider-readings.json` (the tray app's last reading of every Codex and Ollama login, card on or off, for `status --limits`), `machine-id`, `history-root.json` (the history folder this host last wrote, below), the transcript state under `transcripts-state/`, `statusline-keys.json` while a recording runs, and `<data folder>/notification-icon.png`: the picture a notification shows, written when it is missing or holds another picture (a new data folder, one a cleaner emptied, or the icon of an older seatswap). A failed icon write is printed and the notification still goes out without an image.
+**The app's own files.** Besides `accounts.json`, the secrets, `usage-cache.json`, `prices.json` and `fx.json`, the data folder holds the status line's `feed.json` and `burn-next.json`, `provider-readings.json` (the tray app's last reading of every Codex and Ollama login, card on or off, for `status --limits`, §7.8.1), `machine-id`, `history-root.json` (the history folder this host last wrote, below), the transcript state under `transcripts-state/`, `statusline-keys.json` while a recording runs, and `<data folder>/notification-icon.png`: the picture a notification shows, written when it is missing or holds another picture (a new data folder, one a cleaner emptied, or the icon of an older seatswap). A failed icon write is printed and the notification still goes out without an image.
 
 **History.** seatswap keeps what it saw and did in a folder of its own: `<data folder>/history` (`historyDir` names another one). Every host writes only into its own subfolder `<host>/`, and only appends, so several hosts can share one synced folder without producing a conflict. `<host>/host.json` holds the id of the machine that writes there; when it names another machine, seatswap refuses to write into that subfolder and says why. A line is never rewritten, so a record an earlier version wrote is read in today's form, by one rule for every reader (`history::Record::read_as_today`): a Google limit without a model group is Gemini's (§7.9). Hosts that share one folder should run the same version: an older one reads a newer record only as far as it knows its form.
 
@@ -447,7 +447,7 @@ There is no special handling for an "old account written back" event. If the liv
 
 Every command Claude Code runs carries `CLAUDECODE=1` in its environment; an agent call also carries `AI_AGENT` (for example `claude-code_2-1-322_agent`). seatswap treats a call as an agent call when `CLAUDECODE` is exactly `1`, or `AI_AGENT` is set and not empty. A person's terminal has neither.
 
-Two settings decide what an agent may do. `agentsRead` (on by default) lets agents run `list` and `status`, also with `--json`, `--refresh`, `--waybar` or `--i3blocks`. `agentsSwitch` (off by default) lets agents run `use <account>` and `next` without `--save-current` or `--discard-current`. `add`, `rm`, `edit`, `agent-skill`, `panel`, `use` or `next` with one of those two flags, and `seatswap` without a subcommand (which starts the tray app) can never be run by an agent, whatever the settings.
+Two settings decide what an agent may do. `agentsRead` (on by default) lets agents run `list` and `status`, also with `--json`, `--refresh`, `--waybar`, `--i3blocks` or `--limits`. `agentsSwitch` (off by default) lets agents run `use <account>` and `next` without `--save-current` or `--discard-current`. `add`, `rm`, `edit`, `agent-skill`, `panel`, `use` or `next` with one of those two flags, and `seatswap` without a subcommand (which starts the tray app) can never be run by an agent, whatever the settings.
 
 | Command | Agent may run it when |
 |---|---|
@@ -886,6 +886,82 @@ Only the JSON form reads the history; `--waybar` and `--i3blocks` do not, becaus
 few seconds. With auto-burn on, `seatswap next` called by an agent prints
 `seatswap: auto-burn is on and decides` and exits 0 without switching or touching a login; the
 agent call itself is recorded as usual. A person's `next` still switches.
+
+#### 7.8.1 `status --limits`
+
+`seatswap status --limits` is for other programs that show limits, a dashboard or a bar. It prints
+every account seatswap has figures of, of every provider, with each of its limits, as one JSON
+object on one line (UTF-8), and exits 0. It answers from what seatswap already has: Claude's
+accounts from the usage cache, Codex's and Ollama's logins from `provider-readings.json`, the
+Google account from `google.json`. It sends no request and does not read the history, so it is
+quick and safe to call once a minute. The figures are as old as the last poll, and `updated_at`
+says when that was.
+
+`--limits` cannot be combined with `--json`, `--waybar`, `--i3blocks` or `--refresh`. A reader that
+polled on every call would make seatswap ask more often than its own polling (§7.1): the tray app
+keeps its readings in memory and never sees a poll the command line made, so it would ask again.
+
+```json
+{"form":1,"accounts":[
+  {"provider":"claude","name":"Work","email":"someone@example.com",
+   "organization":"0b9d6c1e-5a44-4c0e-9a57-3f1f2f6f7a10","plan":"Ultra","updated_at":1796766003000,
+   "limits":[
+     {"kind":"session","scope":null,"permille":412,"resets_at":1796782800000,"blocks_account":true},
+     {"kind":"weekly_all","scope":null,"permille":97,"resets_at":1797202800000,"blocks_account":true},
+     {"kind":"weekly_scoped","scope":"Fable","permille":31,"resets_at":1797202800000,"blocks_account":false}],
+   "credits":null,"note":null},
+  {"provider":"ollama","name":"Ollama","email":null,"organization":null,"plan":null,
+   "updated_at":1796765880000,
+   "limits":[
+     {"kind":"other","scope":"monthly_credits","permille":208,"resets_at":1798761600000,"blocks_account":false}],
+   "credits":{"left_cents":23775,"allowance_cents":30000,"purchased_cents":0,"spend_24h_cents":26},
+   "note":null}]}
+```
+
+Every field is always there; "none" is `null`, never a missing field.
+
+| Field | Value |
+|---|---|
+| `form` | `1`, the number of this form. |
+| `accounts` | In the order they are shown: every Claude account in list order, then every Codex login of `provider-readings.json` (the live one first), every Ollama login of that file, and the Google account `agy` reported last, when `google.json` has one. The tray app writes a Codex or Ollama login to that file each time it reads it, card on or off (§7.9). May be empty. |
+| `provider` | `claude`, `codex`, `ollama` or `agy` (Google, read through the Antigravity CLI). |
+| `name` | The account's label, or the subscription's label for a Codex, Ollama or Google login (§7.9). Never empty. |
+| `email` | The login's email: a Claude account's from `accounts.json`, the email Codex's usage answer names (`null` when it names none), the email `agy` reported. Always `null` for Ollama, whose answer has none. |
+| `organization` | A Claude account's organization id; `null` for the other providers. |
+| `plan` | The plan as seatswap shows it (§10, `plan`; Codex's `plan_type`; the plan `agy` reported), or `null`. |
+| `updated_at` | When seatswap got these figures, in milliseconds since the Unix epoch: the time of the reading, not of this call. For Claude the later of the poll and the status line's feed (§7.6). `null` only when `limits` is empty and `credits` is `null`. |
+| `limits` | The account's limits in the provider's order, as its card shows them. Empty only when `note` says why. |
+| `kind` | `session` (five hours), `weekly_all` (the week of every model), `weekly_scoped` (the week of some models), `other` (any other window). |
+| `scope` | What `kind` does not say: the model group a `session` or `weekly_scoped` limit counts (`null` for a `session` that counts every model), the limit's name for `other` (with its model in front, `{model} · {name}`, when it counts one). Always `null` for `weekly_all`. |
+| `permille` | The share used in thousandths: the percent times ten, rounded to a whole number from 0. Over 1000 when the provider reports more than all of it used; never cut to 1000. |
+| `resets_at` | When the limit resets, in milliseconds since the Unix epoch, or `null` when the provider gives no time (a window not used yet). |
+| `blocks_account` | `true` when reaching the limit stops the whole account: a `session` or `weekly_all` that counts every model. `false` when it stops only the models of its `scope`. seatswap decides with the same rule whether an account is blocked (§7.2). |
+| `credits` | `null`, or the login's credits in whole US cents: `{ "left_cents", "allowance_cents", "purchased_cents", "spend_24h_cents" }`, the last three `null` when unknown. Only Ollama has credits. |
+| `note` | One sentence for the user, or `null`. Never a token and never a path. |
+
+The notes:
+
+| When | `note` | `limits` |
+|---|---|---|
+| A Claude login ends within five days (§6.3) | the login warning the tray app notifies: ``The login ends in 3d. Run `claude` and `/login` to renew it.``, or ``The login ends tomorrow. …`` | as usual |
+| A Claude login has ended, or the account is logged out | ``The login has ended. Run `claude` and `/login` to renew it.`` | empty |
+| A Codex login has ended | `The login has ended. Sign in again with codex login.` | empty |
+| No limit has been read for the account yet: no reading, or one without a limit | `No limits have been read for this account yet.` | empty |
+| Ollama's credits without a known allowance, so no share used (with one, the plan is the `other` limit `monthly_credits`, §7.9) | `This plan counts credits, not usage limits.` | empty |
+| `agy`'s reading has a limit seatswap cannot show | `agy`'s notes as one sentence, joined with `; `: `Gemini 5h was reset since the last reading.` The limit it names is left out. | the others |
+
+Nothing is guessed. The command fails, prints `seatswap: <reason>` on standard error and nothing on
+standard output, and exits 1, when:
+
+- a Claude account has no email: `the account Side (SI) has no email in accounts.json, so status
+  --limits cannot name its login`;
+- a Codex, Ollama or Google login has no subscription, so it has no name: `the codex login {id} has
+  no subscription in accounts.json`;
+- a percent is not a number from 0 (`Work's session limit has the percent NaN, which is no share
+  used`) or credits are no amount;
+- `accounts.json`, the usage cache, `provider-readings.json` or `google.json` cannot be read.
+
+For an agent it follows `agentsRead` like every `status` (§6.6).
 
 ### 7.9 Other companies: OpenAI, Ollama and Google
 

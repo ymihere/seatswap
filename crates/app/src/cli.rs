@@ -2334,7 +2334,7 @@ struct SuggestionJson {
 }
 
 /// `status --limits`: every account of every provider seatswap has figures
-/// of, with its limits, as one JSON object (spec §6.1, "status --limits").
+/// of, with its limits, as one JSON object (spec §7.8.1).
 /// Nothing is asked: Claude's numbers come from the usage cache, Codex's and
 /// Ollama's from the tray app's `provider-readings.json`, Google's from
 /// `google.json`, and the history is not read.
@@ -2361,7 +2361,7 @@ fn status_limits(context: Context) -> Result<(), CliError> {
 
 /// The form number `status --limits` prints.
 const LIMITS_FORM: u32 = 1;
-const NO_USAGE_YET: &str = "No usage has been read for this account yet.";
+const NO_LIMITS_YET: &str = "No limits have been read for this account yet.";
 const CREDITS_ONLY: &str = "This plan counts credits, not usage limits.";
 
 /// What `status --limits` is made of.
@@ -2472,14 +2472,14 @@ fn claude_limits(view: &AccountView, accounts: &[Account]) -> Result<LimitsAccou
         id: view.id.clone(),
     };
     let usage = view.usage.as_ref().filter(|_| !ended);
+    let limits = limit_rows(usage, &view.label)?;
     let note = if ended {
         Some(format::login_warning_text(None, &ended_warning))
-    } else if usage.is_none() {
-        Some(NO_USAGE_YET.to_string())
+    } else if limits.is_empty() {
+        Some(NO_LIMITS_YET.to_string())
     } else {
         warning.map(|warning| format::login_warning_text(None, &warning))
     };
-    let limits = limit_rows(usage, &view.label)?;
     Ok(LimitsAccount {
         provider: "claude",
         name: view.label.clone(),
@@ -2529,7 +2529,7 @@ fn login_limits(
     } else if limits.is_empty() && credits.is_some() {
         Some(CREDITS_ONLY.to_string())
     } else if limits.is_empty() {
-        Some(NO_USAGE_YET.to_string())
+        Some(NO_LIMITS_YET.to_string())
     } else {
         None
     };
@@ -2558,7 +2558,7 @@ fn google_limits(
     let note = if !google.notes.is_empty() {
         Some(format!("{}.", google.notes.join("; ")))
     } else if limits.is_empty() {
-        Some(NO_USAGE_YET.to_string())
+        Some(NO_LIMITS_YET.to_string())
     } else {
         None
     };
@@ -5671,7 +5671,30 @@ pub(crate) mod tests {
         assert_eq!(json["accounts"][2]["updated_at"], json!(null));
         assert_eq!(
             json["accounts"][2]["note"],
-            json!("No usage has been read for this account yet.")
+            json!("No limits have been read for this account yet.")
+        );
+    }
+
+    /// A reading without a limit is no figure either: the form never has
+    /// empty limits without a note.
+    #[test]
+    fn status_limits_names_a_reading_without_limits() {
+        let (accounts, mut views) = three_accounts();
+        views[0].usage = Some(usage_of(Vec::new()));
+        let readings = Readings::default();
+        let sources = LimitsSources {
+            views: &views,
+            accounts: &accounts,
+            subscriptions: &[],
+            readings: &readings,
+            google: None,
+        };
+        let json = limits_json(&sources);
+        assert_eq!(json["accounts"][0]["limits"], json!([]));
+        assert_eq!(json["accounts"][0]["updated_at"], json!(null));
+        assert_eq!(
+            json["accounts"][0]["note"],
+            json!("No limits have been read for this account yet.")
         );
     }
 

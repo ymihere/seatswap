@@ -1257,7 +1257,7 @@ of one event kind never clears the other kind's failure.
 | `edit <KEY> [--label L] [--abbr A] [--color #rrggbb]` | `edit_account`. |
 | `panel [main\|add\|settings]` | Asks the running tray app to open its pop-up (§ app: GUI, single instance); `settings` sends `window settings` and opens the large window instead, because the pop-up has no settings view (step C1). Not running → exit 1 "seatswap is not running". This is the hotkey on Linux v1: the person binds it in the desktop's keyboard settings (no global-shortcut crate is available). |
 | `agent-skill install\|uninstall [--force]` | `agent_skill`: `<claude config dir>/skills/seatswap/SKILL.md` from the bundled text, through `atomic::ensure_private_dir` and `atomic::write_atomic` (0600). Install prints "already installed: <path>" when the file is identical, refuses a differing file without `--force`, else prints the path. Uninstall prints "not installed: <path>" when absent, refuses a differing file without `--force`, else prints "removed <path>" and removes the folder when it is empty. |
-| `status` | The live account in one line: `AC 97% · 1h 12min` (binding limit, time to its reset; format §11: `35min`, `1h 5min`, `1d 18h`, beyond 48 h `Sun 02:00` — `format::format_reset_at`; reset times are rounded up to the full minute first, `format::reset_minute`). `--json` prints `views` + `active` + `suggestion` + `autoBurn` + `next` + `burnError` (§7.8 of the spec); each view carries `usable`, the one definition of §7.2, and `slackHours` when known. `--waybar` prints one JSON line `{"text":"AC 97%","tooltip":"…","class":"fine|close|critical|locked|none","percentage":97}`; `--i3blocks` prints three lines (full text, short text, colour). `--refresh` polls first (PollReason::Timer). Only `--json` reads the history. |
+| `status` | The live account in one line: `AC 97% · 1h 12min` (binding limit, time to its reset; format §11: `35min`, `1h 5min`, `1d 18h`, beyond 48 h `Sun 02:00` — `format::format_reset_at`; reset times are rounded up to the full minute first, `format::reset_minute`). `--json` prints `views` + `active` + `suggestion` + `autoBurn` + `next` + `burnError` (§7.8 of the spec); each view carries `usable`, the one definition of §7.2, and `slackHours` when known. `--waybar` prints one JSON line `{"text":"AC 97%","tooltip":"…","class":"fine|close|critical|locked|none","percentage":97}`; `--i3blocks` prints three lines (full text, short text, colour). `--refresh` polls first (PollReason::Timer). Only `--json` reads the history. `--limits` prints the form of §7.8.1 of the spec (below, "`status --limits`") and takes none of the other flags. |
 | `statusline` | Claude Code's status line: reads its JSON from stdin, prints the one line and exits 0 (even when it prints `seatswap: <reason>`). Never gated, never recorded, no lock, no network. |
 | `burn plan [--json]` | The regime and the plan auto-burn follows (eager while early switching is on; §7.7 of the spec). |
 | `burn simulate --from D --to D [--without KEY]…` | Replays the two local days for `Lazy` and `Eager`, Anthropic work only (R7). |
@@ -2233,6 +2233,47 @@ backend, takes no lock and writes no history. The other additions:
 `{toId, text}` or null and only when auto-burn is off and `suggestSwitches` is on. `next` is the
 `live::next_account` answer or null. `burnError` is null unless the history read failed; then
 `next` is null and no view has `slackHours`.
+
+### `status --limits`
+
+`status_limits` reads, in this order and nothing else: `Store::load`, `Engine::views(now)` (the
+usage cache), `Readings::load` (`provider-readings.json`, § "readings") and
+`providers::google::read` (`google.json`). It sends no request and does not read the history.
+clap refuses `--limits` beside `--json`, `--waybar`, `--i3blocks` or `--refresh` (exit 2): the
+tray app's `Engine` never re-reads the usage cache, so a poll made here would not spare one of its
+own.
+
+```rust
+const LIMITS_FORM: u32 = 1;
+struct LimitsSources<'a> { views: &'a [AccountView], accounts: &'a [Account],
+    subscriptions: &'a [ProviderSubscription], readings: &'a Readings,
+    google: Option<&'a GoogleReading> }
+fn limits_output(sources: &LimitsSources) -> Result<LimitsJson, CliError>;
+```
+
+`limits_output` is the whole form and the one place its order is decided: `claude_limits` for
+every view in list order, `login_limits` for the readings' Codex logins (sorted live first, a
+stable sort) and then their Ollama logins, `google_limits` last. Field names are snake_case, as
+the form prints them, not the camelCase of seatswap's own files.
+
+- `claude_limits`: no `email` is an error naming the account. Ended means `LoginState::LoggedOut`
+  or `LoginWarning::Ended` from `engine::login_warnings`; then no limits and the note
+  `format::login_warning_text(None, &Ended)`. A soon or tomorrow warning becomes the note of an
+  account that still has limits (an account without any gets
+  `No limits have been read for this account yet.`); that text is shared with the notification
+  (`gui/notify.rs`). `organization` is `Account::organization_uuid`, `updated_at` the view's
+  `fetched_at`.
+- `login_limits`: the name is the subscription's label (`subscription_label`; none is an error).
+  An `ended` login prints neither limits nor credits and the note
+  `The login has ended. {codex::SIGN_IN_AGAIN}`. Credits go through `cents` (dollars × 100,
+  rounded; a non-finite amount is an error). `updated_at` is the reading's `at`.
+- `google_limits`: `GoogleReading.notes` joined with `; ` and a final `.` is the note;
+  `updated_at` is `GoogleReading.at`.
+- `limit_rows`: one row per `Usage.limits` entry in its order. `permille` is
+  `round(percent × 10)` and never capped; a negative or non-finite percent is an error.
+  `blocks_account` is `Limit::blocks_whole_account`.
+- `updated_at` is `null` exactly when an account has no limits and no credits; `note` is then set
+  (`No limits have been read for this account yet.`, or an ended login's sentence).
 
 ### `burn plan --json`
 

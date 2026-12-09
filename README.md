@@ -173,7 +173,8 @@ a running Claude Code session follows has not been tried on a Mac.
   the app warns a few days before an account needs a new `/login`.
 - **Safe with running sessions.** It takes the same lock files Claude Code uses, so a switch never
   races a token refresh or a settings write.
-- **Command line** for scripts and status bars (`--waybar`, `--i3blocks`, `--json`).
+- **Command line** for scripts and status bars (`--waybar`, `--i3blocks`, `--json`), and
+  `status --limits` for dashboards: every account of every provider with its limits.
 
 ## Install
 
@@ -348,6 +349,12 @@ auto-burn would switch to, or null) and `burnError` (a history or planner error,
 `seatswap burn plan`, `next` is planned without the sessions' thinking data, so while a session on
 a model that would lose its thinking runs it can name another account than the pop-up.
 
+**Limits for a dashboard.** `seatswap status --limits` prints every account seatswap has figures
+of (Claude's, the Codex and Ollama logins, the Google account) with each limit's kind, share used
+in thousandths, reset time and whether it stops the whole account, as one JSON object. It answers
+from what seatswap already read and asks no provider, so another program can call it every minute;
+for that reason it takes no `--refresh`. The fields are listed in `docs/spec.md`, §7.8.1.
+
 To see what the two policies would have done with recorded work:
 
 ```sh
@@ -369,6 +376,7 @@ seatswap add [--label TEXT]     save the live login as an account
 seatswap edit <account> [--label TEXT] [--abbr XY] [--color '#rrggbb']
 seatswap rm <account>           remove an account and its stored login
 seatswap status [--json | --waybar | --i3blocks] [--refresh]
+seatswap status --limits        every account of every provider with its limits, as JSON
 seatswap statusline             Claude Code's status line (reads its JSON from stdin)
 seatswap burn plan [--json]     the early-switching regime and the plan auto-burn follows
 seatswap burn simulate --from YYYY-MM-DD --to YYYY-MM-DD [--without ABBR]

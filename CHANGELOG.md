@@ -6,6 +6,18 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `seatswap status --limits` prints every account seatswap has figures of, of every provider, as
+  one JSON object for a dashboard or a bar: each Claude account, every Codex and Ollama login and
+  the Google account, with each limit's kind, model group, share used in thousandths, reset time
+  and whether it stops the whole account, Ollama's credits, when the figures were read, and one
+  sentence when something is missing (an ended login, nothing read yet). It asks no provider and
+  takes no `--refresh`, so it is safe to call every minute. The form is in `docs/spec.md`, §7.8.1.
+- The tray app keeps its last reading of every Codex and Ollama login in `provider-readings.json`
+  in its data folder, card on or off, together with the login's email where Codex names it.
+  Saved Codex logins that are not live are in it too.
+
 ### Fixed
 
 - A limit that counts only one model group says so, and never blocks the whole account. Google's
