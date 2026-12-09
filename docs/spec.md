@@ -734,7 +734,8 @@ is a reading too, so a running session can keep the numbers fresh without a requ
 
 `seatswap statusline` is the command Claude Code runs every 2 seconds instead of a shell script. It
 reads Claude Code's JSON from standard input, seatswap's layout from its settings, and the usage
-from its cache, and prints one line.
+from its cache, and prints one line. `agy` runs the same command (§7.9); its line is drawn with the
+same layout and the same settings, from agy's payload and the Google subscription's numbers.
 
 - **What it reads from Claude Code:** `workspace.current_dir`, `model.id`, `model.display_name`,
   `effort.level`, and `rate_limits.five_hour` and `.seven_day`, each with `used_percentage` and
@@ -1130,18 +1131,36 @@ is backed up once, every other key keeps its value and place, and a missing file
 this key. A `statusLine` that runs another command is never replaced: Connect is refused with the
 sentence `agy's status line already runs {command}; seatswap does not replace it. To connect, set it to
 "seatswap statusline" in {path}.`
-A payload whose `product` is `antigravity` is agy's: it touches neither the feed nor the recorded keys,
-and the line printed for `agy` is the plan as `agy` names it and each limit,
-`Google AI Pro · Gemini week 6% · Gemini 5h 60% · Claude/GPT week 3% · Claude/GPT 5h 20%` (`Google`
-without a plan, empty without an account). With an `email`
-and a non-empty `quota` the numbers go to `<data>/google.json` under the feed's write rule. The percent
+A payload whose `product` is `antigravity` is agy's: it never touches `feed.json`. With an `email`
+and a non-empty `quota` the numbers go to `<data>/google.json` under the feed's write rule; without
+them (signed out, before the first answer) the last reading stays.
+
+**agy's line** is drawn by the status line builder's layout and settings (§7.6, §11.4), as Claude
+Code's is; there is no layout of agy's own. A segment takes its value from agy's payload where the
+payload has it:
+
+| Segment | For agy |
+|---|---|
+| folder, git branch | `cwd` (Claude Code: `workspace.current_dir`); the branch is read from that folder |
+| model | `model.display_name`, without a trailing `(…)` that repeats the effort (`Gemini 4 Argon (Medium)` → `Gemini 4 Argon`); coloured by `model.id` |
+| effort | `model.effort` (Claude Code: `effort.level`) |
+| account, plan | the Google subscription of the payload's `email`: its abbreviation, colour and plan; none until the tray app has made the subscription |
+| 5h percent and reset, week percent and reset | the two limits of the model group the session's model counts against, from `google.json` as it stands after this payload: `Gemini` when `model.id` contains `gemini`; `Claude/GPT` when it contains `claude`, `opus`, `sonnet`, `haiku` or `gpt`, or has the word `o1`, `o3` or `o4`; a model of neither group shows no limit, never a guessed one. A window that has ended since agy's reading has no number |
+| per-model %, auto-burn: next, context used, session cost, lines changed | no value: they are Claude's own (per-model limits, the next Claude account) or fields agy's payload does not have |
+| user@host, clock, free text, separator | as for Claude Code |
+
+The colours follow the same rules (the 5h and week percent by load). The width is found the same way
+(§7.6). *Record for a minute* (§11.4) lists agy's keys as it lists Claude Code's, so a field a newer
+agy adds shows up there. Up to 1.7.1 agy got a fixed text instead (`Google AI Pro · Gemini week 6%
+· …`).
+ The percent
 is `100 × (1 − remaining_fraction)`, the reset is `reset_time`. Each of Google's limits counts one
 model group, so none is the account's session or week and none blocks the whole account: `gemini-5h`
 is a `session` and `gemini-weekly` a `weekly_scoped` week of the model group `Gemini`, `3p-5h` and
 `3p-weekly` the same pair of `Claude/GPT`. A limit is named by its group and window (`Gemini 5h`,
 `Claude/GPT week`); any other bucket keeps its id as its name and kind `other`. The four ids were seen
-in a real payload of agy 1.5.17. The limits come in one order wherever they are shown (the card, this
-line, `status --limits`): Gemini week, Gemini 5h, Claude/GPT week, Claude/GPT 5h, then any other
+in a real payload of agy 1.5.17. The limits come in one order wherever they are listed (the card,
+`status --limits`): Gemini week, Gemini 5h, Claude/GPT week, Claude/GPT 5h, then any other
 bucket by its id.
 
 An open `agy` session keeps saying the numbers of its own last answer while another one works on, so a
@@ -2335,7 +2354,7 @@ offer, a drop number above 3) is shown as it was stored, never replaced by a gue
 
 **The preview.** Three width fields (120, 100 and 80 columns at start, each 1 to 65535 and
 editable), a *Dark terminal* and a *Light terminal* tab, and the scenario *Live data* · *Test: 97 %*
-· *Test: account blocked* · *Test: no 5h limit*. Every width gets its own line, drawn with the
+· *Test: account blocked* · *Test: no 5h limit* · *agy session*. Every width gets its own line, drawn with the
 spans' own colours and bold flags on the terminal background, in a monospace terminal font, in a box
 as wide as its width in columns; the line ends the margin before the right edge, as in a terminal. Beside each line is its note: `everything fits`, or the kinds the fitting
 removed, as `5h reset, week reset and 5h percent are dropped`. The preview draws a made-up
@@ -2348,7 +2367,11 @@ implementation. The preview is requested again with every new reading, and 150 m
 change. Without any login yet (a first run) the page asks for no preview and shows an information
 line: `No Claude login yet. Log in to Claude Code once and save the account in the pop-up; the preview
 then shows its numbers.` Any other failure, such as an ended login, shows the command's error instead
-of a line.
+of a line. *agy session* draws a made-up agy session instead (§7.9): a Gemini model `Gemini 4 Argon`,
+effort `high`, the same folder and branch, with the last Google reading's Gemini limits and the
+Google subscription's badge; the segments agy cannot fill are empty, as on agy's real line. Without a
+Google reading it shows `seatswap has no Google reading yet: an agy session whose status line runs
+seatswap statusline brings the first one`.
 
 **The presets.** *My current line* (what the script of §5.1 printed; the stored default), *Limits
 only* and *Everything*. A layout that equals none of them shows *Custom layout*. Choosing a preset

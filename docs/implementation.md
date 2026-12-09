@@ -2062,6 +2062,9 @@ pub(crate) struct Effort { level: Option<String> }
 pub(crate) struct RateLimits { five_hour: Option<RateLimit>, seven_day: Option<RateLimit> }
 pub(crate) struct RateLimit { used_percentage: f64, resets_at: i64 }
 pub(crate) fn parse(stdin: &[u8]) -> Payload;                 // any parse error → Payload::default()
+// For agy's payload (google::is_payload) parse also fills workspace.current_dir from `cwd`,
+// effort.level from `model.effort`, and drops a trailing "(…)" from model.display_name when it
+// equals that effort (read_agys_fields). Claude Code's payload is read as it was.
 pub(crate) fn feed_from_payload(payload: &Payload, at: DateTime<Utc>) -> Option<Feed>;
 /// feed_from_payload at transcripts::last_answer_at(transcript_path); Ok(None) without a
 /// seven_day or without an answer (or file) yet; Err when the payload has a seven_day but no
@@ -2073,6 +2076,17 @@ pub(crate) fn facts(app: &AppPaths, payload: &Payload, feed: Option<&Feed>, file
                     live: &LiveState,
                     cache: &UsageCache, home: &Path, user: String,
                     now: DateTime<Utc>) -> Result<Facts, String>;
+// agy (spec §7.9): google.json written under the feed's rule, then read back; Ok(None) without an
+// account in the payload, or when google.json holds another account (another session wrote).
+pub(crate) fn agy_reading(app: &AppPaths, payload: &Payload, now: DateTime<Utc>)
+    -> Result<Option<GoogleReading>, String>;
+// The Google subscription's badge and the 5h (Session) and week (WeeklyScoped) of the model
+// group google::model_group(model.id, else display_name) names; no model_limits, no burn_next.
+pub(crate) fn agy_facts(host_name: Option<&str>, payload: &Payload, reading: Option<&GoogleReading>,
+    subscription: Option<AccountFacts>, home: &Path, user: String, now: DateTime<Utc>)
+    -> Result<Facts, String>;
+// facts_from_source and agy_facts differ only in their Who {account, five_hour, week,
+// model_limits, burn_next}; facts_of adds the user, the host and the folder's branch for both.
 
 pub(crate) struct Facts { pub user: String, pub host: String, pub home: String,
     pub now: DateTime<Utc>, pub account: Option<AccountFacts>, pub five_hour: Option<Limit2>,
@@ -4471,13 +4485,15 @@ suffix included.
 ```rust
 // statusline/mod.rs
 #[derive(Debug, Clone, Copy, Deserialize)] #[serde(rename_all = "camelCase")]
-pub(crate) enum Scenario { Live, NearFull, Blocked, NoSessionLimit }
+pub(crate) enum Scenario { Live, NearFull, Blocked, NoSessionLimit, Agy }
 #[derive(Serialize)] #[serde(rename_all = "camelCase")]
 pub(crate) struct PreviewLine { pub width: u16, pub spans: Vec<Span>,
                                 pub dropped: Vec<u8>, pub note: String }
 pub(crate) fn preview_lines<Tz: TimeZone>(config: &StatuslineConfig, payload: &Payload, facts: &Facts,
     widths: &[u16], scenario: Scenario, tz: &Tz) -> Result<Vec<PreviewLine>, String>;
 pub(crate) fn preview_payload(home: &std::path::Path) -> Payload;
+/// Agy: an agy payload (cwd under home, "Gemini 4 Argon (High)", effort high) read by `parse`.
+pub(crate) fn agy_preview_payload(home: &std::path::Path) -> Payload;
 const PREVIEW_BRANCH: &str = "main";
 ```
 
@@ -4508,6 +4524,9 @@ is the same `facts_from_source` the command uses, with a different `FactsSource`
 not the page, decides what a segment shows. When there is no live login, or it has ended,
 `facts_from_source` returns `no live login; run seatswap add` or `the live login has ended; log in
 again` and `statusline_preview` returns that error: the page shows the error instead of a line.
+`Scenario::Agy` takes `agy_preview_payload`, `google::read(app, now)` (no reading is the error
+`seatswap has no Google reading yet: …`) and the badge from the snapshot's
+`provider_subscriptions`, through `agy_facts`, the builder the command uses for agy.
 
 ## the recorder of field names (step C4)
 
@@ -4683,7 +4702,7 @@ All nine are `#[cfg(feature = "gui")]` and are registered in `gui/mod.rs`'s hand
 | `statusline_install` | — | `InstallState` after the install |
 | `statusline_restore` | — | `InstallState` after the restore |
 
-`scenario` is `"live"`, `"nearFull"`, `"blocked"` or `"noSessionLimit"` (serde camelCase). `fg` and
+`scenario` is `"live"`, `"nearFull"`, `"blocked"`, `"noSessionLimit"` or `"agy"` (serde camelCase). `fg` and
 `bg` are `#rrggbb` or `null`; `bold` is always present. A width of 0 or an empty list is an error
 with its text; `statusline_preview` also refuses when `accounts.json` cannot be read ("accounts.json
 cannot be read; the preview has no data"). A command's error is the `String` Tauri shows the page,
@@ -5446,11 +5465,15 @@ pub fn status_line_command(exe: &Path) -> Result<String, ClaudeSettingsError>;
 // core::feed: the one write and read rule of a status line's file
 pub(crate) fn write_file_if_due<T>(app, path, value: T, at, stored_state: FnOnce(&T, &mut T) -> (at, same)) -> io::Result<bool>;
 pub(crate) fn read_file<T>(path: &Path) -> io::Result<Option<T>>;
-// app::statusline: None when the payload is not agy's
-pub(crate) fn google_line(app, payload, now) -> Result<Option<String>, String>;
+pub const PRODUCT: &str = "antigravity";   // the payload's `product` when agy runs the command
+/// Gemini for a model id with "gemini"; Claude/GPT for claude, opus, sonnet, haiku, gpt, or the
+/// word o1/o3/o4; None otherwise (case ignored).
+pub fn model_group(model: &str) -> Option<&'static str>;
 ```
 
-`cli::statusline_line` asks `google_line` first. The provider thread's third provider reads the file at
+`cli::statusline_line` sends agy's payload to `statusline::agy_reading` instead of the feed and
+draws it with `statusline::agy_facts` through the same `render_spans` and settings as Claude Code's
+(§ "statusline", spec §7.9); the recorder runs for both. The provider thread's third provider reads the file at
 each round and when the pop-up opens; `ProviderView` carries `email` and `notes` for it, and `fetchedAt`
 is the time `agy` said the numbers. `found` is whether the file exists: the reading is recorded with the
 card off too, through `record(reading, at, src, on)` (`Source::Statusline`, at the feed's `at`) and

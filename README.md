@@ -123,7 +123,9 @@ a running Claude Code session follows has not been tried on a Mac.
   the Antigravity CLI (`agy`) is signed in to. When `agy` is installed, the card offers **Connect agy**:
   it sets `agy`'s status line to `seatswap statusline` (the settings file is backed up first, and a
   status line you set yourself is never replaced). Restart open `agy` sessions; the numbers appear with
-  `agy`'s next status line. The account is also a subscription in *Settings → Accounts* and in the
+  `agy`'s next status line. `agy` then shows your own status line layout (below), with the Google
+  subscription's badge and the 5h and week of the model group the session runs on (Gemini or
+  Claude/GPT). The account is also a subscription in *Settings → Accounts* and in the
   statistics: price, plan and weekly use. No switching, and the numbers move only while `agy` runs
   interactively.
 - **OpenAI (Codex) and Ollama cards.** With a switch in *Settings → Providers*, the pop-up shows an
@@ -287,6 +289,12 @@ separator. Dropping a segment on the Segments box removes it, and so does the Op
 shows the line at three widths you can change, on a dark or a light terminal, with the live numbers
 or a test case, and says what was dropped. Three presets are a click away; *My current line*
 reproduces the old script.
+
+**The same line in `agy`.** When `agy`'s status line runs `seatswap statusline` (*Connect agy* on
+the Google card sets it), `agy` draws the layout you built here too: the folder, model and effort
+from `agy`, the Google subscription's badge, and the 5h and week of the model's group. Context used,
+session cost, lines changed, per-model % and auto-burn have no value there and are left out. The
+preview's *agy session* case shows how it looks.
 
 **Use in Claude Code.** The button shows the change first — the file, the `statusLine` value now
 and after — and then writes it. seatswap writes exactly one key, `statusLine`, of Claude Code's

@@ -91,6 +91,7 @@ function fixtureResetText(kind, segment) {
 // One segment's made-up text for the browser preview. The shapes follow the
 // renderer's values; the numbers are the README §5 payload's.
 function fixtureSampleValue(kind, segment, scenario) {
+  if (scenario === "agy") return fixtureAgyValue(kind, segment);
   switch (kind) {
     case "account":
       return "AC";
@@ -142,7 +143,38 @@ function fixtureSampleValue(kind, segment, scenario) {
   }
 }
 
+// The case "agy session": an agy session on a Gemini model, with the Google
+// subscription's badge and Gemini's two limits. What only Claude Code has
+// (per-model limits, the next account, context, cost, lines) has no value.
+function fixtureAgyValue(kind, segment) {
+  switch (kind) {
+    case "account":
+      return "GO";
+    case "plan":
+      return "Google AI Ultra";
+    case "fiveHourPercent":
+      return "40";
+    case "weekPercent":
+      return "61";
+    case "model":
+      return "Gemini 4 Argon";
+    case "modelPercent":
+    case "autoBurn":
+    case "contextUsed":
+    case "sessionCost":
+    case "linesChanged":
+      return null;
+    default:
+      return fixtureSampleValue(kind, segment, "live");
+  }
+}
+
 function fixtureSamplePercent(kind, scenario) {
+  if (scenario === "agy") {
+    if (kind === "fiveHourPercent") return 40;
+    if (kind === "weekPercent") return 61;
+    return null;
+  }
   if (kind === "fiveHourPercent") return scenario === "noSessionLimit" ? null : 12;
   if (kind === "weekPercent") {
     if (scenario === "nearFull") return 97;
@@ -162,7 +194,7 @@ function fixtureSpanColour(kind, segment, scenario) {
     return { fg: segment.color.color };
   }
   if (rule === "account") {
-    return { fg: "#dbeafe", bg: "#3b82f6" };
+    return scenario === "agy" ? { fg: "#ffffff", bg: "#0d9488" } : { fg: "#dbeafe", bg: "#3b82f6" };
   }
   if (rule === "byModelFamily") return { fg: "#c084fc" };
   if (rule === "byEffort") return { fg: "#fbbf24" };
@@ -249,7 +281,7 @@ export function fixtureStatuslinePreview(config, widths, scenario) {
       throw new Error(`invalid value: integer \`${width}\`, expected u16`);
     }
   }
-  if (!["live", "nearFull", "blocked", "noSessionLimit"].includes(scenario)) {
+  if (!["live", "nearFull", "blocked", "noSessionLimit", "agy"].includes(scenario)) {
     throw new Error(`unknown preview scenario ${JSON.stringify(scenario)}`);
   }
   const leftPieces = config.left.map((segment) => fixturePiece(segment, scenario));

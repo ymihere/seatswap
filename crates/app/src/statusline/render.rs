@@ -432,7 +432,7 @@ fn fits(left: &[Piece], right: &[Piece], level: Option<u8>, margin: u16, width: 
 }
 
 /// `text` without its ANSI escape sequences.
-fn visible_text(text: &str) -> String {
+pub(crate) fn visible_text(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars();
     while let Some(ch) = chars.next() {

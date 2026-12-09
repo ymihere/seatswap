@@ -1,5 +1,8 @@
 //! Claude Code's status line: the payload it writes to standard input (spec
 //! §5.2), the numbers seatswap fills in, and the layout it renders (spec §5.4).
+//! `agy` runs the same command; its payload is read into the same [`Payload`]
+//! and drawn with the same layout, from the Google subscription's numbers
+//! ([`agy_facts`], spec §7.9).
 //!
 //! `parse` is the one place a malformed payload is tolerated: Claude Code may
 //! send anything, and the status line must still print. `facts` gathers what
@@ -11,7 +14,7 @@ use chrono::TimeZone;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use seatswap_core::api::Usage;
+use seatswap_core::api::{LimitKind, Usage};
 use seatswap_core::atomic::{self, Access};
 use seatswap_core::burn::burn_next;
 use seatswap_core::engine::UsageCache;
@@ -24,7 +27,6 @@ use seatswap_core::store::{SegmentKind, StatuslineConfig};
 use seatswap_core::switcher::LiveState;
 use seatswap_core::transcripts;
 
-use crate::format;
 use crate::gui::ipc;
 
 pub(crate) mod render;
@@ -99,8 +101,57 @@ pub(crate) struct RateLimit {
 pub(crate) fn parse(stdin: &[u8]) -> Payload {
     let raw: serde_json::Value = serde_json::from_slice(stdin).unwrap_or_default();
     let mut payload: Payload = serde_json::from_value(raw.clone()).unwrap_or_default();
+    if google::is_payload(&raw) {
+        read_agys_fields(&mut payload, &raw);
+    }
     payload.raw = raw;
     payload
+}
+
+/// agy keeps two fields where Claude Code does not (spec §7.9): the session's
+/// folder is `cwd` and its effort `model.effort`. Its display name repeats the
+/// effort in brackets ("Gemini 4 Argon (Medium)"); the effort is a segment of
+/// its own, so the name loses those brackets. Brackets that hold anything else
+/// stay.
+fn read_agys_fields(payload: &mut Payload, raw: &serde_json::Value) {
+    if payload.workspace.is_none() {
+        if let Some(cwd) = raw.get("cwd").and_then(serde_json::Value::as_str) {
+            payload.workspace = Some(Workspace {
+                current_dir: Some(cwd.to_string()),
+            });
+        }
+    }
+    if payload.effort.is_none() {
+        if let Some(level) = raw
+            .pointer("/model/effort")
+            .and_then(serde_json::Value::as_str)
+        {
+            payload.effort = Some(Effort {
+                level: Some(level.to_string()),
+            });
+        }
+    }
+    let Some(level) = payload
+        .effort
+        .as_ref()
+        .and_then(|effort| effort.level.clone())
+    else {
+        return;
+    };
+    let Some(name) = payload
+        .model
+        .as_mut()
+        .and_then(|model| model.display_name.as_mut())
+    else {
+        return;
+    };
+    let trimmed = name.trim_end();
+    if let Some(open) = trimmed.rfind('(') {
+        let inside = trimmed[open + 1..].strip_suffix(')');
+        if inside.is_some_and(|inside| inside.trim().eq_ignore_ascii_case(level.trim())) {
+            *name = trimmed[..open].trim_end().to_string();
+        }
+    }
 }
 
 /// The preview's made-up session: README §5's payload, with the folder
@@ -141,6 +192,25 @@ pub(crate) fn preview_payload(home: &std::path::Path) -> Payload {
         "session_name": "atlas-a6",
         "prompt_id": "0b6f3a1c-5d7e-4f2a-9c8b-7e6d5c4b3a21",
         "prompt_cache": {}
+    });
+    parse(raw.to_string().as_bytes())
+}
+
+/// The preview's made-up agy session (the builder's case "agy session"): agy's
+/// own shape, read by the same [`parse`], in the folder of
+/// [`preview_payload`]. Its numbers are the last Google reading's, not the
+/// payload's.
+#[cfg(any(feature = "gui", test))]
+pub(crate) fn agy_preview_payload(home: &std::path::Path) -> Payload {
+    let folder = home.join("projects").join("atlas");
+    let raw = serde_json::json!({
+        "cwd": folder.display().to_string(),
+        "model": {
+            "id": "Gemini 4 Argon (High)",
+            "display_name": "Gemini 4 Argon (High)",
+            "effort": "high"
+        },
+        "product": google::PRODUCT
     });
     parse(raw.to_string().as_bytes())
 }
@@ -284,33 +354,25 @@ pub(crate) fn publish_feed(
     ipc::send_feed(app).map_err(|error| error.to_string())
 }
 
-/// `agy`'s payload (spec §7.9): keep the Google account's numbers in
-/// `google.json`, and answer with the line `agy` shows: the plan as `agy` names
-/// it ("Google AI Pro") and each limit's use. `None` when the payload is not `agy`'s.
-/// Without an account the line is empty.
-pub(crate) fn google_line(
+/// `agy`'s payload (spec §7.9): keep its account's numbers in `google.json`
+/// under the feed's write rule, and return the reading `google.json` then
+/// holds of that account, the one the card shows too. `None` when the payload
+/// names no account (signed out, an API key, before the first answer): its line
+/// shows no Google limit, and the last reading stays.
+pub(crate) fn agy_reading(
     app: &AppPaths,
     payload: &Payload,
     now: DateTime<Utc>,
-) -> Result<Option<String>, String> {
-    if !google::is_payload(&payload.raw) {
-        return Ok(None);
-    }
+) -> Result<Option<google::GoogleReading>, String> {
     let Some(feed) = google::feed_from_payload(&payload.raw, now) else {
-        return Ok(Some(String::new()));
+        return Ok(None);
     };
     google::write_if_due(app, &feed)
         .map_err(|error| format!("cannot write {}: {error}", app.google_file().display()))?;
-    let read = google::reading(feed, now);
-    let mut parts = vec![read.reading.plan.unwrap_or_else(|| "Google".to_string())];
-    for limit in read.reading.usage.iter().flat_map(|usage| &usage.limits) {
-        parts.push(format!(
-            "{} {}",
-            google::limit_name(limit),
-            format::percent(limit.percent)
-        ));
-    }
-    Ok(Some(parts.join(" · ")))
+    let stored = google::read(app, now).map_err(|error| error.to_string())?;
+    // Another agy session of another account may have written in between;
+    // its numbers are not this session's.
+    Ok(stored.filter(|stored| stored.reading.account.acc == feed.email))
 }
 
 /// One key path of the payload and the JSON kind of the value found there.
@@ -627,7 +689,6 @@ pub(crate) fn facts_from_source<S: FactsSource>(
     user: String,
     now: DateTime<Utc>,
 ) -> Result<Facts, String> {
-    let host = paths::host_name(source.host_name()).map_err(|error| error.to_string())?;
     let (account, shown, live_id) = match live {
         LiveState::Known { account_id } => {
             let account = source
@@ -640,42 +701,109 @@ pub(crate) fn facts_from_source<S: FactsSource>(
         LiveState::NoLogin => return Err("no live login; run seatswap add".to_string()),
         LiveState::Ended { .. } => return Err("the live login has ended; log in again".to_string()),
     };
-    let five_hour = shown.as_ref().and_then(Usage::session).map(cached_limit);
-    let week = shown.as_ref().and_then(Usage::weekly_all).map(cached_limit);
-    // The per-model limits only exist in the cache.
-    let model_limits = match live_id {
-        Some(account_id) => source.model_limits(account_id),
-        None => Vec::new(),
+    let who = Who {
+        account,
+        five_hour: shown.as_ref().and_then(Usage::session).map(cached_limit),
+        week: shown.as_ref().and_then(Usage::weekly_all).map(cached_limit),
+        // The per-model limits only exist in the cache.
+        model_limits: match live_id {
+            Some(account_id) => source.model_limits(account_id),
+            None => Vec::new(),
+        },
+        burn_next: source.burn_next(now)?,
     };
+    facts_of(source.host_name(), payload, who, home, user, now)
+}
+
+/// The account a line is about and its numbers: the live Claude account's for
+/// Claude Code, the Google subscription's for agy.
+struct Who {
+    account: Option<AccountFacts>,
+    five_hour: Option<Limit2>,
+    week: Option<Limit2>,
+    model_limits: Vec<(String, f64)>,
+    burn_next: Option<(String, DateTime<Utc>)>,
+}
+
+/// The one builder of [`Facts`] around a [`Who`]: the user, the host and the
+/// session folder's branch are the same for every payload.
+fn facts_of(
+    host_name: Option<&str>,
+    payload: &Payload,
+    who: Who,
+    home: &std::path::Path,
+    user: String,
+    now: DateTime<Utc>,
+) -> Result<Facts, String> {
+    let host = paths::host_name(host_name).map_err(|error| error.to_string())?;
     let git_branch = payload
         .workspace
         .as_ref()
         .and_then(|workspace| workspace.current_dir.as_deref())
         .and_then(|folder| git_branch(std::path::Path::new(folder), home));
-    let burn_next = source.burn_next(now)?;
     Ok(Facts {
         user,
         host,
         home: home.display().to_string(),
         now,
-        account,
-        five_hour,
-        week,
-        model_limits,
-        burn_next,
+        account: who.account,
+        five_hour: who.five_hour,
+        week: who.week,
+        model_limits: who.model_limits,
+        burn_next: who.burn_next,
         git_branch,
     })
 }
 
-/// One test case of the preview: the live data, or one number changed.
+/// The facts of an agy line (spec §7.9): the Google subscription's badge
+/// (`None` until the tray app has made one) and the 5h and week of the model
+/// group the session's model counts against, from `reading` ([`agy_reading`],
+/// or the preview's `google::read`). A model of no group shows no limit.
+/// Claude's per-model limits and the next account have no value for agy.
+pub(crate) fn agy_facts(
+    host_name: Option<&str>,
+    payload: &Payload,
+    reading: Option<&google::GoogleReading>,
+    subscription: Option<AccountFacts>,
+    home: &std::path::Path,
+    user: String,
+    now: DateTime<Utc>,
+) -> Result<Facts, String> {
+    let usage = reading.and_then(|reading| reading.reading.usage.as_ref());
+    let group = payload
+        .model
+        .as_ref()
+        .and_then(|model| model.id.as_deref().or(model.display_name.as_deref()))
+        .and_then(google::model_group);
+    let limit = |kind: LimitKind| {
+        let group = group?;
+        usage?
+            .limits
+            .iter()
+            .find(|limit| limit.kind == kind && limit.model.as_deref() == Some(group))
+            .map(cached_limit)
+    };
+    let who = Who {
+        account: subscription,
+        five_hour: limit(LimitKind::Session),
+        week: limit(LimitKind::WeeklyScoped),
+        model_limits: Vec::new(),
+        burn_next: None,
+    };
+    facts_of(host_name, payload, who, home, user, now)
+}
+
+/// One test case of the preview: the live data, one number changed, or an
+/// agy session drawn with the last Google reading ([`agy_preview_payload`]).
 #[cfg(any(feature = "gui", test))]
-#[derive(Debug, Clone, Copy, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum Scenario {
     Live,
     NearFull,
     Blocked,
     NoSessionLimit,
+    Agy,
 }
 
 #[cfg(any(feature = "gui", test))]
@@ -683,7 +811,7 @@ impl Scenario {
     /// This scenario's numbers. Each case changes only the one value it names.
     fn facts(self, mut facts: Facts) -> Facts {
         match self {
-            Scenario::Live => facts,
+            Scenario::Live | Scenario::Agy => facts,
             Scenario::NearFull => {
                 let resets_at = facts.week.as_ref().and_then(|week| week.resets_at);
                 facts.week = Some(Limit2 {
@@ -966,6 +1094,302 @@ mod tests {
         assert_eq!(facts.account.expect("the live account").abbr, "LB");
         assert_eq!(facts.five_hour.expect("LB's session").percent, 10.0);
         assert_eq!(facts.week.expect("LB's week").percent, 40.0);
+    }
+
+    /// agy's payload in the shape of agy 1.5.17: its folder is `cwd`, its
+    /// effort `model.effort`, and its display name repeats the effort.
+    const AGY: &str = r#"{"cwd":"/home/sam/projects/atlas","session_id":"4b7e2f91-3c5a-4d8e-9f1b-6a2c8e4d7b30","model":{"id":"Gemini 4 Argon (Medium)","display_name":"Gemini 4 Argon (Medium)","effort":"medium"},"version":"1.5.17","product":"antigravity","agent_state":"idle","plan_tier":"Google AI Ultra","email":"sam@mail.example","quota":{"gemini-weekly":{"remaining_fraction":0.75,"reset_time":"2026-11-19T07:50:00Z"},"gemini-5h":{"remaining_fraction":0.5,"reset_time":"2026-11-14T16:10:00Z"},"3p-weekly":{"remaining_fraction":0.875,"reset_time":"2026-11-20T12:00:00Z"},"3p-5h":{"remaining_fraction":0.25,"reset_time":"2026-11-14T15:00:00Z"}}}"#;
+
+    fn agy_payload(model: &str) -> Payload {
+        parse(AGY.replace("Gemini 4 Argon (Medium)", model).as_bytes())
+    }
+
+    fn agy_reading(now: DateTime<Utc>) -> google::GoogleReading {
+        let raw: serde_json::Value = serde_json::from_str(AGY).expect("agy's payload");
+        google::reading(
+            google::feed_from_payload(&raw, now).expect("an account"),
+            now,
+        )
+    }
+
+    fn go_badge() -> AccountFacts {
+        AccountFacts {
+            abbr: "GO".to_string(),
+            color: "#0d9488".to_string(),
+            plan: Some("Google AI Ultra".to_string()),
+        }
+    }
+
+    fn limit_of(limit: Option<Limit2>) -> Option<(f64, Option<DateTime<Utc>>)> {
+        limit.map(|limit| (limit.percent, limit.resets_at))
+    }
+
+    #[test]
+    fn agys_folder_and_effort_are_read_where_agy_puts_them() {
+        let payload = agy_payload("Gemini 4 Argon (Medium)");
+        assert_eq!(
+            payload
+                .workspace
+                .and_then(|workspace| workspace.current_dir)
+                .as_deref(),
+            Some("/home/sam/projects/atlas")
+        );
+        assert_eq!(
+            payload.effort.and_then(|effort| effort.level).as_deref(),
+            Some("medium")
+        );
+        let model = payload.model.expect("a model");
+        // The effort is its own segment, so the name does not repeat it; the
+        // id keeps it, as agy sent it.
+        assert_eq!(model.display_name.as_deref(), Some("Gemini 4 Argon"));
+        assert_eq!(model.id.as_deref(), Some("Gemini 4 Argon (Medium)"));
+
+        // Brackets that are not the effort stay in the name.
+        let payload = agy_payload("Gemini 4 Argon (Preview)");
+        assert_eq!(
+            payload
+                .model
+                .and_then(|model| model.display_name)
+                .as_deref(),
+            Some("Gemini 4 Argon (Preview)")
+        );
+    }
+
+    /// Claude Code's payload is read as before, even with a `cwd` beside its
+    /// `workspace`.
+    #[test]
+    fn claude_codes_payload_is_not_read_as_agys() {
+        let payload = parse(
+            br#"{"cwd":"/tmp","workspace":{"current_dir":"/home/sam/projects/atlas"},"model":{"id":"claude-fable-5-2","display_name":"Fable 5.2 (High)","effort":"high"}}"#,
+        );
+        assert_eq!(
+            payload
+                .workspace
+                .and_then(|workspace| workspace.current_dir)
+                .as_deref(),
+            Some("/home/sam/projects/atlas")
+        );
+        assert!(payload.effort.is_none());
+        assert_eq!(
+            payload
+                .model
+                .and_then(|model| model.display_name)
+                .as_deref(),
+            Some("Fable 5.2 (High)")
+        );
+    }
+
+    /// The line shows the Google subscription and the two limits of the
+    /// session model's group; Claude's own facts (per-model limits, the next
+    /// account) have no value for agy.
+    #[test]
+    fn agys_facts_are_the_subscription_and_its_models_group() {
+        let now = at("2026-11-14T14:00:00Z");
+        let reading = agy_reading(now);
+        let facts_for = |model: &str| {
+            agy_facts(
+                Some("atlas"),
+                &agy_payload(model),
+                Some(&reading),
+                Some(go_badge()),
+                std::path::Path::new("/home/sam"),
+                "sam".to_string(),
+                now,
+            )
+            .expect("the facts")
+        };
+
+        let gemini = facts_for("Gemini 4 Argon (Medium)");
+        assert_eq!(gemini.account.as_ref().expect("the badge").abbr, "GO");
+        assert_eq!(
+            limit_of(gemini.five_hour),
+            Some((50.0, Some(at("2026-11-14T16:10:00Z"))))
+        );
+        assert_eq!(
+            limit_of(gemini.week),
+            Some((25.0, Some(at("2026-11-19T07:50:00Z"))))
+        );
+        assert!(gemini.model_limits.is_empty());
+        assert!(gemini.burn_next.is_none());
+        assert_eq!(gemini.host, "atlas");
+
+        let claude = facts_for("Claude Opus 4.6 (Thinking)");
+        assert_eq!(
+            limit_of(claude.five_hour),
+            Some((75.0, Some(at("2026-11-14T15:00:00Z"))))
+        );
+        assert_eq!(
+            limit_of(claude.week),
+            Some((12.5, Some(at("2026-11-20T12:00:00Z"))))
+        );
+
+        // The group comes from the model's id, as its colour does; the
+        // display name is only printed.
+        let named = agy_facts(
+            None,
+            &parse(
+                AGY.replace(
+                    r#""id":"Gemini 4 Argon (Medium)","display_name":"Gemini 4 Argon (Medium)""#,
+                    r#""id":"claude-opus-4-6","display_name":"Gemini 4 Argon (Medium)""#,
+                )
+                .as_bytes(),
+            ),
+            Some(&reading),
+            None,
+            std::path::Path::new("/home/sam"),
+            "sam".to_string(),
+            now,
+        )
+        .expect("the facts");
+        assert_eq!(limit_of(named.five_hour).map(|limit| limit.0), Some(75.0));
+
+        let neither = facts_for("Neon");
+        assert!(neither.five_hour.is_none() && neither.week.is_none());
+        assert_eq!(neither.account.expect("the badge").abbr, "GO");
+    }
+
+    /// A window that ended since agy's reading has no number; without a
+    /// subscription there is no badge, and without a reading no limit.
+    #[test]
+    fn agys_facts_leave_out_what_is_not_known() {
+        // Read at 17:00, as the command and the preview read it: Gemini's 5h
+        // window ended at 16:10.
+        let later = at("2026-11-14T17:00:00Z");
+        let reading = agy_reading(later);
+        let payload = agy_payload("Gemini 4 Argon (Medium)");
+        let home = std::path::Path::new("/home/sam");
+
+        let ended = agy_facts(
+            None,
+            &payload,
+            Some(&reading),
+            None,
+            home,
+            "sam".to_string(),
+            later,
+        )
+        .expect("the facts");
+        assert!(ended.five_hour.is_none(), "Gemini's 5h ended at 16:10");
+        assert_eq!(limit_of(ended.week).map(|limit| limit.0), Some(25.0));
+        assert!(ended.account.is_none());
+
+        let none = agy_facts(
+            None,
+            &payload,
+            None,
+            Some(go_badge()),
+            home,
+            "sam".to_string(),
+            later,
+        )
+        .expect("the facts");
+        assert!(none.five_hour.is_none() && none.week.is_none());
+        assert_eq!(none.account.expect("the badge").abbr, "GO");
+    }
+
+    /// The whole line with the preset "My current line", as agy prints it:
+    /// the left zone from agy's payload, the right zone the subscription's
+    /// badge and its model group's two limits.
+    #[test]
+    fn agys_line_is_drawn_with_the_builders_layout() {
+        let now = at("2026-11-14T14:00:00Z");
+        let reading = agy_reading(now);
+        let payload = agy_payload("Gemini 4 Argon (Medium)");
+        let facts = agy_facts(
+            Some("atlas"),
+            &payload,
+            Some(&reading),
+            Some(go_badge()),
+            std::path::Path::new("/home/sam"),
+            "sam".to_string(),
+            now,
+        )
+        .expect("the facts");
+        let (spans, _) = render::render_spans(
+            &StatuslineConfig::current_line(),
+            &payload,
+            &facts,
+            Some(90),
+            &Utc,
+        );
+        let text: String = spans.iter().map(|span| span.text.as_str()).collect();
+        assert_eq!(
+            text.trim_end(),
+            "sam@atlas:~/projects/atlas Gemini 4 Argon medium           GO 50% 2h 10min  25% 4d 18h"
+        );
+    }
+
+    /// Every segment agy's payload cannot fill prints nothing, and the line
+    /// closes up around it.
+    #[test]
+    fn agys_line_leaves_out_what_only_claude_code_has() {
+        let now = at("2026-11-14T14:00:00Z");
+        let reading = agy_reading(now);
+        let payload = agy_payload("Gemini 4 Argon (Medium)");
+        let facts = agy_facts(
+            Some("atlas"),
+            &payload,
+            Some(&reading),
+            Some(go_badge()),
+            std::path::Path::new("/home/sam"),
+            "sam".to_string(),
+            now,
+        )
+        .expect("the facts");
+        let plain = |kind: SegmentKind| Segment {
+            kind,
+            color: ColorRule::None,
+            prefix: "[".to_string(),
+            suffix: "]".to_string(),
+            drop: None,
+            time_format: None,
+            text: None,
+            separator: None,
+        };
+        let config = StatuslineConfig {
+            left: [
+                SegmentKind::ModelPercent,
+                SegmentKind::AutoBurn,
+                SegmentKind::ContextUsed,
+                SegmentKind::SessionCost,
+                SegmentKind::LinesChanged,
+                SegmentKind::Plan,
+            ]
+            .into_iter()
+            .map(plain)
+            .collect(),
+            right: Vec::new(),
+            margin: 0,
+        };
+        let (spans, _) = render::render_spans(&config, &payload, &facts, None, &Utc);
+        let text: String = spans.iter().map(|span| span.text.as_str()).collect();
+        assert_eq!(text, "[Google AI Ultra]");
+    }
+
+    /// The builder's agy case draws a made-up agy session: agy's shape, read
+    /// by the same `parse`, in a folder under the live home.
+    #[test]
+    fn the_agy_preview_is_a_made_up_agy_session() {
+        let payload = agy_preview_payload(std::path::Path::new("/home/sam"));
+        assert!(google::is_payload(&payload.raw));
+        assert_eq!(
+            payload
+                .workspace
+                .and_then(|workspace| workspace.current_dir)
+                .as_deref(),
+            Some("/home/sam/projects/atlas")
+        );
+        assert_eq!(
+            payload.effort.and_then(|effort| effort.level).as_deref(),
+            Some("high")
+        );
+        assert_eq!(
+            payload
+                .model
+                .and_then(|model| model.display_name)
+                .as_deref(),
+            Some("Gemini 4 Argon")
+        );
     }
 
     /// The per-model limits are the scoped ones, and only they: the command

@@ -44,6 +44,8 @@ use seatswap_core::project::ProjectKey;
 #[cfg(feature = "gui")]
 use seatswap_core::projects::{self, ProjectId};
 #[cfg(feature = "gui")]
+use seatswap_core::providers;
+#[cfg(feature = "gui")]
 use seatswap_core::stats::{
     self, activity, forecast, overview, plans, projects as stats_projects, weeks, Ctx, Empty, Query,
 };
@@ -1266,7 +1268,9 @@ fn live_state_of(live: &super::worker::LiveView) -> LiveState {
 /// Render the builder's preview once per width: the given config, never the
 /// stored one, and [`statusline::preview_payload`]'s made-up session — a folder
 /// under the live home, the sample branch, context, cost and lines — with the
-/// live account's numbers. `preview_lines` is the one place the widths are
+/// live account's numbers; for the case "agy session",
+/// [`statusline::agy_preview_payload`]'s with the last Google reading and the
+/// Google subscription's badge. `preview_lines` is the one place the widths are
 /// checked.
 #[cfg(feature = "gui")]
 #[tauri::command]
@@ -1280,20 +1284,57 @@ pub(crate) fn statusline_preview(
     if snapshot.settings.is_none() {
         return Err("accounts.json cannot be read; the preview has no data".to_string());
     }
-    let payload = statusline::preview_payload(state.claude.home());
     let now = Utc::now();
-    let facts = statusline::facts_from_source(
-        &SnapshotFacts {
-            snapshot: &snapshot,
-            app: &state.app,
-        },
-        &payload,
-        None,
-        &live_state_of(&snapshot.live),
-        state.claude.home(),
-        paths::user_name()?,
-        now,
-    )?;
+    let home = state.claude.home();
+    let (payload, facts) = if scenario == Scenario::Agy {
+        // The last Google reading, the one the card and the command read; the
+        // badge from the snapshot's subscriptions.
+        let payload = statusline::agy_preview_payload(home);
+        let reading = providers::google::read(&state.app, now)
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| {
+                "seatswap has no Google reading yet: an agy session whose status line runs \
+                 seatswap statusline brings the first one"
+                    .to_string()
+            })?;
+        let subscription = snapshot
+            .provider_subscriptions
+            .iter()
+            .find(|row| row.account == reading.reading.account)
+            .map(|row| AccountFacts {
+                abbr: row.abbr.clone(),
+                color: row.color.clone(),
+                plan: row.plan.clone(),
+            });
+        let facts = statusline::agy_facts(
+            snapshot
+                .settings
+                .as_ref()
+                .and_then(|settings| settings.host_name.as_deref()),
+            &payload,
+            Some(&reading),
+            subscription,
+            home,
+            paths::user_name()?,
+            now,
+        )?;
+        (payload, facts)
+    } else {
+        let payload = statusline::preview_payload(home);
+        let facts = statusline::facts_from_source(
+            &SnapshotFacts {
+                snapshot: &snapshot,
+                app: &state.app,
+            },
+            &payload,
+            None,
+            &live_state_of(&snapshot.live),
+            home,
+            paths::user_name()?,
+            now,
+        )?;
+        (payload, facts)
+    };
     statusline::preview_lines(&config, &payload, &facts, &widths, scenario, &Local)
 }
 

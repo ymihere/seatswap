@@ -25,7 +25,7 @@ use crate::paths::{AgyPaths, AppPaths};
 use super::{ProviderError, ProviderReading, GOOGLE_ORG};
 
 /// The payload's `product` when `agy` runs the status line command.
-const PRODUCT: &str = "antigravity";
+pub const PRODUCT: &str = "antigravity";
 
 /// One quota bucket of the payload, under its own id.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -344,8 +344,27 @@ pub const GEMINI: &str = "Gemini";
 /// The model group of the other companies' models in Antigravity.
 pub const CLAUDE_GPT: &str = "Claude/GPT";
 
-/// A limit's name in a note and in agy's status line: its model group, then
-/// its window (`Gemini 5h`, `Claude/GPT week`); a limit Google does not name
+/// The model group whose limits a session's model counts against: Gemini for
+/// a Gemini model; Claude/GPT for the other companies' models agy runs
+/// (Claude's Opus, Sonnet and Haiku, OpenAI's GPT and o-series). A model of
+/// neither is `None`, never a guessed group.
+pub fn model_group(model: &str) -> Option<&'static str> {
+    let model = model.to_ascii_lowercase();
+    if model.contains("gemini") {
+        return Some(GEMINI);
+    }
+    let words: Vec<&str> = model
+        .split(|ch: char| !ch.is_ascii_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect();
+    let other = ["claude", "opus", "sonnet", "haiku", "gpt"]
+        .iter()
+        .any(|name| model.contains(name))
+        || words.iter().any(|word| ["o1", "o3", "o4"].contains(word));
+    other.then_some(CLAUDE_GPT)
+}
+
+/// A limit's name in a note and on the card: its model group, then its window (`Gemini 5h`, `Claude/GPT week`); a limit Google does not name
 /// keeps its id.
 pub fn limit_name(limit: &Limit) -> String {
     let window = match &limit.kind {
@@ -672,6 +691,27 @@ mod tests {
                 "1-monthly"
             ]
         );
+    }
+
+    /// A session's model counts against Gemini's limits or Claude/GPT's; a
+    /// model of neither group has no limits on the line, never a guessed one.
+    #[test]
+    fn a_model_belongs_to_its_group() {
+        for (model, group) in [
+            ("Gemini 4 Argon (Medium)", Some(GEMINI)),
+            ("gemini-3-pro", Some(GEMINI)),
+            ("Claude Opus 4.6 (Thinking)", Some(CLAUDE_GPT)),
+            ("claude-sonnet-4-5", Some(CLAUDE_GPT)),
+            ("GPT-OSS 120B (Medium)", Some(CLAUDE_GPT)),
+            ("o3-mini", Some(CLAUDE_GPT)),
+            ("O4", Some(CLAUDE_GPT)),
+            ("Haiku 5", Some(CLAUDE_GPT)),
+            ("Proto3 Lite", None),
+            ("Neon", None),
+            ("", None),
+        ] {
+            assert_eq!(model_group(model), group, "{model}");
+        }
     }
 
     #[test]

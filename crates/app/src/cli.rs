@@ -684,7 +684,8 @@ fn statusline_output(cli: &Cli, stdin: &[u8], now: DateTime<Utc>) -> String {
 
 /// Everything the line needs, read without a lock, without the network and
 /// without opening a secret store: `accounts.json`, the usage cache and Claude
-/// Code's two files. The feed is published and the line built first; the
+/// Code's two files, or for agy's payload `google.json`. The feed (agy's:
+/// `google.json`) is written and the line built first; the
 /// recorder (`statusline-keys.json`) runs last, and its error does not change
 /// the printed line: the window's `statusline_keys` command reads the same file
 /// and shows that error on the page.
@@ -698,17 +699,23 @@ fn statusline_line(cli: &Cli, stdin: &[u8], now: DateTime<Utc>) -> Result<String
         .validate()
         .map_err(|error| error.to_string())?;
     let payload = statusline::parse(stdin);
-    // `agy` runs the same command; its payload holds a Google account's numbers
-    // and nothing of Claude Code's.
-    if let Some(line) = statusline::google_line(&app, &payload, now)? {
-        return Ok(line);
-    }
-    // One dated feed for the file and the line: the numbers dated by the
-    // session's last answer, so an idle session's older numbers lose to a poll.
-    let feed = statusline::dated_feed(&payload).map_err(|reason| format!("feed: {reason}"))?;
-    if let Err(reason) = statusline::publish_feed(&app, &file.settings, feed.as_ref()) {
-        return Err(format!("feed: {reason}"));
-    }
+    // `agy` runs the same command (spec §7.9): its payload holds a Google
+    // account's numbers and nothing of Claude Code's, so it goes to
+    // google.json instead of the feed, and its line shows the Google
+    // subscription in the same layout.
+    let agy = providers::google::is_payload(&payload.raw);
+    let (feed, google) = if agy {
+        (None, statusline::agy_reading(&app, &payload, now)?)
+    } else {
+        // One dated feed for the file and the line: the numbers dated by the
+        // session's last answer, so an idle session's older numbers lose to a
+        // poll.
+        let feed = statusline::dated_feed(&payload).map_err(|reason| format!("feed: {reason}"))?;
+        if let Err(reason) = statusline::publish_feed(&app, &file.settings, feed.as_ref()) {
+            return Err(format!("feed: {reason}"));
+        }
+        (feed, None)
+    };
     let paths = resolve_paths(
         app,
         cli.claude_config_dir.as_deref(),
@@ -716,19 +723,43 @@ fn statusline_line(cli: &Cli, stdin: &[u8], now: DateTime<Utc>) -> Result<String
     )
     .map_err(|error| error.to_string())?;
     let (app, claude) = paths.into_parts();
-    let cache = UsageCache::load(&app).map_err(|error| error.to_string())?;
-    let live = switcher::live_state(&claude, &file).map_err(|error| error.to_string())?;
-    let facts = statusline::facts(
-        &app,
-        &payload,
-        feed.as_ref(),
-        &file,
-        &live,
-        &cache,
-        claude.home(),
-        paths::user_name()?,
-        now,
-    )?;
+    let facts = if agy {
+        let subscription = google
+            .as_ref()
+            .and_then(|google| {
+                file.provider_subscriptions
+                    .iter()
+                    .find(|subscription| subscription.account == google.reading.account)
+            })
+            .map(|subscription| statusline::render::AccountFacts {
+                abbr: subscription.abbr.clone(),
+                color: subscription.color.clone(),
+                plan: subscription.plan.clone(),
+            });
+        statusline::agy_facts(
+            file.settings.host_name.as_deref(),
+            &payload,
+            google.as_ref(),
+            subscription,
+            claude.home(),
+            paths::user_name()?,
+            now,
+        )?
+    } else {
+        let cache = UsageCache::load(&app).map_err(|error| error.to_string())?;
+        let live = switcher::live_state(&claude, &file).map_err(|error| error.to_string())?;
+        statusline::facts(
+            &app,
+            &payload,
+            feed.as_ref(),
+            &file,
+            &live,
+            &cache,
+            claude.home(),
+            paths::user_name()?,
+            now,
+        )?
+    };
     let line = statusline::render::ansi(
         &statusline::render::render_spans(
             &file.settings.statusline,
@@ -3774,6 +3805,11 @@ pub(crate) mod tests {
 
     const AGY_PAYLOAD: &[u8] = br#"{"product":"antigravity","version":"1.5.17","plan_tier":"Pro","email":"sam@mail.example","model":{"id":"Gemini 4 Argon (Medium)","display_name":"Gemini 4 Argon (Medium)"},"quota":{"gemini-weekly":{"remaining_fraction":0.9378,"reset_time":"2126-07-06T07:50:32Z","reset_in_seconds":560580}}}"#;
 
+    /// The line without its colours.
+    fn visible(line: &str) -> String {
+        statusline::render::visible_text(line)
+    }
+
     #[test]
     fn agys_payload_goes_to_the_google_file_and_nowhere_else() {
         let fixture = Fixture::new();
@@ -3781,43 +3817,60 @@ pub(crate) mod tests {
         let app = AppPaths::at(&fixture.data_dir);
         let now = Utc::now();
 
-        let line = statusline_output(&fixture.cli(Command::Statusline), AGY_PAYLOAD, now);
-        assert_eq!(line, "Pro · Gemini week 6%");
+        // The builder's layout: the model and the week of its group, no
+        // Claude account and no fixed Google text.
+        let line = visible(&statusline_output(
+            &fixture.cli(Command::Statusline),
+            AGY_PAYLOAD,
+            now,
+        ));
+        assert!(line.contains("Gemini 4 Argon"), "{line}");
+        assert!(line.contains(" 6%"), "{line}");
+        assert!(!line.contains("Gemini week"), "{line}");
+        assert!(!line.contains("AC"), "{line}");
         assert!(app.google_file().is_file());
         assert!(!app.feed_file().exists());
         assert!(!app.statusline_keys_file().exists());
 
-        // Signed out: an empty line, and the last reading stays.
+        // Signed out: the line keeps what the payload has, shows no limit, and
+        // the last reading stays.
         let before = fs::read(app.google_file()).expect("the Google file");
-        let line = statusline_output(
+        let line = visible(&statusline_output(
             &fixture.cli(Command::Statusline),
-            br#"{"product":"antigravity"}"#,
+            br#"{"product":"antigravity","model":{"id":"Gemini 4 Argon (Medium)","display_name":"Gemini 4 Argon (Medium)"}}"#,
             now,
-        );
-        assert_eq!(line, "");
+        ));
+        assert!(line.contains("Gemini 4 Argon"), "{line}");
+        assert!(!line.contains('%'), "{line}");
         assert_eq!(fs::read(app.google_file()).expect("the file"), before);
     }
 
-    /// The line names the plan as agy does, which says whose it is.
+    /// The badge is the Google subscription's abbreviation in its colour.
     #[test]
-    fn agys_line_names_the_plan_as_agy_does() {
+    fn agys_line_carries_the_google_subscriptions_badge() {
         let fixture = Fixture::new();
         fixture.add_account(0);
-        let text = std::str::from_utf8(AGY_PAYLOAD).expect("the payload");
-        for (plan, line) in [
-            (
-                r#""plan_tier":"Google AI Pro","#,
-                "Google AI Pro · Gemini week 6%",
-            ),
-            ("", "Google · Gemini week 6%"),
-        ] {
-            let payload = text.replace(r#""plan_tier":"Pro","#, plan);
-            let cli = fixture.cli(Command::Statusline);
-            assert_eq!(
-                statusline_output(&cli, payload.as_bytes(), Utc::now()),
-                line
-            );
-        }
+        let store = fixture.store();
+        let mut file = store.load().expect("accounts");
+        file.provider_subscriptions.push(ProviderSubscription {
+            account: AccountRef {
+                acc: "sam@mail.example".to_string(),
+                org: providers::GOOGLE_ORG.to_string(),
+            },
+            label: "Google".to_string(),
+            abbr: "GO".to_string(),
+            color: "#0d9488".to_string(),
+            plan: Some("Pro".to_string()),
+            price: None,
+            price_currency: None,
+        });
+        store.save(&file).expect("accounts saved");
+
+        let line = statusline_output(&fixture.cli(Command::Statusline), AGY_PAYLOAD, Utc::now());
+        assert!(
+            line.contains("\x1b[48;2;13;148;136m") && visible(&line).contains("GO 6%"),
+            "{line:?}"
+        );
     }
 
     /// The card's switch only hides the card, as the other providers' do.
@@ -3833,8 +3886,38 @@ pub(crate) mod tests {
         fs::write(&path, file.to_string()).expect("accounts.json");
 
         let line = statusline_output(&fixture.cli(Command::Statusline), AGY_PAYLOAD, Utc::now());
-        assert_eq!(line, "Pro · Gemini week 6%");
+        assert!(visible(&line).contains(" 6%"), "{line}");
         assert!(app.google_file().is_file());
+    }
+
+    /// "Record for a minute" lists agy's keys as it lists Claude Code's.
+    #[test]
+    fn the_recorder_lists_agys_keys() {
+        let fixture = Fixture::new();
+        fixture.add_account(0);
+        let app = AppPaths::at(&fixture.data_dir);
+        let now = Utc::now();
+        let store = fixture.store();
+        let mut file = store.load().expect("accounts");
+        file.settings.statusline_record_until = Some(now + Duration::minutes(1));
+        store.save(&file).expect("the recording setting");
+
+        statusline_output(&fixture.cli(Command::Statusline), AGY_PAYLOAD, now);
+        let keys: Vec<String> = statusline::read_recorded_keys(&app)
+            .expect("the keys file")
+            .expect("a recording")
+            .keys
+            .into_iter()
+            .map(|key| key.path)
+            .collect();
+        for path in [
+            "product",
+            "email",
+            "model.id",
+            "quota.gemini-weekly.remaining_fraction",
+        ] {
+            assert!(keys.iter().any(|key| key == path), "{path} in {keys:?}");
+        }
     }
 
     #[test]

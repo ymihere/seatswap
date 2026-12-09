@@ -57,6 +57,7 @@ const SCENARIOS = [
   ["nearFull", "Test: 97 %"],
   ["blocked", "Test: account blocked"],
   ["noSessionLimit", "Test: no 5h limit"],
+  ["agy", "agy session"],
 ];
 
 const PREVIEW_DELAY_MS = 150;
@@ -891,7 +892,7 @@ function head() {
   return h("div", { class: "row sl-head" }, [
     h("p", {
       class: "win-sub sl-head-sub",
-      text: "the line Claude Code shows under the prompt · drag segments between the palette and the two zones",
+      text: "the line Claude Code and agy show under the prompt · drag segments between the palette and the two zones",
     }),
     h("span", { class: "sp" }),
     presetControl(),
@@ -2097,7 +2098,7 @@ function fieldsCard() {
       button,
       h("span", {
         class: "xs mf",
-        text: "the key paths only, never the values Claude Code sent",
+        text: "the key paths only, never the values Claude Code or agy sent",
       }),
     ]),
   ];
@@ -2123,12 +2124,12 @@ function fieldsCard() {
     children.push(
       h("p", {
         class: "sl-note",
-        text: "No field names recorded yet. Start a recording, then let Claude Code call the status line.",
+        text: "No field names recorded yet. Start a recording, then let Claude Code or agy call the status line.",
       })
     );
   }
   return panel(
-    "Fields Claude Code sends",
+    "Fields Claude Code and agy send",
     "recorded by seatswap statusline",
     children,
     null,

@@ -6,6 +6,18 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- `agy`'s status line is drawn with the layout of the status line builder, as Claude Code's is: one
+  line, one set of settings. The folder, model and effort come from `agy`'s payload, the badge is the
+  Google subscription's, and the 5h and week are the two limits of the model group the session runs
+  on (Gemini, or Claude/GPT), with their resets and colours. Segments `agy` cannot fill (context used,
+  session cost, lines changed, per-model %, auto-burn: next) are left out. The fixed text
+  `Google AI Pro · Gemini week …` is gone. The builder's preview has an *agy session* case, and
+  *Record for a minute* lists `agy`'s keys too. An `agy` connected with *Connect agy* needs nothing
+  else; a status line of your own in `~/.gemini/antigravity-cli/settings.json` is never replaced,
+  so to switch, set its `statusLine.command` to `"<path to seatswap>" statusline`.
+
 ## [1.7.1] - 2026-12-09
 
 ### Changed
