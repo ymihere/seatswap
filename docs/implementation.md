@@ -5418,7 +5418,10 @@ pub fn is_payload(raw: &Value) -> bool;
 pub fn feed_from_payload(raw: &Value, now: DateTime<Utc>) -> Option<GoogleFeed>;
 pub fn write_if_due(app: &AppPaths, feed: &GoogleFeed) -> io::Result<bool>; // never back to an older number
 pub fn read(app: &AppPaths, now: DateTime<Utc>) -> Result<Option<GoogleReading>, ProviderError>;
-pub fn reading(feed: GoogleFeed, now: DateTime<Utc>) -> GoogleReading;
+pub fn reading(feed: GoogleFeed, now: DateTime<Utc>) -> GoogleReading; // puts a stored feed's buckets in BUCKET_ORDER first
+/// gemini-weekly, gemini-5h, 3p-weekly, 3p-5h, then any other id by its id: the one order of the
+/// buckets (feed_from_payload, reading) and so of the card, the status line and status --limits.
+const BUCKET_ORDER: [&str; 4];
 pub const GEMINI: &str = "Gemini";          // the model groups of Google's limits
 pub const CLAUDE_GPT: &str = "Claude/GPT";
 /// gemini-5h / 3p-5h → Session, gemini-weekly / 3p-weekly → WeeklyScoped, each with its group as

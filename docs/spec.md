@@ -1132,7 +1132,7 @@ sentence `agy's status line already runs {command}; seatswap does not replace it
 "seatswap statusline" in {path}.`
 A payload whose `product` is `antigravity` is agy's: it touches neither the feed nor the recorded keys,
 and the line printed for `agy` is the plan as `agy` names it and each limit,
-`Google AI Pro · Claude/GPT 5h 20% · Claude/GPT week 3% · Gemini 5h 60% · Gemini week 6%` (`Google`
+`Google AI Pro · Gemini week 6% · Gemini 5h 60% · Claude/GPT week 3% · Claude/GPT 5h 20%` (`Google`
 without a plan, empty without an account). With an `email`
 and a non-empty `quota` the numbers go to `<data>/google.json` under the feed's write rule. The percent
 is `100 × (1 − remaining_fraction)`, the reset is `reset_time`. Each of Google's limits counts one
@@ -1140,7 +1140,9 @@ model group, so none is the account's session or week and none blocks the whole 
 is a `session` and `gemini-weekly` a `weekly_scoped` week of the model group `Gemini`, `3p-5h` and
 `3p-weekly` the same pair of `Claude/GPT`. A limit is named by its group and window (`Gemini 5h`,
 `Claude/GPT week`); any other bucket keeps its id as its name and kind `other`. The four ids were seen
-in a real payload of agy 1.5.17.
+in a real payload of agy 1.5.17. The limits come in one order wherever they are shown (the card, this
+line, `status --limits`): Gemini week, Gemini 5h, Claude/GPT week, Claude/GPT 5h, then any other
+bucket by its id.
 
 An open `agy` session keeps saying the numbers of its own last answer while another one works on, so a
 stored number is kept against an older one of the same email and plan: less use of the same window (the

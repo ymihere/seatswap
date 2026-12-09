@@ -144,7 +144,7 @@ pub fn feed_from_payload(raw: &Value, now: DateTime<Utc>) -> Option<GoogleFeed> 
         quota.iter().map(|(id, value)| bucket(id, value)).collect();
     // One order whatever order the payload has, so an unchanged quota is an
     // unchanged feed.
-    buckets.sort_by(|a, b| a.id.cmp(&b.id));
+    sort_buckets(&mut buckets);
     Some(GoogleFeed {
         at: now,
         email,
@@ -246,8 +246,28 @@ pub fn connect_agy(agy: &Agy) -> Result<(), ProviderError> {
     }
 }
 
-/// The feed as a reading at `now`, and as what the history records of it.
-pub fn reading(feed: GoogleFeed, now: DateTime<Utc>) -> GoogleReading {
+/// The order Google's limits are shown in: Gemini's before Claude/GPT's, each
+/// group's week before its 5h, then any bucket seatswap does not know by its
+/// id.
+const BUCKET_ORDER: [&str; 4] = ["gemini-weekly", "gemini-5h", "3p-weekly", "3p-5h"];
+
+fn sort_buckets(buckets: &mut [GoogleBucket]) {
+    buckets.sort_by(|a, b| {
+        let rank = |id: &str| {
+            BUCKET_ORDER
+                .iter()
+                .position(|known| *known == id)
+                .unwrap_or(BUCKET_ORDER.len())
+        };
+        rank(&a.id).cmp(&rank(&b.id)).then_with(|| a.id.cmp(&b.id))
+    });
+}
+
+/// The feed as a reading at `now`, and as what the history records of it. A
+/// feed stored by an older version is in its ids' order, so it is put in
+/// Google's order here too.
+pub fn reading(mut feed: GoogleFeed, now: DateTime<Utc>) -> GoogleReading {
+    sort_buckets(&mut feed.buckets);
     let (limits, notes) = limits_at(&feed.buckets, now);
     let (mut recorded, _) = limits_at(&feed.buckets, feed.at);
     // A limit of a length seatswap knows has windows the history can follow;
@@ -574,17 +594,10 @@ mod tests {
             rows,
             vec![
                 (
-                    LimitKind::Session,
-                    Some("Claude/GPT"),
-                    "Claude/GPT 5h".to_string(),
-                    75.0,
-                    true
-                ),
-                (
                     LimitKind::WeeklyScoped,
-                    Some("Claude/GPT"),
-                    "Claude/GPT week".to_string(),
-                    0.0,
+                    Some("Gemini"),
+                    "Gemini week".to_string(),
+                    25.0,
                     false
                 ),
                 (
@@ -596,10 +609,17 @@ mod tests {
                 ),
                 (
                     LimitKind::WeeklyScoped,
-                    Some("Gemini"),
-                    "Gemini week".to_string(),
-                    25.0,
+                    Some("Claude/GPT"),
+                    "Claude/GPT week".to_string(),
+                    0.0,
                     false
+                ),
+                (
+                    LimitKind::Session,
+                    Some("Claude/GPT"),
+                    "Claude/GPT 5h".to_string(),
+                    75.0,
+                    true
                 ),
             ]
         );
@@ -608,6 +628,50 @@ mod tests {
             .limits
             .iter()
             .all(|limit| !limit.blocks_whole_account()));
+    }
+
+    /// Gemini's limits come before Claude/GPT's, each group's week before its
+    /// 5h, whatever order the payload or a stored feed of an older version
+    /// has; a bucket seatswap does not know comes last.
+    #[test]
+    fn the_limits_come_in_googles_order() {
+        let mut feed = feed_from_payload(&payload(), now()).unwrap();
+        let ids = |feed: &GoogleFeed| -> Vec<String> {
+            feed.buckets
+                .iter()
+                .map(|bucket| bucket.id.clone())
+                .collect()
+        };
+        assert_eq!(
+            ids(&feed),
+            ["gemini-weekly", "gemini-5h", "3p-weekly", "3p-5h"]
+        );
+        let unknown = GoogleBucket {
+            id: "1-monthly".to_string(),
+            percent: Some(10.0),
+            resets_at: None,
+            problem: None,
+        };
+        feed.buckets.push(unknown);
+        feed.buckets.sort_by(|a, b| a.id.cmp(&b.id));
+        let names: Vec<String> = reading(feed, now())
+            .reading
+            .usage
+            .unwrap()
+            .limits
+            .iter()
+            .map(limit_name)
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "Gemini week",
+                "Gemini 5h",
+                "Claude/GPT week",
+                "Claude/GPT 5h",
+                "1-monthly"
+            ]
+        );
     }
 
     #[test]
@@ -805,8 +869,8 @@ mod tests {
         assert_eq!(
             read.notes,
             vec![
-                "Claude/GPT 5h was reset since the last reading",
-                "Gemini 5h was reset since the last reading"
+                "Gemini 5h was reset since the last reading",
+                "Claude/GPT 5h was reset since the last reading"
             ]
         );
         let recorded = read.recorded;
@@ -824,10 +888,10 @@ mod tests {
         assert_eq!(
             limits,
             vec![
-                (LimitKind::Session, claude_gpt.clone(), 75.0, true),
-                (LimitKind::WeeklyScoped, claude_gpt, 0.0, false),
-                (LimitKind::Session, gemini.clone(), 50.0, false),
-                (LimitKind::WeeklyScoped, gemini, 25.0, false)
+                (LimitKind::WeeklyScoped, gemini.clone(), 25.0, false),
+                (LimitKind::Session, gemini, 50.0, false),
+                (LimitKind::WeeklyScoped, claude_gpt.clone(), 0.0, false),
+                (LimitKind::Session, claude_gpt, 75.0, true)
             ]
         );
 

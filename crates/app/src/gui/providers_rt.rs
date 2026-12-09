@@ -1719,8 +1719,8 @@ mod tests {
         assert_eq!(
             view.notes,
             vec![
-                "Claude/GPT 5h was reset since the last reading",
-                "Gemini 5h was reset since the last reading"
+                "Gemini 5h was reset since the last reading",
+                "Claude/GPT 5h was reset since the last reading"
             ]
         );
         assert_eq!(view.usage.expect("usage").limits.len(), 2);
@@ -1743,10 +1743,10 @@ mod tests {
         assert_eq!(
             limits,
             vec![
-                (LimitKind::Session, Some("Claude/GPT"), 50.0),
-                (LimitKind::WeeklyScoped, Some("Claude/GPT"), 25.0),
-                (LimitKind::Session, Some("Gemini"), 50.0),
                 (LimitKind::WeeklyScoped, Some("Gemini"), 25.0),
+                (LimitKind::Session, Some("Gemini"), 50.0),
+                (LimitKind::WeeklyScoped, Some("Claude/GPT"), 25.0),
+                (LimitKind::Session, Some("Claude/GPT"), 50.0),
             ]
         );
         let added = |event: &Event| matches!(&event.kind, EventKind::AccountAdded { .. });

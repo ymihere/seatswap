@@ -745,12 +745,12 @@ function makeFixture() {
         usage: {
           limits: [
             {
-              kind: "session",
-              percent: 75,
+              kind: "weekly_scoped",
+              percent: 25,
               severity: "normal",
-              resetsAt: isoIn(3 * hour),
-              model: "Claude/GPT",
-              isActive: true,
+              resetsAt: isoIn(4 * day + 20 * hour),
+              model: "Gemini",
+              isActive: false,
             },
             {
               kind: "weekly_scoped",
@@ -761,12 +761,12 @@ function makeFixture() {
               isActive: false,
             },
             {
-              kind: "weekly_scoped",
-              percent: 25,
+              kind: "session",
+              percent: 75,
               severity: "normal",
-              resetsAt: isoIn(4 * day + 20 * hour),
-              model: "Gemini",
-              isActive: false,
+              resetsAt: isoIn(3 * hour),
+              model: "Claude/GPT",
+              isActive: true,
             },
           ],
           extraUsageEnabled: false,
