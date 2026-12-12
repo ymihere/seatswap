@@ -1177,7 +1177,7 @@ mod tests {
         // Without an account name (`status --limits`' note) it is a sentence.
         assert_eq!(
             crate::format::login_warning_text(None, &tomorrow),
-            "The login ends tomorrow. Run `claude` and `/login` to renew it."
+            "The login ends tomorrow; run `claude` and `/login` to renew it."
         );
     }
 

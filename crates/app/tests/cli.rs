@@ -648,7 +648,7 @@ fn status_limits_prints_one_json_object_from_what_seatswap_has() {
     let printed = value["accounts"].as_array().expect("accounts");
     assert_eq!(printed.len(), 2, "{value}");
     assert_eq!(printed[0]["provider"], "claude");
-    assert_eq!(printed[0]["name"], "Acme");
+    assert_eq!(printed[0]["name"], "AC");
     assert_eq!(printed[0]["email"], "one@example.com");
     assert_eq!(printed[0]["organization"], FIRST_ORG_UUID);
     assert_eq!(printed[0]["updated_at"], fetched_at.timestamp_millis());

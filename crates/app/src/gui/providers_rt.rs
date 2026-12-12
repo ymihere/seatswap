@@ -1718,10 +1718,7 @@ mod tests {
         assert_eq!(view.fetched_at, Some(read_at));
         assert_eq!(
             view.notes,
-            vec![
-                "Gemini 5h was reset since the last reading",
-                "Claude/GPT 5h was reset since the last reading"
-            ]
+            vec!["Gemini 5h and Claude/GPT 5h were reset since the last reading"]
         );
         assert_eq!(view.usage.expect("usage").limits.len(), 2);
 

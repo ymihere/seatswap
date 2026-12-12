@@ -6,6 +6,17 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- `seatswap status --limits` names an account by its abbreviation (the one `seatswap edit` and
+  *Settings → Accounts* set), no longer by its label: a Claude account's label can be its
+  organization's name, `<email>'s Organization`. Without an abbreviation it is the label; an account
+  with neither a label nor one without an email makes the command fail and say so. `email`,
+  `organization` and `plan` are unchanged.
+- Its notes are one short sentence each: ``The login has ended; run `claude` and `/login` to renew
+  it.`` Google's windows that ended since agy's reading make one note, on the card too:
+  `Gemini 5h and Claude/GPT 5h were reset since the last reading`.
+
 ## [1.7.2] - 2026-12-09
 
 ### Changed

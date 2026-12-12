@@ -307,11 +307,13 @@ fn usage_of(mut limits: Vec<Limit>) -> Usage {
 }
 
 /// The buckets as limits at `now`. A window whose reset has passed holds no
-/// usage any more and nobody has said what the next one holds, so it is a note,
-/// not a row.
+/// usage any more and nobody has said what the next one holds, so it is not a
+/// row: the windows that ended make one note, `Gemini 5h and Claude/GPT 5h
+/// were reset since the last reading`.
 fn limits_at(buckets: &[GoogleBucket], now: DateTime<Utc>) -> (Vec<Limit>, Vec<String>) {
     let mut limits = Vec::new();
     let mut notes = Vec::new();
+    let mut reset = Vec::new();
     for bucket in buckets {
         let (kind, model) = limit_of(&bucket.id);
         let Some(percent) = bucket.percent else {
@@ -328,13 +330,18 @@ fn limits_at(buckets: &[GoogleBucket], now: DateTime<Utc>) -> (Vec<Limit>, Vec<S
             is_active: false,
         };
         if bucket.resets_at.is_some_and(|reset| reset <= now) {
-            notes.push(format!(
-                "{} was reset since the last reading",
-                limit_name(&limit)
-            ));
+            reset.push(limit_name(&limit));
             continue;
         }
         limits.push(limit);
+    }
+    match reset.len() {
+        0 => {}
+        1 => notes.push(format!("{} was reset since the last reading", reset[0])),
+        _ => notes.push(format!(
+            "{} were reset since the last reading",
+            crate::stats::join_names(&reset)
+        )),
     }
     (limits, notes)
 }
@@ -908,10 +915,7 @@ mod tests {
         let read = reading(feed, now() + chrono::Duration::hours(3));
         assert_eq!(
             read.notes,
-            vec![
-                "Gemini 5h was reset since the last reading",
-                "Claude/GPT 5h was reset since the last reading"
-            ]
+            vec!["Gemini 5h and Claude/GPT 5h were reset since the last reading"]
         );
         let recorded = read.recorded;
         assert_eq!(recorded.account, read.reading.account);

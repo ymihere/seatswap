@@ -358,8 +358,9 @@ auto-burn would switch to, or null) and `burnError` (a history or planner error,
 a model that would lose its thinking runs it can name another account than the pop-up.
 
 **Limits for a dashboard.** `seatswap status --limits` prints every account seatswap has figures
-of (Claude's, the Codex and Ollama logins, the Google account) with each limit's kind, share used
-in thousandths, reset time and whether it stops the whole account, as one JSON object. It answers
+of (Claude's, the Codex and Ollama logins, the Google account), each named by its abbreviation,
+with each limit's kind, share used in thousandths, reset time and whether it stops the whole
+account, as one JSON object. It answers
 from what seatswap already read and asks no provider, so another program can call it every minute;
 for that reason it takes no `--refresh`. The fields are listed in `docs/spec.md`, §7.8.1.
 

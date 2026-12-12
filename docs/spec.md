@@ -926,7 +926,7 @@ Every field is always there; "none" is `null`, never a missing field.
 | `form` | `1`, the number of this form. |
 | `accounts` | In the order they are shown: every Claude account in list order, then every Codex login of `provider-readings.json` (the live one first), every Ollama login of that file, and the Google account `agy` reported last, when `google.json` has one. The tray app writes a Codex or Ollama login to that file each time it reads it, card on or off (§7.9). May be empty. |
 | `provider` | `claude`, `codex`, `ollama` or `agy` (Google, read through the Antigravity CLI). |
-| `name` | The account's label, or the subscription's label for a Codex, Ollama or Google login (§7.9). Never empty. |
+| `name` | The account's abbreviation (`seatswap edit`, *Settings → Accounts*), or the subscription's for a Codex, Ollama or Google login (§7.9); without one, its label. Never empty, and never an email or a text that holds one: a Claude organization's name can be `<email>'s Organization`, and a reader shows `name` on screen. |
 | `email` | The login's email: a Claude account's from `accounts.json`, the email Codex's usage answer names (`null` when it names none), the email `agy` reported. Always `null` for Ollama, whose answer has none. |
 | `organization` | A Claude account's organization id; `null` for the other providers. |
 | `plan` | The plan as seatswap shows it (§10, `plan`; Codex's `plan_type`; the plan `agy` reported), or `null`. |
@@ -938,18 +938,18 @@ Every field is always there; "none" is `null`, never a missing field.
 | `resets_at` | When the limit resets, in milliseconds since the Unix epoch, or `null` when the provider gives no time (a window not used yet). |
 | `blocks_account` | `true` when reaching the limit stops the whole account: a `session` or `weekly_all` that counts every model. `false` when it stops only the models of its `scope`. seatswap decides with the same rule whether an account is blocked (§7.2). |
 | `credits` | `null`, or the login's credits in whole US cents: `{ "left_cents", "allowance_cents", "purchased_cents", "spend_24h_cents" }`, the last three `null` when unknown. Only Ollama has credits. |
-| `note` | One sentence for the user, or `null`. Never a token and never a path. |
+| `note` | One short sentence for the user, or `null`. Never a token and never a path. |
 
 The notes:
 
 | When | `note` | `limits` |
 |---|---|---|
-| A Claude login ends within five days (§6.3) | the login warning the tray app notifies: ``The login ends in 3d. Run `claude` and `/login` to renew it.``, or ``The login ends tomorrow. …`` | as usual |
-| A Claude login has ended, or the account is logged out | ``The login has ended. Run `claude` and `/login` to renew it.`` | empty |
-| A Codex login has ended | `The login has ended. Sign in again with codex login.` | empty |
+| A Claude login ends within five days (§6.3) | the login warning the tray app notifies, as one sentence: ``The login ends in 3d; run `claude` and `/login` to renew it.``, or ``The login ends tomorrow; …`` | as usual |
+| A Claude login has ended, or the account is logged out | ``The login has ended; run `claude` and `/login` to renew it.`` | empty |
+| A Codex login has ended | `The login has ended; sign in again with codex login.` | empty |
 | No limit has been read for the account yet: no reading, or one without a limit | `No limits have been read for this account yet.` | empty |
 | Ollama's credits without a known allowance, so no share used (with one, the plan is the `other` limit `monthly_credits`, §7.9) | `This plan counts credits, not usage limits.` | empty |
-| `agy`'s reading has a limit seatswap cannot show | `agy`'s notes as one sentence, joined with `; `: `Gemini 5h was reset since the last reading.` The limit it names is left out. | the others |
+| `agy`'s reading has a limit seatswap cannot show | `agy`'s note: `Gemini 5h was reset since the last reading.`, or for several windows `Gemini 5h and Claude/GPT 5h were reset since the last reading.` The limits it names are left out. A bucket that cannot be read adds its own note, joined with `; `. | the others |
 
 Nothing is guessed. The command fails, prints `seatswap: <reason>` on standard error and nothing on
 standard output, and exits 1, when:
@@ -958,7 +958,10 @@ standard output, and exits 1, when:
   --limits cannot name its login`;
 - a Codex, Ollama or Google login has no subscription, so it has no name: `the codex login {id} has
   no subscription in accounts.json`;
-- a percent is not a number from 0 (`Work's session limit has the percent NaN, which is no share
+- an account has no abbreviation and its label is empty or holds an email: `the claude account
+  {email} has no abbreviation, and its label is empty or holds an email, so status --limits has no
+  name for it; give it an abbreviation in Settings → Accounts`;
+- a percent is not a number from 0 (`WO's session limit has the percent NaN, which is no share
   used`) or credits are no amount;
 - `accounts.json`, the usage cache, `provider-readings.json` or `google.json` cannot be read.
 
@@ -1186,7 +1189,8 @@ folder, so seatswap looks only in the home folder; where `agy` keeps it on Windo
 checked.
 
 The card shows once that file exists: the email, the plan, the limits and the age of the reading. A
-window whose reset has passed is no row but the note `{name} was reset since the last reading`; a bucket
+window whose reset has passed is no row but the note `{name} was reset since the last reading` (all such
+windows in one note: `Gemini 5h and Claude/GPT 5h were reset since the last reading`); a bucket
 that cannot be read or is disabled is the note `{id} not read: {reason}`. The numbers move only while
 `agy` runs interactively (headless `agy -p` runs no status line), and the file holds one account, the
 last one signed in, so a week can read too low. `Show a Google card` only hides the card.

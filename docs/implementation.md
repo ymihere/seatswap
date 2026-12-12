@@ -2277,11 +2277,15 @@ the form prints them, not the camelCase of seatswap's own files.
   `No limits have been read for this account yet.`); that text is shared with the notification
   (`gui/notify.rs`). `organization` is `Account::organization_uuid`, `updated_at` the view's
   `fetched_at`.
-- `login_limits`: the name is the subscription's label (`subscription_label`; none is an error).
-  An `ended` login prints neither limits nor credits and the note
-  `The login has ended. {codex::SIGN_IN_AGAIN}`. Credits go through `cents` (dollars × 100,
+- `name`: `limits_name(provider, who, abbr, label)` for every account, the one rule: the
+  abbreviation, else the label; empty, or a label with `@`, is an error naming the account
+  (`who`: a Claude account's email, a login's `acc`). `claude_limits` passes the view's abbr and
+  label, `subscription_name` the subscription's (no subscription is an error).
+- `login_limits`: An `ended` login prints neither limits nor credits and the note
+  `CODEX_ENDED_NOTE` (`The login has ended; sign in again with codex login.`). Credits go through `cents` (dollars × 100,
   rounded; a non-finite amount is an error). `updated_at` is the reading's `at`.
-- `google_limits`: `GoogleReading.notes` joined with `; ` and a final `.` is the note;
+- `google_limits`: `GoogleReading.notes` joined with `; ` and a final `.` is the note (the windows
+  that ended are one note already, `google::limits_at`);
   `updated_at` is `GoogleReading.at`.
 - `limit_rows`: one row per `Usage.limits` entry in its order. `permille` is
   `round(percent × 10)` and never capped; a negative or non-finite percent is an error.

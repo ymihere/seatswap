@@ -2394,6 +2394,7 @@ fn status_limits(context: Context) -> Result<(), CliError> {
 const LIMITS_FORM: u32 = 1;
 const NO_LIMITS_YET: &str = "No limits have been read for this account yet.";
 const CREDITS_ONLY: &str = "This plan counts credits, not usage limits.";
+const CODEX_ENDED_NOTE: &str = "The login has ended; sign in again with codex login.";
 
 /// What `status --limits` is made of.
 struct LimitsSources<'a> {
@@ -2503,7 +2504,8 @@ fn claude_limits(view: &AccountView, accounts: &[Account]) -> Result<LimitsAccou
         id: view.id.clone(),
     };
     let usage = view.usage.as_ref().filter(|_| !ended);
-    let limits = limit_rows(usage, &view.label)?;
+    let name = limits_name("claude", &email, &view.abbr, &view.label)?;
+    let limits = limit_rows(usage, &name)?;
     let note = if ended {
         Some(format::login_warning_text(None, &ended_warning))
     } else if limits.is_empty() {
@@ -2513,7 +2515,7 @@ fn claude_limits(view: &AccountView, accounts: &[Account]) -> Result<LimitsAccou
     };
     Ok(LimitsAccount {
         provider: "claude",
-        name: view.label.clone(),
+        name,
         email: Some(email),
         organization: Some(account.organization_uuid.clone()),
         plan: view.plan.clone(),
@@ -2525,13 +2527,13 @@ fn claude_limits(view: &AccountView, accounts: &[Account]) -> Result<LimitsAccou
 }
 
 /// A Codex or Ollama login from the tray app's readings, named by its
-/// subscription.
+/// subscription's abbreviation.
 fn login_limits(
     provider: &'static str,
     login: &LoginReading,
     subscriptions: &[ProviderSubscription],
 ) -> Result<LimitsAccount, CliError> {
-    let name = subscription_label(provider, &login.account, subscriptions)?;
+    let name = subscription_name(provider, &login.account, subscriptions)?;
     let usage = login.usage.as_ref().filter(|_| !login.ended);
     let limits = limit_rows(usage, &name)?;
     let credits = match &login.credits {
@@ -2553,10 +2555,7 @@ fn login_limits(
         _ => None,
     };
     let note = if login.ended {
-        Some(format!(
-            "The login has ended. {}",
-            providers::codex::SIGN_IN_AGAIN
-        ))
+        Some(CODEX_ENDED_NOTE.to_string())
     } else if limits.is_empty() && credits.is_some() {
         Some(CREDITS_ONLY.to_string())
     } else if limits.is_empty() {
@@ -2584,7 +2583,7 @@ fn google_limits(
     subscriptions: &[ProviderSubscription],
 ) -> Result<LimitsAccount, CliError> {
     let reading = &google.reading;
-    let name = subscription_label("agy", &reading.account, subscriptions)?;
+    let name = subscription_name("agy", &reading.account, subscriptions)?;
     let limits = limit_rows(reading.usage.as_ref(), &name)?;
     let note = if !google.notes.is_empty() {
         Some(format!("{}.", google.notes.join("; ")))
@@ -2606,21 +2605,47 @@ fn google_limits(
     })
 }
 
-/// A provider login's name: its subscription's label. A login without one has
-/// no name, and the command says so instead of making one up.
-fn subscription_label(
+/// A provider login's name: its subscription's, by [`limits_name`]. A login
+/// without one has no name, and the command says so instead of making one up.
+fn subscription_name(
     provider: &str,
     account: &AccountRef,
     subscriptions: &[ProviderSubscription],
 ) -> Result<String, CliError> {
-    subscriptions
+    let subscription = subscriptions
         .iter()
         .find(|subscription| &subscription.account == account)
-        .map(|subscription| subscription.label.clone())
         .ok_or_else(|| {
             CliError::Message(format!(
                 "the {provider} login {} has no subscription in accounts.json",
                 account.acc
+            ))
+        })?;
+    limits_name(
+        provider,
+        &account.acc,
+        &subscription.abbr,
+        &subscription.label,
+    )
+}
+
+/// An account's `name` in the form: its abbreviation (`seatswap edit`,
+/// Settings → Accounts), else its label. Never empty and never a text with an
+/// email in it: a Claude organization's name can be "<email>'s Organization",
+/// and the form is read by programs that show the name on screen. `who` names
+/// the account in the error.
+fn limits_name(provider: &str, who: &str, abbr: &str, label: &str) -> Result<String, CliError> {
+    [abbr, label]
+        .into_iter()
+        .map(str::trim)
+        .find(|name| !name.is_empty())
+        .filter(|name| !name.contains('@'))
+        .map(str::to_string)
+        .ok_or_else(|| {
+            CliError::Message(format!(
+                "the {provider} account {who} has no abbreviation, and its label is empty or \
+                 holds an email, so status --limits has no name for it; give it an \
+                 abbreviation in Settings → Accounts"
             ))
         })
 }
@@ -5671,7 +5696,7 @@ pub(crate) mod tests {
                 "accounts": [
                     {
                         "provider": "claude",
-                        "name": "Work",
+                        "name": "WO",
                         "email": "sam@work.example",
                         "organization": WORK_ORG,
                         "plan": "Max",
@@ -5689,7 +5714,7 @@ pub(crate) mod tests {
                     },
                     {
                         "provider": "claude",
-                        "name": "Side",
+                        "name": "SI",
                         "email": "sam@side.example",
                         "organization": SIDE_ORG,
                         "plan": "Pro",
@@ -5701,18 +5726,18 @@ pub(crate) mod tests {
                               "resets_at": ms("2026-11-18T06:00:00Z"), "blocks_account": true }
                         ],
                         "credits": null,
-                        "note": "The login ends in 3d. Run `claude` and `/login` to renew it."
+                        "note": "The login ends in 3d; run `claude` and `/login` to renew it."
                     },
                     {
                         "provider": "claude",
-                        "name": "Old",
+                        "name": "OL",
                         "email": "sam@old.example",
                         "organization": OLD_ORG,
                         "plan": "Pro",
                         "updated_at": null,
                         "limits": [],
                         "credits": null,
-                        "note": "The login has ended. Run `claude` and `/login` to renew it."
+                        "note": "The login has ended; run `claude` and `/login` to renew it."
                     }
                 ]
             })
@@ -5748,7 +5773,7 @@ pub(crate) mod tests {
         assert_eq!(json["accounts"][1]["limits"], json!([]));
         assert_eq!(
             json["accounts"][1]["note"],
-            json!("The login has ended. Run `claude` and `/login` to renew it.")
+            json!("The login has ended; run `claude` and `/login` to renew it.")
         );
         assert_eq!(json["accounts"][2]["limits"], json!([]));
         assert_eq!(json["accounts"][2]["updated_at"], json!(null));
@@ -5798,6 +5823,74 @@ pub(crate) mod tests {
             error,
             "the account Side (SI) has no email in accounts.json, so status --limits cannot \
              name its login"
+        );
+    }
+
+    /// An account's name is its abbreviation, never the label Claude's
+    /// organization gave it, which can hold the login's email. Without an
+    /// abbreviation it is the label; a label with an email in it is no name,
+    /// and the command says so.
+    #[test]
+    fn status_limits_names_an_account_by_its_abbreviation() {
+        let (mut accounts, mut views) = three_accounts();
+        views[0].label = "sam@work.example's Organization".to_string();
+        accounts[0].label = views[0].label.clone();
+        views[1].abbr = String::new();
+        accounts[1].abbr = String::new();
+        let readings = Readings {
+            version: providers::readings::READINGS_VERSION,
+            logins: vec![
+                login(
+                    CODEX_LIVE,
+                    CODEX_ORG,
+                    Some("sam@mail.example"),
+                    Some("Plus"),
+                ),
+                login(
+                    CODEX_SAVED,
+                    CODEX_ORG,
+                    Some("kim@mail.example"),
+                    Some("Pro"),
+                ),
+            ],
+        };
+        let subscriptions = vec![
+            subscription(CODEX_LIVE, CODEX_ORG, "sam@mail.example", "OA"),
+            subscription(CODEX_SAVED, CODEX_ORG, "OpenAI Pro", ""),
+        ];
+        let sources = LimitsSources {
+            views: &views,
+            accounts: &accounts,
+            subscriptions: &subscriptions,
+            readings: &readings,
+            google: None,
+        };
+        let json = limits_json(&sources);
+        let names: Vec<&str> = json["accounts"]
+            .as_array()
+            .expect("accounts")
+            .iter()
+            .map(|account| account["name"].as_str().expect("a name"))
+            .collect();
+        assert_eq!(names, ["WO", "Side", "OL", "OA", "OpenAI Pro"]);
+        assert!(names
+            .iter()
+            .all(|name| !name.is_empty() && !name.contains('@')));
+
+        views[1].label = "sam@side.example's Organization".to_string();
+        let sources = LimitsSources {
+            views: &views,
+            accounts: &accounts,
+            subscriptions: &subscriptions,
+            readings: &readings,
+            google: None,
+        };
+        let error = limits_output(&sources).expect_err("no name").to_string();
+        assert_eq!(
+            error,
+            "the claude account sam@side.example has no abbreviation, and its label is empty \
+             or holds an email, so status --limits has no name for it; give it an \
+             abbreviation in Settings → Accounts"
         );
     }
 
@@ -5909,7 +6002,7 @@ pub(crate) mod tests {
             subscription(CODEX_LIVE, CODEX_ORG, "OpenAI", "OA"),
             subscription(CODEX_SAVED, CODEX_ORG, "OpenAI Pro", "O2"),
             subscription(CODEX_ENDED, CODEX_ORG, "OpenAI Old", "O3"),
-            subscription(providers::OLLAMA_ORG, providers::OLLAMA_ORG, "Ollama", "OL"),
+            subscription(providers::OLLAMA_ORG, providers::OLLAMA_ORG, "Ollama", "OM"),
             subscription("sam@mail.example", providers::GOOGLE_ORG, "Google", "GO"),
         ];
         let google_usage = usage_of(vec![
@@ -5964,7 +6057,7 @@ pub(crate) mod tests {
             serde_json::Value::Array(others.to_vec()),
             json!([
                 {
-                    "provider": "codex", "name": "OpenAI", "email": "sam@mail.example",
+                    "provider": "codex", "name": "OA", "email": "sam@mail.example",
                     "organization": null, "plan": "Plus", "updated_at": read,
                     "limits": [
                         { "kind": "weekly_all", "scope": null, "permille": 480,
@@ -5977,7 +6070,7 @@ pub(crate) mod tests {
                     "credits": null, "note": null
                 },
                 {
-                    "provider": "codex", "name": "OpenAI Pro", "email": "kim@mail.example",
+                    "provider": "codex", "name": "O2", "email": "kim@mail.example",
                     "organization": null, "plan": "Pro", "updated_at": read,
                     "limits": [
                         { "kind": "session", "scope": null, "permille": 30,
@@ -5988,13 +6081,13 @@ pub(crate) mod tests {
                     "credits": null, "note": null
                 },
                 {
-                    "provider": "codex", "name": "OpenAI Old", "email": null,
+                    "provider": "codex", "name": "O3", "email": null,
                     "organization": null, "plan": null, "updated_at": null,
                     "limits": [], "credits": null,
-                    "note": "The login has ended. Sign in again with codex login."
+                    "note": "The login has ended; sign in again with codex login."
                 },
                 {
-                    "provider": "ollama", "name": "Ollama", "email": null,
+                    "provider": "ollama", "name": "OM", "email": null,
                     "organization": null, "plan": null, "updated_at": read,
                     "limits": [],
                     "credits": { "left_cents": 21240, "allowance_cents": 30000,
@@ -6002,7 +6095,7 @@ pub(crate) mod tests {
                     "note": "This plan counts credits, not usage limits."
                 },
                 {
-                    "provider": "agy", "name": "Google", "email": "sam@mail.example",
+                    "provider": "agy", "name": "GO", "email": "sam@mail.example",
                     "organization": null, "plan": "Google AI Pro",
                     "updated_at": ms("2026-11-14T08:50:00Z"),
                     "limits": [

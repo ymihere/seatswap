@@ -36,17 +36,18 @@ pub(crate) fn login_ends_text(days_left: i64) -> String {
 }
 
 /// A login warning as the notification's body (`LB — the login ends in 5d.
-/// Run …`) or, without an account, as one sentence (`status --limits`' note).
+/// Run …`) or, without an account, as one short sentence (`status --limits`'
+/// note: `The login ends in 5d; run …`).
 pub(crate) fn login_warning_text(account: Option<&str>, warning: &LoginWarning) -> String {
     let ends = match warning {
         LoginWarning::Soon { days_left, .. } => login_ends_text(*days_left),
         LoginWarning::Tomorrow { .. } => "login ends tomorrow".to_string(),
         LoginWarning::Ended { .. } => "login has ended".to_string(),
     };
-    let sentence = format!("{ends}. Run `claude` and `/login` to renew it.");
+    const RENEW: &str = "`claude` and `/login` to renew it.";
     match account {
-        Some(account) => format!("{account} — the {sentence}"),
-        None => format!("The {sentence}"),
+        Some(account) => format!("{account} — the {ends}. Run {RENEW}"),
+        None => format!("The {ends}; run {RENEW}"),
     }
 }
 
