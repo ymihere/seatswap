@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.8.0] - 2026-12-13
+
 ### Changed
 
 - **Statistics counted one way:** the Statistics area now shows six figures each defined once
@@ -933,7 +935,8 @@ All notable changes to this project are documented here. The format follows
   starts later): it says so and shows the icon as soon as a tray appears; `seatswap panel` opens
   the pop-up meanwhile.
 
-[Unreleased]: https://github.com/ymihere/seatswap/compare/v1.7.3...HEAD
+[Unreleased]: https://github.com/ymihere/seatswap/compare/v1.8.0...HEAD
+[1.8.0]: https://github.com/ymihere/seatswap/compare/v1.7.3...v1.8.0
 [1.7.3]: https://github.com/ymihere/seatswap/compare/v1.7.2...v1.7.3
 [1.7.2]: https://github.com/ymihere/seatswap/compare/v1.7.1...v1.7.2
 [1.7.1]: https://github.com/ymihere/seatswap/compare/v1.7.0...v1.7.1
