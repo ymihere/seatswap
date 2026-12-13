@@ -2,19 +2,23 @@
 //! valuer and the ledger, and hands every page function the same valued
 //! records, events, sessions and host-up records.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, Duration, FixedOffset, TimeZone, Utc};
+use serde::Serialize;
 
+use crate::burn::Rhythm;
 use crate::history::{
     Event, Hosted, Hosts, Range, Sample, SessionRecord, TokenRecord, UpRecord, WindowRecord,
 };
-use crate::money::{MoneyError, Valued, Valuer, ValuerReads};
+use crate::live_sessions::Values;
+use crate::money::{Company, Missing, MoneyError, Split, Valued, Valuer, ValuerReads};
 
-use super::ledger::Ledger;
+use super::blocked;
+use super::ledger::{Ledger, Notes, UnpricedModel};
 use super::{
-    keep_warnings, range_of, record_chosen, week_columns, week_start, Ctx, Query, RangeKey,
-    StatsError,
+    keep_warnings, range_of, record_chosen, week_columns, week_start, BlockedSpan, Ctx, Query,
+    RangeKey, StatsError,
 };
 
 /// Same 31-day widening as `Valuer::build`, so every overlapping weekly or
@@ -44,8 +48,18 @@ pub(crate) struct Booked {
     pub(crate) cell_in_range: bool,
 }
 
+/// The six figures of a range or one calendar week (R1, K-2).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Figures {
+    pub money: Split,
+    pub api: Values,
+    pub tokens_out: u64,
+    pub blocked_hours: f64,
+}
+
 /// Everything a statistics page needs, read once from the history (R15).
-#[allow(dead_code)] // consumed by K-2 and Wave 5 page functions
+#[allow(dead_code)] // consumed by Wave 5 page functions
 pub(crate) struct Book<'a, Tz: TimeZone + Copy = FixedOffset> {
     pub(crate) ctx: Ctx<'a, Tz>,
     pub(crate) query: Query,
@@ -65,6 +79,9 @@ pub(crate) struct Book<'a, Tz: TimeZone + Copy = FixedOffset> {
     pub(crate) windows: Vec<Hosted<WindowRecord>>,
     pub(crate) samples: Vec<Hosted<Sample>>,
     pub(crate) all_tokens: Vec<Hosted<TokenRecord>>,
+    rhythm: Rhythm,
+    blocked: Vec<BlockedSpan>,
+    blocked_by_week: BTreeMap<DateTime<Utc>, f64>,
 }
 
 #[allow(dead_code)] // consumed by K-2 and Wave 5 page functions
@@ -177,6 +194,16 @@ impl<'a, Tz: TimeZone + Copy> Book<'a, Tz> {
             }
         }
 
+        let rhythm = blocked::rhythm_for_company(
+            &reads.tokens,
+            range.to,
+            &ctx.zone,
+            ctx.prices,
+            Company::Anthropic,
+        );
+        let blocked = blocked::claude_spans_from(ctx, range, q, &reads.events, &rhythm);
+        let blocked_by_week = blocked::blocked_by_week(&blocked, &rhythm, &ctx.zone);
+
         Ok(Book {
             ctx: *ctx,
             query: q.clone(),
@@ -191,7 +218,81 @@ impl<'a, Tz: TimeZone + Copy> Book<'a, Tz> {
             windows: reads.windows,
             samples: reads.samples,
             all_tokens: reads.tokens,
+            rhythm,
+            blocked,
+            blocked_by_week,
         })
+    }
+
+    /// Claude blocked spans of the range, computed once in `load` (R8).
+    pub(crate) fn blocked(&self) -> &[BlockedSpan] {
+        &self.blocked
+    }
+
+    /// Four-week Claude work rhythm of `range.to`, computed once in `load` (R8).
+    pub(crate) fn rhythm(&self) -> &Rhythm {
+        &self.rhythm
+    }
+
+    /// Sum API values of `records` per R6: records whose model has no API price
+    /// (`Missing::NoPrice`) are left out of `Values::of` so they never turn a
+    /// sum partial ("≥"); the remaining missing reasons (no currency, mixed
+    /// currencies) stay intact.
+    pub(crate) fn api_values<'b>(&self, records: impl IntoIterator<Item = &'b Booked>) -> Values {
+        let priced: Vec<Valued> = records
+            .into_iter()
+            .filter(|booked| !matches!(booked.valued.api_missing, Some(Missing::NoPrice { .. })))
+            .map(|booked| booked.valued.clone())
+            .collect();
+        Values::of(&priced, self.ctx.settings, self.ctx.fx, self.range.to)
+    }
+
+    /// The six figures for the whole range (`None`) or one calendar week (`Some`) (R1, R5, R6).
+    pub(crate) fn figures(&self, week: Option<DateTime<Utc>>) -> Figures {
+        let money = match week {
+            None => self.ledger.total(),
+            Some(w) => self.ledger.of_week(w),
+        };
+        let matching: Vec<&Booked> = self
+            .records
+            .iter()
+            .filter(|b| b.in_range && (week.is_none() || self.week_of(b.record.t) == week))
+            .collect();
+        let tokens_out = matching.iter().map(|b| b.record.out).sum();
+        let api = self.api_values(matching);
+        let blocked_hours = match week {
+            None => self.blocked.iter().fold(0.0, |sum, span| sum + span.hours),
+            Some(w) => self.blocked_by_week.get(&w).copied().unwrap_or(0.0),
+        };
+        Figures {
+            money,
+            api,
+            tokens_out,
+            blocked_hours,
+        }
+    }
+
+    /// Shared notes block for the range (R4, R6).
+    pub(crate) fn notes(&self) -> Notes {
+        let mut by_model: BTreeMap<String, u64> = BTreeMap::new();
+        for booked in &self.records {
+            if !booked.in_range {
+                continue;
+            }
+            if let Some(Missing::NoPrice { model }) = &booked.valued.api_missing {
+                *by_model.entry(model.clone()).or_insert(0) += booked.record.out;
+            }
+        }
+        let unpriced_models = by_model
+            .into_iter()
+            .map(|(model, tokens)| UnpricedModel { model, tokens })
+            .collect();
+        Notes {
+            currency: self.ctx.settings.currency.clone().unwrap_or_default(),
+            without_price: self.ledger.without_price.clone(),
+            never_read: self.ledger.never_read.clone(),
+            unpriced_models,
+        }
     }
 
     /// The range in words, for page texts (R11): `"this week"`, `"last week"`,
@@ -325,7 +426,10 @@ mod tests {
 
     #[test]
     fn only_the_book_reads_the_history() {
-        let sources: &[(&str, &str)] = &[("ledger.rs", include_str!("ledger.rs"))];
+        let sources: &[(&str, &str)] = &[
+            ("ledger.rs", include_str!("ledger.rs")),
+            ("blocked.rs", include_str!("blocked.rs")),
+        ];
         let forbidden = [".read::<", "read_claude", "finished_windows"];
         for (name, source) in sources {
             let code = source.split("\n#[cfg(test)]").next().unwrap_or(source);
@@ -336,6 +440,96 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_model_without_a_price_is_named_once_and_no_sum_is_partial() {
+        let tiny = tiny();
+        // Add two records of `qwen-local` totalling 2 output tokens alongside
+        // tiny's priced Claude work.
+        for (at, out) in [("2026-11-05T10:00:00Z", 1), ("2026-11-12T10:00:00Z", 1)] {
+            tiny.history
+                .append(&TokenRecord {
+                    t: utc(at),
+                    minutes: 1,
+                    session: "local-session".to_string(),
+                    project: ProjectKey::Repo("github.com/sam/atlas".to_string()),
+                    cwd: "/home/sam/projects/atlas".to_string(),
+                    model: "qwen-local".to_string(),
+                    input: 10,
+                    out,
+                    cw: 0,
+                    cr: 0,
+                    answers: 1,
+                    agent_answers: 0,
+                })
+                .unwrap();
+        }
+        let q = Query {
+            range: RangeKey::Weeks5,
+            accounts: Vec::new(),
+            host: None,
+        };
+        let book = Book::load(&tiny.ctx(), &q, Needs::default()).unwrap();
+        let figs = book.figures(None);
+        assert!(
+            !figs.api.api_partial,
+            "unpriced model must not mark API sum partial"
+        );
+        assert!(
+            figs.api.api.unwrap_or(0.0) > 0.0,
+            "priced Claude API value stays"
+        );
+        // The 2 unpriced output tokens still count in Output tokens (R7).
+        let base_out = Book::load(&crate::stats::tests::tiny().ctx(), &q, Needs::default())
+            .unwrap()
+            .figures(None)
+            .tokens_out;
+        assert_eq!(figs.tokens_out, base_out + 2);
+        let notes = book.notes();
+        assert_eq!(notes.currency, "EUR");
+        assert_eq!(
+            notes.unpriced_models,
+            vec![crate::stats::ledger::UnpricedModel {
+                model: "qwen-local".to_string(),
+                tokens: 2,
+            }]
+        );
+    }
+
+    #[test]
+    fn the_figures_of_the_weeks_add_up_to_the_figures_of_the_range() {
+        let tiny = tiny();
+        let q = Query {
+            range: RangeKey::Weeks5,
+            accounts: Vec::new(),
+            host: None,
+        };
+        let book = Book::load(&tiny.ctx(), &q, Needs::default()).unwrap();
+        let total = book.figures(None);
+
+        let mut money = Split::default();
+        let mut tokens_out = 0u64;
+        let mut api = 0.0f64;
+        let mut blocked = 0.0f64;
+        for &week in &book.weeks {
+            let w = book.figures(Some(week));
+            money += w.money;
+            tokens_out += w.tokens_out;
+            api += w.api.api.unwrap_or(0.0);
+            blocked += w.blocked_hours;
+        }
+        assert!((money.paid - total.money.paid).abs() < 0.005);
+        assert!((money.used - total.money.used).abs() < 0.005);
+        assert!((money.expired - total.money.expired).abs() < 0.005);
+        assert!((money.open - total.money.open).abs() < 0.005);
+        assert!((money.not_read - total.money.not_read).abs() < 0.005);
+        assert!((money.extra - total.money.extra).abs() < 0.005);
+        assert_eq!(tokens_out, total.tokens_out);
+        assert!((api - total.api.api.unwrap_or(0.0)).abs() < 0.005);
+        assert!((blocked - total.blocked_hours).abs() < 1.0 / 3600.0);
+        assert!(total.tokens_out > 0);
+        assert!(total.blocked_hours > 0.0);
     }
 
     #[test]

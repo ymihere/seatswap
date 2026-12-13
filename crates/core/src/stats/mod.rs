@@ -11,7 +11,7 @@ use chrono::{
 use serde::{Deserialize, Serialize};
 
 use crate::api::LimitKind;
-use crate::burn::{rates, Rhythm, RHYTHM_WEEKS};
+use crate::burn::{Rhythm, RHYTHM_WEEKS};
 use crate::history::{
     AccountRef, By, Event, EventKind, HistoryDir, HistoryError, Hosted, Hosts, Range, Record,
     Sample, SessionRecord, TokenRecord, UpRecord, WindowRecord,
@@ -25,6 +25,7 @@ use crate::projects::{Projects, ProjectsLogRecord};
 use crate::store::{Account, ProviderSubscription, Settings};
 
 pub mod activity;
+pub mod blocked;
 pub mod book;
 #[cfg(any(test, feature = "fixtures"))]
 pub mod fixture;
@@ -761,46 +762,24 @@ pub(crate) fn week_columns<Tz: TimeZone + Copy>(range: &Range, zone: &Tz) -> Vec
     columns
 }
 
-/// The blocked hours of `spans` per calendar week: a span is split at every
-/// week start it crosses and each part counts the working hours it has.
+/// The blocked hours of `spans` per calendar week: delegates to
+/// [`blocked::blocked_by_week`] until X-1 removes the old callers.
 pub(crate) fn blocked_by_week<Tz: TimeZone + Copy>(
     spans: &[BlockedSpan],
     rhythm: &Rhythm,
     zone: &Tz,
 ) -> BTreeMap<DateTime<Utc>, f64> {
-    let mut by_week = BTreeMap::new();
-    for span in spans {
-        let mut cursor = span.from;
-        while cursor < span.to {
-            let week = week_start(cursor, zone);
-            let end = next_week_start(week, zone).min(span.to);
-            *by_week.entry(week).or_insert(0.0) += working_hours(cursor, end, rhythm, zone);
-            cursor = end;
-        }
-    }
-    by_week
+    blocked::blocked_by_week(spans, rhythm, zone)
 }
 
-/// The blocked hours of `spans` per local weekday, Monday first: a span is
-/// split at every local midnight it crosses and each part counts the working
-/// hours it has.
+/// The blocked hours of `spans` per local weekday: delegates to
+/// [`blocked::blocked_by_weekday`] until X-1 removes the old callers.
 pub(crate) fn blocked_by_weekday<Tz: TimeZone + Copy>(
     spans: &[BlockedSpan],
     rhythm: &Rhythm,
     zone: &Tz,
 ) -> [f64; 7] {
-    let mut by_day = [0.0; 7];
-    for span in spans {
-        let mut cursor = span.from;
-        while cursor < span.to {
-            let local = cursor.with_timezone(zone);
-            let day = local.weekday().num_days_from_monday() as usize;
-            let next = next_local_day_start(cursor, zone).min(span.to);
-            by_day[day] += working_hours(cursor, next, rhythm, zone);
-            cursor = next;
-        }
-    }
-    by_day
+    blocked::blocked_by_weekday(spans, rhythm, zone)
 }
 
 /// The money of `used` and `expired` percent of one week's `price`.
@@ -1182,7 +1161,7 @@ pub fn blocked_spans<Tz: TimeZone + Copy>(
         })
         .cloned()
         .collect();
-    let intervals = block_intervals(&block_events, range.to);
+    let intervals = blocked::block_intervals(&block_events, range.to);
     let mut weekly = Vec::new();
     let windows = keep_warnings(ctx.warnings, || {
         ctx.history.finished_windows(&Range::ALL, &Hosts::All)
@@ -1195,17 +1174,32 @@ pub fn blocked_spans<Tz: TimeZone + Copy>(
         }
     }
     let rhythm = working_rhythm(ctx, range, company)?;
-    let claude_timelines = rates::timelines(&events.records);
-    // OpenAI's blocks follow the one rule that names a record's subscription.
+    if company == Company::Anthropic {
+        let mut spans = blocked::claude_spans_from(ctx, range, q, &events.records, &rhythm);
+        for span in &mut spans {
+            span.avoidable_hours = avoidable_hours(
+                ctx,
+                &span.host,
+                &span.account,
+                Range {
+                    from: span.from,
+                    to: span.to,
+                },
+                &intervals,
+                &weekly,
+                &rhythm,
+            );
+        }
+        return Ok(spans);
+    }
+    // OpenAI's blocks follow the one rule that names a record's subscription
+    // (legacy path kept until X-1 removes per-company blocked hours).
     let provider_timelines = crate::money::provider_switch_timelines(&events.records);
     let openai_stored = crate::money::openai_subscriptions(ctx.provider_subscriptions);
 
     let mut spans = Vec::new();
     let mut warned_openai_hosts: BTreeSet<String> = BTreeSet::new();
-    for host in hosts_of(q, &block_events) {
-        if company == Company::Anthropic && !claude_timelines.contains_key(&host) {
-            continue;
-        }
+    for host in blocked::hosts_of(q, &block_events) {
         for (interval_host, account, blocked_from, blocked_to) in &intervals {
             if interval_host != &host {
                 continue;
@@ -1219,19 +1213,10 @@ pub fn blocked_spans<Tz: TimeZone + Copy>(
                 continue;
             }
             let mut points = vec![start];
-            match company {
-                Company::Anthropic => {
-                    let Some(timeline) = claude_timelines.get(&host) else {
-                        continue;
-                    };
+            if company == Company::OpenAI {
+                if let Some(timeline) = provider_timelines.get(&host) {
                     points.extend(timeline.changes_between(start, end));
                 }
-                Company::OpenAI => {
-                    if let Some(timeline) = provider_timelines.get(&host) {
-                        points.extend(timeline.changes_between(start, end));
-                    }
-                }
-                Company::Ollama | Company::Google => {}
             }
             points.push(end);
             points.sort_unstable();
@@ -1242,9 +1227,6 @@ pub fn blocked_spans<Tz: TimeZone + Copy>(
                     continue;
                 }
                 let in_use = match company {
-                    Company::Anthropic => claude_timelines
-                        .get(&host)
-                        .is_some_and(|timeline| timeline.at(from) == Some(account)),
                     Company::OpenAI => {
                         match crate::money::openai_subscription_at(
                             &provider_timelines,
@@ -1265,7 +1247,7 @@ pub fn blocked_spans<Tz: TimeZone + Copy>(
                             }
                         }
                     }
-                    Company::Ollama | Company::Google => true,
+                    Company::Ollama | Company::Google | Company::Anthropic => true,
                 };
                 if !in_use {
                     continue;
@@ -1275,21 +1257,8 @@ pub fn blocked_spans<Tz: TimeZone + Copy>(
                     account: account.clone(),
                     from,
                     to,
-                    hours: working_hours(from, to, &rhythm, &ctx.zone),
-                    // Auto-burn's avoidable hours are Claude accounts' alone.
-                    avoidable_hours: if company == Company::Anthropic {
-                        avoidable_hours(
-                            ctx,
-                            &host,
-                            account,
-                            Range { from, to },
-                            &intervals,
-                            &weekly,
-                            &rhythm,
-                        )
-                    } else {
-                        0.0
-                    },
+                    hours: blocked::working_hours(from, to, &rhythm, &ctx.zone),
+                    avoidable_hours: 0.0,
                 });
             }
         }
@@ -1411,18 +1380,6 @@ pub(crate) fn stored_subscription<'a, Tz: TimeZone + Copy>(
         .find(|subscription| &subscription.account == reference)
 }
 
-fn hosts_of(q: &Query, events: &[Hosted<Event>]) -> Vec<String> {
-    match &q.host {
-        Some(host) => vec![host.clone()],
-        None => {
-            let mut hosts: Vec<String> = events.iter().map(|hosted| hosted.host.clone()).collect();
-            hosts.sort();
-            hosts.dedup();
-            hosts
-        }
-    }
-}
-
 /// The working hours of one company in the range (decision P-2 5): the hours of
 /// the week whose value in the rhythm of the four weeks before `range.to` is
 /// above 0, learned from the token records of that company's models alone. No
@@ -1438,7 +1395,7 @@ pub(crate) fn working_rhythm<Tz: TimeZone + Copy>(
         ctx.history
             .read::<TokenRecord>(&Range { from, to: range.to }, &Hosts::All)
     })?;
-    Ok(rates::rhythm_of_company(
+    Ok(blocked::rhythm_for_company(
         &read.records,
         range.to,
         &ctx.zone,
@@ -1447,92 +1404,8 @@ pub(crate) fn working_rhythm<Tz: TimeZone + Copy>(
     ))
 }
 
-/// The hours of `[from, to)` that fall in a working hour.
-fn working_hours<Tz: TimeZone + Copy>(
-    from: DateTime<Utc>,
-    to: DateTime<Utc>,
-    rhythm: &Rhythm,
-    zone: &Tz,
-) -> f64 {
-    let mut hours = 0.0;
-    let mut cursor = from;
-    while cursor < to {
-        let next = (local_hour_start(cursor, zone) + Duration::hours(1)).min(to);
-        if rhythm.usd[local_hour_of_week(cursor, zone)] > 0.0 {
-            hours += seconds_between(cursor, next) / 3600.0;
-        }
-        cursor = next;
-    }
-    hours
-}
-
-fn seconds_between(from: DateTime<Utc>, to: DateTime<Utc>) -> f64 {
-    let span = to.signed_duration_since(from);
-    span.num_seconds() as f64 + span.subsec_nanos() as f64 / 1e9
-}
-
-type BlockedInterval = (String, AccountRef, DateTime<Utc>, DateTime<Utc>);
-/// A block belongs to one host and one account.
-type BlockKey = (String, AccountRef);
-/// The limits a block holds open, by API name and model.
-type OpenLimits = BTreeSet<(String, Option<String>)>;
-
-/// The stretches in which an account was blocked on one host, any limit kind. A
-/// block that is still open at the last event counts up to `open_to` (the
-/// range's end).
-fn block_intervals(events: &[Hosted<Event>], open_to: DateTime<Utc>) -> Vec<BlockedInterval> {
-    let mut active: BTreeMap<BlockKey, OpenLimits> = BTreeMap::new();
-    let mut opened: BTreeMap<BlockKey, DateTime<Utc>> = BTreeMap::new();
-    let mut intervals = Vec::new();
-    for hosted in events {
-        match &hosted.record.kind {
-            EventKind::Blocked { account, k, m } => {
-                let key = (hosted.host.clone(), account.clone());
-                let blocked = active.entry(key.clone()).or_default();
-                let was_empty = blocked.is_empty();
-                blocked.insert((k.as_api().to_string(), m.clone()));
-                if was_empty {
-                    opened.insert(key, hosted.record.t);
-                }
-            }
-            EventKind::Unblocked { account, k, m } => {
-                let key = (hosted.host.clone(), account.clone());
-                let Some(blocked) = active.get_mut(&key) else {
-                    continue;
-                };
-                blocked.remove(&(k.as_api().to_string(), m.clone()));
-                if blocked.is_empty() {
-                    active.remove(&key);
-                    if let Some(start) = opened.remove(&key) {
-                        if start < hosted.record.t {
-                            intervals.push((key.0, key.1, start, hosted.record.t));
-                        }
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    for (key, blocked) in active {
-        if blocked.is_empty() {
-            continue;
-        }
-        if let Some(start) = opened.remove(&key) {
-            if start < open_to {
-                intervals.push((key.0, key.1, start, open_to));
-            }
-        }
-    }
-    intervals.sort_by(|a, b| {
-        a.2.cmp(&b.2)
-            .then_with(|| a.0.cmp(&b.0))
-            .then_with(|| a.1.cmp(&b.1))
-    });
-    intervals
-}
-
 fn blocked_at(
-    intervals: &[BlockedInterval],
+    intervals: &[blocked::BlockedInterval],
     host: &str,
     account: &AccountRef,
     t: DateTime<Utc>,
@@ -1550,7 +1423,7 @@ fn avoidable_hours<Tz: TimeZone + Copy>(
     host: &str,
     blocked: &AccountRef,
     span: Range,
-    intervals: &[BlockedInterval],
+    intervals: &[blocked::BlockedInterval],
     weekly: &[Hosted<WindowRecord>],
     rhythm: &Rhythm,
 ) -> f64 {
@@ -1596,7 +1469,7 @@ fn avoidable_hours<Tz: TimeZone + Copy>(
             continue;
         }
         if avoidable_at(ctx, host, blocked, start, intervals, weekly) {
-            hours += working_hours(start, end, rhythm, &ctx.zone);
+            hours += blocked::working_hours(start, end, rhythm, &ctx.zone);
         }
     }
     hours
@@ -1607,7 +1480,7 @@ fn avoidable_at<Tz: TimeZone + Copy>(
     host: &str,
     blocked: &AccountRef,
     t: DateTime<Utc>,
-    intervals: &[BlockedInterval],
+    intervals: &[blocked::BlockedInterval],
     weekly: &[Hosted<WindowRecord>],
 ) -> bool {
     ctx.accounts
@@ -2856,7 +2729,7 @@ pub(crate) mod tests {
         );
         let start = utc("2026-10-24T22:00:00Z");
         let rhythm = crate::burn::Rhythm { usd: [1.0; 168] };
-        let hours = working_hours(
+        let hours = blocked::working_hours(
             start,
             next_local_day_start(start, &FallZone),
             &rhythm,
