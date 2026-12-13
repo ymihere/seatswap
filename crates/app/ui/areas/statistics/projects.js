@@ -1,59 +1,62 @@
-// The Projects page (spec §3.6): the tree of organizations, projects and
-// folders, the organization × subscription matrix with its sentences, and one
-// project's detail. The page formats and draws the struct; it adds no sum,
-// share or sentence of the struct's own.
+// The Projects page (R5, R10, R13 Projects, P-2): the tree of organizations,
+// projects and folders, the lines outside, the All work total row, the
+// organization × subscription matrix below, and the selected project on the
+// right. Formats and draws the Rust `ProjectsPage` and `ProjectDetail` structs;
+// computes no sums, shares or sentences in JavaScript.
 
 import {
   accountName,
   accountNameText,
   accountView,
-  amountNode,
   amountTip,
   banner,
   clear,
-  dateText,
   emptyLine,
   errorMessage,
   foldMemory,
   h,
+  hoursText,
   isColor,
   isObject,
-  modelColor,
-  modelName,
+  kpi,
   percentText,
+  plural,
+  sessionName,
   shortDate,
   showTokens,
   subscriptionSplit,
-  tokens,
   valueNode,
 } from "../../common.js";
-import { lines } from "../../charts.js";
 
-// The user's folds, made once so they last while the window is open (rule R7):
+// The user's folds, made once so they last while the window is open:
 // an organization is open until folded, a project is folded until unfolded.
 const folds = foldMemory();
 
-// A matrix cell is `null` when a record of it has no subscription value and
-// `null` also when only some of its records have one; its row and column totals
-// keep the known part (rule R3), which the page's fixed reason says.
 const CELL_UNKNOWN =
   "some of this work has no subscription value; the totals keep the known part";
 
+const NO_SHARE = "no priced API value for this row's use";
+
+const OUTSIDE_TEXT = {
+  notRecorded: "work is not recorded, so it has no project",
+  noRecord: "used with no priced record in the range",
+  otherHosts: "work on other hosts",
+};
+
+const NODE_NOUN = { org: "organization", project: "project", folder: "folder" };
+
+function hasCurrency(currency) {
+  return typeof currency === "string" && /^[A-Z]{3}$/.test(currency);
+}
+
 function sameKey(first, second) {
-  return Boolean(
-    first &&
-      second &&
-      first.kind === second.kind &&
-      first.id === second.id
-  );
+  return Boolean(first && second && first.kind === second.kind && first.id === second.id);
 }
 
 function hasChildren(nodes, index) {
   return index + 1 < nodes.length && nodes[index + 1].level > nodes[index].level;
 }
 
-// A row's stable fold key, the same across ranges: an organization by its name,
-// a project by its key. Folders are leaves.
 function foldKey(node) {
   if (node.kind === "org") return `org:${node.name}`;
   if (node.kind === "project") {
@@ -81,8 +84,9 @@ function visibleRows(nodes, mode) {
   for (let index = 0; index < nodes.length; index += 1) {
     const node = nodes[index];
     while (stack.length > 0 && stack[stack.length - 1].node.level >= node.level) stack.pop();
+    if (mode === "plain" && node.kind === "org") continue;
     const hidden = stack.some((entry) => !isNodeOpen(entry.node));
-    if (!hidden && !(mode === "plain" && node.kind === "org")) {
+    if (!hidden) {
       rows.push({
         node,
         index,
@@ -94,35 +98,182 @@ function visibleRows(nodes, mode) {
   return rows;
 }
 
-// What a row stands for, in a bar part's tooltip.
-const NODE_NOUN = { org: "organization", project: "project", folder: "folder" };
+function parentOrgName(nodes, projectKey) {
+  let currentOrg = null;
+  for (const node of nodes) {
+    if (node.kind === "org") {
+      currentOrg = node.name;
+    } else if (node.kind === "project" && sameKey(node.key, projectKey)) {
+      return currentOrg;
+    }
+  }
+  return null;
+}
 
-// The tree's bar split by subscription (rule R2): the one helper every page
-// uses, so the unknown part is grey and striped here as on the Overview.
+function validateProjects(data) {
+  if (!isObject(data)) throw new Error("stats_projects returned an unexpected reply");
+  if (!Array.isArray(data.nodes)) throw new Error("projects.nodes is missing");
+  for (const [i, node] of data.nodes.entries()) {
+    if (
+      !isObject(node) ||
+      !Object.prototype.hasOwnProperty.call(NODE_NOUN, node.kind) ||
+      typeof node.level !== "number" ||
+      typeof node.name !== "string" ||
+      !Array.isArray(node.orgAccounts) ||
+      !isObject(node.tokens) ||
+      typeof node.tokens.out !== "number" ||
+      !Number.isFinite(node.tokens.out) ||
+      node.tokens.out < 0 ||
+      !isObject(node.values) ||
+      !Array.isArray(node.bySubscription) ||
+      typeof node.sessions !== "number" ||
+      !Number.isFinite(node.sessions) ||
+      node.sessions < 0
+    ) {
+      throw new Error(`projects.nodes[${i}] is invalid`);
+    }
+    if (
+      node.share !== null &&
+      (typeof node.share !== "number" || !Number.isFinite(node.share) || node.share < 0)
+    ) {
+      throw new Error(`projects.nodes[${i}].share is invalid`);
+    }
+  }
+  if (
+    !isObject(data.matrix) ||
+    !Array.isArray(data.matrix.orgs) ||
+    !Array.isArray(data.matrix.subscriptions) ||
+    !Array.isArray(data.matrix.cells) ||
+    !Array.isArray(data.matrix.rowTotals) ||
+    !Array.isArray(data.matrix.columnTotals) ||
+    !isObject(data.matrix.total) ||
+    !Array.isArray(data.matrix.sentences)
+  ) {
+    throw new Error("projects.matrix is invalid");
+  }
+  if (!isObject(data.total)) throw new Error("projects.total is missing");
+  if (
+    typeof data.total.tokensOut !== "number" ||
+    !Number.isFinite(data.total.tokensOut) ||
+    data.total.tokensOut < 0 ||
+    typeof data.total.used !== "number" ||
+    !Number.isFinite(data.total.used) ||
+    data.total.used < 0 ||
+    !isObject(data.total.api) ||
+    typeof data.total.sessions !== "number" ||
+    !Number.isFinite(data.total.sessions) ||
+    data.total.sessions < 0
+  ) {
+    throw new Error("projects.total is invalid");
+  }
+  if (!Array.isArray(data.outside)) throw new Error("projects.outside is missing");
+  for (const [i, item] of data.outside.entries()) {
+    if (
+      !isObject(item) ||
+      !Object.prototype.hasOwnProperty.call(OUTSIDE_TEXT, item.kind) ||
+      typeof item.subscription !== "string" ||
+      item.subscription === "" ||
+      typeof item.money !== "number" ||
+      !Number.isFinite(item.money) ||
+      item.money < 0
+    ) {
+      throw new Error(`projects.outside[${i}] is invalid`);
+    }
+  }
+  if (!isObject(data.notes)) throw new Error("projects.notes is missing");
+}
+
+function validateDetail(detail) {
+  if (!isObject(detail) || typeof detail.name !== "string") {
+    throw new Error("stats_project_detail returned an unexpected reply");
+  }
+  if (
+    !isObject(detail.tokens) ||
+    typeof detail.tokens.out !== "number" ||
+    !Number.isFinite(detail.tokens.out) ||
+    detail.tokens.out < 0
+  ) {
+    throw new Error("projectDetail.tokens is invalid");
+  }
+  if (
+    detail.share !== null &&
+    (typeof detail.share !== "number" || !Number.isFinite(detail.share) || detail.share < 0)
+  ) {
+    throw new Error("projectDetail.share is invalid");
+  }
+  if (!isObject(detail.values)) throw new Error("projectDetail.values is invalid");
+  if (!Array.isArray(detail.bySubscription)) {
+    throw new Error("projectDetail.bySubscription is missing");
+  }
+  if (!Array.isArray(detail.bySubscriptionMoney)) {
+    throw new Error("projectDetail.bySubscriptionMoney is missing");
+  }
+  for (const [i, entry] of detail.bySubscriptionMoney.entries()) {
+    if (
+      !Array.isArray(entry) ||
+      entry.length !== 2 ||
+      (entry[0] !== null && (typeof entry[0] !== "string" || entry[0] === "")) ||
+      (entry[1] !== null &&
+        (typeof entry[1] !== "number" || !Number.isFinite(entry[1]) || entry[1] < 0))
+    ) {
+      throw new Error(`projectDetail.bySubscriptionMoney[${i}] is invalid`);
+    }
+  }
+  if (
+    typeof detail.sessions !== "number" ||
+    !Number.isFinite(detail.sessions) ||
+    detail.sessions < 0
+  ) {
+    throw new Error("projectDetail.sessions is invalid");
+  }
+  if (!Array.isArray(detail.largest)) throw new Error("projectDetail.largest is missing");
+  for (const [i, sess] of detail.largest.entries()) {
+    if (
+      !isObject(sess) ||
+      typeof sess.label !== "string" ||
+      sess.label === "" ||
+      typeof sess.workedHours !== "number" ||
+      !Number.isFinite(sess.workedHours) ||
+      sess.workedHours < 0 ||
+      !isObject(sess.tokens) ||
+      typeof sess.tokens.out !== "number" ||
+      !Number.isFinite(sess.tokens.out) ||
+      sess.tokens.out < 0 ||
+      !isObject(sess.values)
+    ) {
+      throw new Error(`projectDetail.largest[${i}] is invalid`);
+    }
+  }
+  if (!Array.isArray(detail.folders)) throw new Error("projectDetail.folders is missing");
+  for (const [i, entry] of detail.folders.entries()) {
+    if (
+      !Array.isArray(entry) ||
+      entry.length !== 3 ||
+      typeof entry[0] !== "string" ||
+      typeof entry[1] !== "number" ||
+      !Number.isFinite(entry[1]) ||
+      entry[1] < 0 ||
+      !isObject(entry[2])
+    ) {
+      throw new Error(`projectDetail.folders[${i}] is invalid`);
+    }
+  }
+}
+
 function splitBar(node, env) {
   const noun = NODE_NOUN[node.kind];
   if (!noun) throw new Error(`unknown row kind ${JSON.stringify(node.kind)}`);
-  return subscriptionSplit(node.bySubscription, env.accounts, (name, percent) =>
-    `${name} · ${percentText(percent)} of this ${noun}'s API value`);
+  return subscriptionSplit(node.bySubscription, env.accounts, (name, percent) => {
+    const label = name === "unknown account" ? "account not known" : name;
+    return `${label} · ${percentText(percent)} of this ${noun}'s API value`;
+  });
 }
 
-// The reason a share is unknown: projects.rs sends `null` when the row has no
-// priced API value or the page's total has none.
-const NO_SHARE = "no priced API value for this row's use";
-
-// A share of all use: "21.9 %", or "—" with the reason when the row has no
-// priced API value or the page's priced total is unknown or 0 (projects.rs never
-// sends a made-up 0 %).
 function shareText(share) {
-  if (share === null || share === undefined) return { text: "—", title: NO_SHARE };
+  if (share === null) return { text: "—", title: NO_SHARE };
   return { text: percentText(share), title: "" };
 }
 
-// "API values at 1 USD = 0.9048 EUR (13 Nov)." — the rate projects.rs converted
-// the page's API values with. Its currency is the rate's own, and it writes the
-// value exactly as sent (Rust rounded it to four decimals). When the range's
-// days had more than one rate, the line says so and names the latest: "API
-// values at each day's rate; latest 1 USD = …".
 function usdRateLine(rate) {
   if (
     !isObject(rate) ||
@@ -151,6 +302,9 @@ function usdRateLine(rate) {
 
 export async function show(container, env) {
   const data = await env.call("stats_projects");
+  validateProjects(data);
+  env.notes(data.notes);
+
   clear(container);
 
   const state = {
@@ -162,17 +316,24 @@ export async function show(container, env) {
     detailToken: 0,
   };
 
-  const root = h("div", { class: "g stats-projects" });
-  const treeCard = h("div", { class: "hcard stats-projects-tree" });
-  const matrixCard = h("div", { class: "hcard stats-projects-matrix" });
-  const detailCard = h("div", { class: "hcard stats-projects-detail" });
-  root.appendChild(treeCard);
-  root.appendChild(matrixCard);
-  root.appendChild(detailCard);
-  container.appendChild(root);
+  const page = h("div", { class: "stats-projects" });
+  const left = h("div", { class: "stats-proj-left" });
+  const treeCard = h("div", { class: "hcard stats-proj-tree-card" });
+  const matrixCard = h("div", { class: "hcard stats-proj-matrix-card" });
+  const detailCard = h("div", { class: "hcard stats-proj-detail" });
+
+  left.appendChild(treeCard);
+  left.appendChild(matrixCard);
+  page.appendChild(left);
+  page.appendChild(detailCard);
+  container.appendChild(page);
 
   function modeSwitch() {
-    const switchNode = h("div", { class: "stats-tabs stats-mode", role: "group", "aria-label": "Tree" });
+    const switchNode = h("div", {
+      class: "stats-tabs stats-mode",
+      role: "group",
+      "aria-label": "Tree",
+    });
     for (const [id, label] of [
       ["org", "By organization"],
       ["plain", "Plain folder tree"],
@@ -186,7 +347,7 @@ export async function show(container, env) {
             "aria-pressed": state.mode === id ? "true" : "false",
             onclick: () => {
               state.mode = id;
-              paint();
+              paintTree();
             },
           },
           label
@@ -196,91 +357,104 @@ export async function show(container, env) {
     return switchNode;
   }
 
-  function treeRows() {
+  function treeTable() {
     const list = h("div", { class: "stats-tree" });
+    const firstCol = state.mode === "plain" ? "Project · folder" : "Organization · project";
+    const usedHead = hasCurrency(env.currency) ? `Used ${env.currency}` : "Used";
     const head = h("div", { class: "stats-tree-row stats-tree-row-head" }, [
-      h("span", { text: "Organization · project · folder" }),
-      h("span", { class: "n", text: "Tokens" }),
-      h("span", { class: "n", text: "Share" }),
+      h("span", { text: firstCol }),
+      h("span", { class: "stats-proj-num", text: "Output" }),
+      h("span", { class: "stats-proj-num", text: "Share" }),
       h("span", {}),
-      h("span", { class: "n", text: "Subscr." }),
-      h("span", { class: "n", text: "API value" }),
+      h("span", { class: "stats-proj-num", text: usedHead }),
+      h("span", { class: "stats-proj-num", text: "API value" }),
       h("span", { text: "By subscription" }),
-      h("span", { class: "n", text: "Sess." }),
+      h("span", { class: "stats-proj-num", text: "Sess." }),
     ]);
     list.appendChild(head);
 
     for (const { node, index, level } of visibleRows(data.nodes, state.mode)) {
       const group = hasChildren(data.nodes, index);
       const selected = node.key !== null && sameKey(node.key, state.detailKey);
-      const classes = ["stats-tree-row", node.kind === "org" ? "stats-tree-row-org" : "", selected ? "stats-tree-row-selected" : ""];
+      const classes = [
+        "stats-tree-row",
+        node.kind === "org" ? "stats-tree-row-org" : "",
+        selected ? "stats-tree-row-selected" : "",
+      ];
       const row = h("div", { class: classes.filter(Boolean).join(" ") });
 
       const nameCell = h("span", { class: "stats-tree-name" });
-      nameCell.style.paddingLeft = `${level * 16}px`;
+      nameCell.style.paddingLeft = `${level * 14}px`;
       if (group) {
         const open = isNodeOpen(node);
         const caret = h("button", {
           type: "button",
           class: "stats-caret",
           "aria-label": open ? "Close" : "Open",
+          "aria-expanded": open ? "true" : "false",
           text: open ? "▾" : "▸",
-        });
-        caret.addEventListener("click", (event) => {
-          event.stopPropagation();
-          folds.set(foldKey(node), !open);
-          paint();
+          onclick: (event) => {
+            event.stopPropagation();
+            folds.set(foldKey(node), !open);
+            paintTree();
+          },
         });
         nameCell.appendChild(caret);
       } else {
         nameCell.appendChild(h("span", { class: "stats-caret-space" }));
       }
       nameCell.appendChild(
-        h("span", { class: "stats-tree-title", text: node.name, title: node.name })
+        h("span", {
+          class: `stats-tree-title${node.kind === "org" ? " stats-tree-org-title" : ""}`,
+          text: node.name,
+          title: node.name,
+        })
       );
       if (node.kind === "org") {
         for (const id of node.orgAccounts) {
           nameCell.appendChild(accountName(env.accounts, id));
         }
-        if (node.orgAccounts.length === 0) {
-          nameCell.appendChild(h("span", { class: "stats-tree-none", text: "· no organization" }));
-        }
       }
       row.appendChild(nameCell);
 
-      row.appendChild(showTokens(h("span", { class: "n" }), node.tokens.out));
+      row.appendChild(showTokens(h("span", { class: "stats-proj-num" }), node.tokens.out));
       const share = shareText(node.share);
       row.appendChild(
-        h("span", { class: "n mf", text: share.text, title: share.title || undefined })
+        h("span", {
+          class: "stats-proj-num stats-proj-muted",
+          text: share.text,
+          title: share.title || undefined,
+        })
       );
       const usage = h("span", { class: "stats-ubar" });
       usage.appendChild(
         h("i", {
           style: {
-            width:
-              typeof node.share === "number"
-                ? `${Math.min(100, Math.max(0, node.share))}%`
-                : "0%",
+            width: typeof node.share === "number" ? `${node.share}%` : "0%",
           },
         })
       );
       row.appendChild(usage);
       row.appendChild(
-        h("span", { class: "n" }, [valueNode(node.values, "subscription", env.currency)])
+        h("span", { class: "stats-proj-num" }, [
+          valueNode(node.values, "subscription", env.currency),
+        ])
       );
       row.appendChild(
-        h("span", { class: "n mf" }, [valueNode(node.values, "api", env.currency)])
+        h("span", { class: "stats-proj-num" }, [valueNode(node.values, "api", env.currency)])
       );
       row.appendChild(splitBar(node, env));
-      row.appendChild(h("span", { class: "n", text: String(node.sessions) }));
+      row.appendChild(h("span", { class: "stats-proj-num", text: String(node.sessions) }));
 
       if (node.kind === "project" && node.key) {
         row.classList.add("stats-tree-row-click");
         row.setAttribute("tabindex", "0");
         row.setAttribute("role", "button");
+        row.setAttribute("aria-pressed", selected ? "true" : "false");
         row.title = `${node.name} — show its detail`;
         row.addEventListener("click", () => void selectDetail(node.key));
         row.addEventListener("keydown", (event) => {
+          if (event.target && event.target.closest("button")) return;
           if (event.key !== "Enter" && event.key !== " ") return;
           event.preventDefault();
           void selectDetail(node.key);
@@ -288,99 +462,118 @@ export async function show(container, env) {
       }
       list.appendChild(row);
     }
-    return list;
-  }
 
-  function notesBlock() {
-    const notes = h("div", { class: "stats-tree-notes" });
-    for (const note of data.notes) {
-      notes.appendChild(h("p", { class: "stats-note", text: note }));
+    // Lines outside the projects tree (R5)
+    for (const item of data.outside) {
+      const reason = OUTSIDE_TEXT[item.kind];
+      const outRow = h("div", { class: "stats-tree-row stats-tree-row-outside" }, [
+        h("span", { class: "stats-proj-outside-desc" }, [
+          accountName(env.accounts, item.subscription),
+          h("span", { class: "stats-proj-muted", text: reason, title: reason }),
+        ]),
+        h("span", { class: "stats-proj-num" }, [env.amount(item.money, { bare: true })]),
+        h("span", { class: "stats-proj-num stats-proj-muted", text: "–", title: reason }),
+        h("span"),
+        h("span"),
+      ]);
+      list.appendChild(outRow);
     }
-    if (data.tokensPerPercent.length > 0) {
-      const line = h("p", { class: "stats-note" }, ["Tokens per percent of a week: "]);
-      for (const [index, [id, value]] of data.tokensPerPercent.entries()) {
-        if (index > 0) line.appendChild(document.createTextNode(" · "));
-        line.appendChild(accountName(env.accounts, id));
-        line.appendChild(document.createTextNode(` ${tokens(value)}`));
-      }
-      line.appendChild(document.createTextNode("."));
-      notes.appendChild(line);
-    }
-    if (data.withoutPrice.length > 0) {
-      notes.appendChild(
-        h("p", {
-          class: "stats-note",
-          text: `No price for ${data.withoutPrice.join(", ")}: their tokens add no value; shares count priced work only.`,
-        })
-      );
-    }
-    if (data.usdRate !== null && data.usdRate !== undefined) {
-      notes.appendChild(
-        h("p", { class: "stats-note", text: usdRateLine(data.usdRate) })
-      );
-    }
-    if (
-      data.notes.length === 0 &&
-      data.tokensPerPercent.length === 0 &&
-      data.withoutPrice.length === 0 &&
-      (data.usdRate === null || data.usdRate === undefined)
-    ) {
-      notes.appendChild(emptyLine("no note for this range"));
-    }
-    return notes;
+
+    // Total row: All work (R13 Projects)
+    const hasPricedApi = typeof data.total.api.api === "number" && data.total.api.api > 0;
+    const shareTotalEl = hasPricedApi
+      ? h("span", { class: "stats-proj-num", text: "100 %" })
+      : h("span", {
+          class: "stats-proj-num stats-proj-muted",
+          text: "—",
+          title: data.total.api.apiMissing || "no priced API value in this range",
+        });
+    const hostFiltered = Boolean(env.query && env.query.host);
+    const overviewHint = hostFiltered ? "" : "as on Overview";
+    const totalRow = h("div", { class: "stats-tree-row stats-tree-row-total" }, [
+      h("span", { class: "stats-tree-total-label", text: "All work" }),
+      showTokens(h("span", { class: "stats-proj-num" }), data.total.tokensOut),
+      shareTotalEl,
+      h("span"),
+      h("span", { class: "stats-proj-num" }, [env.amount(data.total.used, { bare: true })]),
+      h("span", { class: "stats-proj-num" }, [valueNode(data.total.api, "api", env.currency)]),
+      h("span", { class: "stats-proj-muted stats-proj-total-hint", text: overviewHint }),
+      h("span", { class: "stats-proj-num", text: String(data.total.sessions) }),
+    ]);
+    list.appendChild(totalRow);
+
+    return list;
   }
 
   function paintTree() {
     clear(treeCard);
+    const subParts = [];
+    if (hasCurrency(env.currency)) subParts.push(`money in ${env.currency}`);
+    subParts.push("share of API value");
+    subParts.push("click a project");
+    const subTip =
+      "share = share of API value · grey in a bar = account not known · click a project";
+
     treeCard.appendChild(
-      h("div", { class: "ch" }, [
-        h("span", { class: "t", text: "What the subscriptions were used for" }),
-        h("span", { class: "s", text: "click a project row for its detail" }),
+      h("div", { class: "ch stats-proj-tree-head" }, [
+        h("span", { class: "t", text: "Where the work went" }),
+        h("span", { class: "s", text: subParts.join(" · "), title: subTip }),
         h("span", { class: "sp" }),
         modeSwitch(),
       ])
     );
     const body = h("div", { class: "stats-tree-body" });
-    body.appendChild(data.nodes.length === 0 ? emptyLine("no session in the range") : treeRows());
-    body.appendChild(notesBlock());
+    if (data.nodes.length === 0 && data.outside.length === 0) {
+      body.appendChild(emptyLine("no session in the range"));
+    } else {
+      body.appendChild(treeTable());
+    }
+    if (data.usdRate !== null && data.usdRate !== undefined) {
+      body.appendChild(
+        h("p", { class: "stats-proj-rate-note", text: usdRateLine(data.usdRate) })
+      );
+    }
     treeCard.appendChild(body);
   }
 
   function paintMatrix() {
     clear(matrixCard);
+    const subText = hasCurrency(env.currency)
+      ? `used money in ${env.currency}`
+      : "used subscription money";
     matrixCard.appendChild(
       h("div", { class: "ch" }, [
         h("span", { class: "t", text: "Organization × subscription" }),
-        h("span", { class: "s", text: "subscription value" }),
+        h("span", { class: "s", text: subText }),
       ])
     );
     const body = h("div", { class: "stats-matrix-body" });
-    if (data.matrix.subscriptions.length === 0) {
+    if (data.matrix.subscriptions.length === 0 || data.matrix.orgs.length === 0) {
       body.appendChild(emptyLine("no session in the range"));
       matrixCard.appendChild(body);
       return;
     }
     const table = h("div", { class: "stats-matrix" });
-    const width = `minmax(84px, 1fr) repeat(${data.matrix.subscriptions.length}, minmax(0, 1fr)) minmax(46px, auto)`;
+    const width = `minmax(88px, 1.2fr) repeat(${data.matrix.subscriptions.length}, minmax(52px, 1fr)) minmax(54px, auto)`;
     table.style.setProperty("--stats-matrix-columns", width);
     const head = h("div", { class: "stats-matrix-row stats-matrix-row-head" });
     head.appendChild(h("span", { text: "Organization" }));
     for (const id of data.matrix.subscriptions) {
-      head.appendChild(h("span", { class: "stats-matrix-head-cell" }, [accountName(env.accounts, id)]));
+      head.appendChild(
+        h("span", { class: "stats-matrix-head-cell" }, [accountName(env.accounts, id)])
+      );
     }
     head.appendChild(
       h("span", {
         class: "stats-matrix-head-total",
-        text: typeof env.currency === "string" ? env.currency : "",
+        text: hasCurrency(env.currency) ? env.currency : "",
       })
     );
     table.appendChild(head);
     for (const [rowIndex, org] of data.matrix.orgs.entries()) {
       const cells = data.matrix.cells[rowIndex];
       if (!Array.isArray(cells) || cells.length !== data.matrix.subscriptions.length) {
-        throw new Error(
-          `the matrix row ${JSON.stringify(org)} does not match the subscriptions`
-        );
+        throw new Error(`the matrix row ${JSON.stringify(org)} does not match the subscriptions`);
       }
       const row = h("div", { class: "stats-matrix-row" });
       row.appendChild(h("span", { class: "stats-matrix-org", text: org, title: org }));
@@ -399,15 +592,20 @@ export async function show(container, env) {
             })
           );
         } else if (typeof value === "number" && Number.isFinite(value)) {
+          const zero = value === 0;
           row.appendChild(
-            h("span", {
-              class: "stats-matrix-cell",
-              title: `${org} on ${accountNameText(env.accounts, id)}: ${amountTip(
-                value,
-                env.currency
-              )}`,
-              style,
-            }, [amountNode(value, env.currency)])
+            h(
+              "span",
+              {
+                class: `stats-matrix-cell${zero ? " stats-matrix-cell-zero" : ""}`,
+                title: `${org} on ${accountNameText(env.accounts, id)}: ${amountTip(
+                  value,
+                  env.currency
+                )}`,
+                style,
+              },
+              [env.amount(value, { bare: true })]
+            )
           );
         } else {
           throw new Error(
@@ -416,9 +614,9 @@ export async function show(container, env) {
         }
       }
       row.appendChild(
-        h("span", {
-          class: "stats-matrix-total",
-        }, [valueNode(data.matrix.rowTotals[rowIndex], "subscription", env.currency)])
+        h("span", { class: "stats-matrix-total" }, [
+          valueNode(data.matrix.rowTotals[rowIndex], "subscription", env.currency),
+        ])
       );
       table.appendChild(row);
     }
@@ -427,25 +625,31 @@ export async function show(container, env) {
       foot.appendChild(h("span", { class: "stats-matrix-org", text: "Used" }));
       for (const [column, id] of data.matrix.subscriptions.entries()) {
         foot.appendChild(
-          h("span", {
-            class: "stats-matrix-total",
-            title: `${accountNameText(env.accounts, id)}: used in the range`,
-          }, [valueNode(data.matrix.columnTotals[column], "subscription", env.currency)])
+          h(
+            "span",
+            {
+              class: "stats-matrix-foot-cell",
+              title: `${accountNameText(env.accounts, id)}: used in the range`,
+            },
+            [valueNode(data.matrix.columnTotals[column], "subscription", env.currency)]
+          )
         );
       }
       foot.appendChild(
-        h("span", {
-          class: "stats-matrix-total",
-          title: "every organization: used in the range",
-        }, [valueNode(data.matrix.total, "subscription", env.currency)])
+        h(
+          "span",
+          {
+            class: "stats-matrix-total",
+            title: "every organization: used in the range",
+          },
+          [valueNode(data.matrix.total, "subscription", env.currency)]
+        )
       );
       table.appendChild(foot);
     }
     body.appendChild(table);
-    if (data.matrix.sentences.length === 0) {
-      body.appendChild(emptyLine("no sentence for this range"));
-    } else {
-      const sentences = h("ul", { class: "stats-findings stats-matrix-sentences" });
+    if (data.matrix.sentences.length > 0) {
+      const sentences = h("ul", { class: "stats-proj-sentences" });
       for (const sentence of data.matrix.sentences) {
         sentences.appendChild(h("li", { text: sentence }));
       }
@@ -456,131 +660,159 @@ export async function show(container, env) {
 
   function detailBody() {
     if (state.detailError !== null) {
-      if (state.detailEmpty) return h("p", { class: "stats-empty", text: state.detailError });
+      if (state.detailEmpty) return emptyLine(state.detailError);
       return banner("error", "⚠", state.detailError);
     }
     if (state.detail === null) return emptyLine("no project in the range");
     const detail = state.detail;
-    const card = h("div", { class: "stats-detail-body" });
-    const kpis = h("div", { class: "stats-mini-kpis" });
-    kpis.appendChild(
-      h("div", { class: "stats-mini-kpi" }, [
-        h("span", { class: "stats-kpi-label", text: "Output" }),
-        showTokens(h("span", { class: "stats-kpi-value" }), detail.tokens.out),
-        h("span", {
-          class: "stats-kpi-sub",
-          text: `${percentText(detail.agentShare)} from agents`,
-        }),
-      ])
-    );
-    kpis.appendChild(
-      h("div", { class: "stats-mini-kpi" }, [
-        h("span", { class: "stats-kpi-label", text: "Cache read" }),
-        showTokens(h("span", { class: "stats-kpi-value" }), detail.tokens.cr),
-        h("span", { class: "stats-kpi-sub", text: `written ${tokens(detail.tokens.cw)}` }),
-      ])
-    );
-    kpis.appendChild(
-      h("div", { class: "stats-mini-kpi" }, [
-        h("span", { class: "stats-kpi-label", text: "Value" }),
-        h("span", { class: "stats-kpi-value" }, [
-          valueNode(detail.values, "subscription", env.currency),
-        ]),
-        h("span", { class: "stats-kpi-sub" }, [
-          "at API prices ",
-          valueNode(detail.values, "api", env.currency),
-        ]),
-      ])
-    );
+    const card = h("div", { class: "stats-proj-dbody" });
+
+    // 1. Three KPIs: Output tokens, Used, API value
+    const kpis = h("div", { class: "stats-proj-dkpis" }, [
+      kpi(
+        "Output tokens",
+        showTokens(h("span"), detail.tokens.out),
+        plural(detail.sessions, "session", "sessions")
+      ),
+      kpi("Used", valueNode(detail.values, "subscription"), ""),
+      kpi("API value", valueNode(detail.values, "api"), ""),
+    ]);
     card.appendChild(kpis);
 
-    // The detail's subscriptions as the mock-up lays them out: the tag, a bar
-    // as long as the share, its percent. projects.rs carries shares, not
-    // amounts, so this card has no amount column (a default of this run).
-    card.appendChild(h("p", { class: "stats-detail-label", text: "By subscription" }));
+    // 2. By subscription (chip, bar, percent, money; – for account not known)
+    card.appendChild(h("div", { class: "stats-proj-section-lab", text: "By subscription" }));
     if (detail.bySubscription.length === 0) {
       card.appendChild(emptyLine("no subscription share for this project"));
     } else {
-      const subs = h("div", { class: "stats-detail-subs" });
+      const moneyById = new Map();
+      for (const [id, money] of detail.bySubscriptionMoney) {
+        moneyById.set(id, money);
+      }
+      const subs = h("div", { class: "stats-proj-dsubs" });
       for (const [id, percent] of detail.bySubscription) {
-        const name = id === null ? "unknown account" : accountNameText(env.accounts, id);
-        const tag =
-          id === null
-            ? h("span", {
-                class: "stats-acc stats-acc-unknown",
-                text: "unknown account",
-                title: "work without a known subscription",
-              })
-            : accountName(env.accounts, id);
+        const isUnknown = id === null;
+        const name = isUnknown ? "account not known" : accountNameText(env.accounts, id);
+        const tag = isUnknown
+          ? h("span", {
+              class: "stats-acc stats-proj-acc-un",
+              text: "?",
+              title:
+                "Account not known: the tokens were written while seatswap knew no active account",
+            })
+          : accountName(env.accounts, id);
+
+        let moneyEl;
+        if (isUnknown) {
+          moneyEl = h("span", {
+            class: "stats-proj-muted",
+            text: "–",
+            title: "account not known: not tied to a subscription",
+          });
+        } else {
+          const money = moneyById.has(id) ? moneyById.get(id) : null;
+          if (money !== null) {
+            moneyEl = env.amount(money);
+          } else {
+            moneyEl = h("span", {
+              class: "stats-proj-muted",
+              text: "—",
+              title: detail.values.subscriptionMissing || "no subscription money for this account",
+            });
+          }
+        }
+
         subs.appendChild(
-          h("div", { class: "stats-detail-sub" }, [
+          h("div", { class: "stats-proj-dsub" }, [
             tag,
             subscriptionSplit([[id, percent]], env.accounts, () =>
               `${name} · ${percentText(percent)} of this project's API value`),
-            h("span", { class: "n", text: percentText(percent) }),
+            h("span", {
+              class: "stats-proj-num",
+              text: `${Math.round(percent)} %`,
+              title: `${percentText(percent)} of this project's API value`,
+            }),
+            h("span", { class: "stats-proj-num" }, [moneyEl]),
           ])
         );
       }
       card.appendChild(subs);
     }
 
-    card.appendChild(h("p", { class: "stats-detail-label", text: "Hosts" }));
-    if (detail.hosts.length === 0) {
-      card.appendChild(emptyLine("no host recorded for this project"));
+    // 3. Largest sessions (up to 4: title, hours with agent work, output, API value)
+    const apiColHead = hasCurrency(env.currency) ? `API ${env.currency}` : "API value";
+    card.appendChild(h("div", { class: "stats-proj-section-lab", text: "Largest sessions" }));
+    if (detail.largest.length === 0) {
+      card.appendChild(emptyLine("no session in the range"));
     } else {
-      const hosts = h("div", { class: "stats-chipline" });
-      for (const [host, percent] of detail.hosts) {
-        hosts.appendChild(
-          h("span", { class: "stats-host-share", title: `${host}: ${percentText(percent)}` }, [
-            h("span", { text: host }),
-            h("span", { class: "stats-top-bar" }, [
-              h("i", { style: { width: `${Math.min(100, Math.max(0, percent))}%` } }),
-            ]),
-            h("span", { class: "stats-top-value", text: percentText(percent) }),
+      card.appendChild(
+        h("div", { class: "stats-proj-dsess-head" }, [
+          h("span", { text: "Session" }),
+          h("span", { class: "stats-proj-num", text: "Work", title: "hours with agent work" }),
+          h("span", { class: "stats-proj-num", text: "Output" }),
+          h("span", { class: "stats-proj-num", text: apiColHead }),
+        ])
+      );
+      const sessList = h("div", { class: "stats-proj-dlist" });
+      for (const sess of detail.largest) {
+        const hrs = hoursText(sess.workedHours, { upTo: "h" });
+        sessList.appendChild(
+          h("div", { class: "stats-proj-dsess" }, [
+            h("span", { class: "stats-proj-tr" }, sessionName(sess)),
+            h("span", {
+              class: "stats-proj-num stats-proj-muted",
+              text: hrs,
+              title: `${hrs} with agent work`,
+            }),
+            showTokens(h("span", { class: "stats-proj-num" }), sess.tokens.out),
+            h("span", { class: "stats-proj-num" }, [valueNode(sess.values, "api", env.currency)]),
           ])
         );
       }
-      card.appendChild(hosts);
+      card.appendChild(sessList);
     }
 
-    card.appendChild(
-      h("p", { class: "stats-detail-label", text: "Output tokens per week, by model" })
-    );
-    const models = new Map();
-    for (const [, rows] of detail.weeklyByModel) {
-      for (const [model] of rows) {
-        if (!models.has(model)) models.set(model, modelColor(model));
+    // 4. Folders (up to 3 by output; omitted for single-folder projects where Rust sends [])
+    if (detail.folders.length > 0) {
+      card.appendChild(h("div", { class: "stats-proj-section-lab", text: "Folders" }));
+      card.appendChild(
+        h("div", { class: "stats-proj-dfold-head" }, [
+          h("span", { text: "Folder" }),
+          h("span", { class: "stats-proj-num", text: "Output" }),
+          h("span", { class: "stats-proj-num", text: apiColHead }),
+        ])
+      );
+      const folderList = h("div", { class: "stats-proj-dlist" });
+      for (const [folderName, tokensOut, values] of detail.folders) {
+        folderList.appendChild(
+          h("div", { class: "stats-proj-dfold" }, [
+            h("span", { class: "stats-proj-tr", text: folderName, title: folderName }),
+            showTokens(h("span", { class: "stats-proj-num" }), tokensOut),
+            h("span", { class: "stats-proj-num" }, [valueNode(values, "api", env.currency)]),
+          ])
+        );
       }
+      card.appendChild(folderList);
     }
-    const series = [...models.entries()].map(([model, color]) => ({
-      name: modelName(model),
-      color,
-      points: detail.weeklyByModel.map(([week, rows]) => {
-        const found = rows.find(([name]) => name === model);
-        return [week, found ? found[1] : 0];
-      }),
-      tip: (time, value) =>
-        `${modelName(model)} | week from ${dateText(new Date(time))}: ${tokens(Math.round(value))}`,
-    }));
-    const chart = h("div", { class: "stats-detail-chart stats-model-chart" });
-    if (series.length === 0) chart.appendChild(emptyLine("no session in the range"));
-    else chart.appendChild(lines({ series, yFormat: (value) => tokens(Math.round(value)), yDecimals: 0 }));
-    card.appendChild(chart);
+
     return card;
   }
 
   function paintDetail() {
     clear(detailCard);
-    const head = h("div", { class: "ch" });
-    if (state.detail !== null) {
+    const head = h("div", { class: "ch stats-proj-dhead" });
+    if (state.detail !== null && state.detailError === null) {
       head.appendChild(
         h("span", { class: "t", text: state.detail.name, title: state.detail.name })
       );
+      const orgName = parentOrgName(data.nodes, state.detailKey);
       const share = shareText(state.detail.share);
+      const subParts = [];
+      if (orgName) subParts.push(orgName);
+      subParts.push(`${share.text} of all work`);
       head.appendChild(
         h("span", {
           class: "s",
-          text: `${share.text} of all use · ${state.detail.sessions} sessions`,
+          text: subParts.join(" · "),
           title: share.title || undefined,
         })
       );
@@ -602,16 +834,21 @@ export async function show(container, env) {
     try {
       const detail = await env.call("stats_project_detail", { key });
       if (token !== state.detailToken) return;
+      validateDetail(detail);
       state.detail = detail;
       state.detailKey = key;
       state.detailError = null;
       state.detailEmpty = false;
-      paint();
+      paintTree();
+      paintDetail();
     } catch (error) {
       if (token !== state.detailToken) return;
+      state.detail = null;
+      state.detailKey = key;
       state.detailError = errorMessage(error);
       state.detailEmpty = Boolean(error && error.name === "EmptyRange");
-      paint();
+      paintTree();
+      paintDetail();
     }
   }
 
