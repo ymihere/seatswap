@@ -844,5 +844,9 @@ mod tests {
         assert!(close(projects[2].1, 20.0));
         assert_eq!(projects[3].0, "other");
         assert!(close(projects[3].1, 10.0));
+        assert!(
+            !page.total.blocked_hours.is_sign_negative(),
+            "zero blocked hours must be +0.0, not -0.0"
+        );
     }
 }

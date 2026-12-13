@@ -799,4 +799,120 @@ mod tests {
         assert_eq!(empty_page.tiles.busiest_hour, None);
         assert!(empty_page.tiles.blocked_most.is_empty());
     }
+
+    #[test]
+    fn largest_sessions_lists_up_to_ten_with_per_host_agents_and_none_without_record() {
+        let tiny = tiny();
+        // Add 11 sessions on atlas (one without a SessionRecord -> agents: None),
+        // plus the SAME session id on host `vega` with a different agent count.
+        let shared_id = "ab12cd34-0000-4000-8000-000000000001";
+        let mut records = Vec::new();
+        for idx in 1..=11u64 {
+            let sid = if idx == 11 {
+                shared_id.to_string()
+            } else {
+                format!("f{idx:01x}000000-0000-4000-8000-0000000000{idx:02}")
+            };
+            records.push(TokenRecord {
+                t: utc("2026-11-10T10:00:00Z"),
+                minutes: 5,
+                session: sid,
+                cwd: "/home/sam/projects/atlas".to_string(),
+                project: ProjectKey::Repo("github.com/sam/atlas".to_string()),
+                model: "claude-opus-5-5".to_string(),
+                input: 0,
+                out: idx * 1_000_000,
+                cw: 0,
+                cr: 0,
+                answers: 1,
+                agent_answers: 0,
+            });
+        }
+        tiny.history.append_many(&records).unwrap();
+        // SessionRecord for shared_id on atlas (3 agents), and NO SessionRecord for idx==10.
+        tiny.history
+            .append(&crate::history::SessionRecord {
+                t: utc("2026-11-10T10:30:00Z"),
+                session: shared_id.to_string(),
+                cwd: "/home/sam/projects/atlas".to_string(),
+                project: ProjectKey::Repo("github.com/sam/atlas".to_string()),
+                entrypoint: None,
+                title: Some("Atlas big session".to_string()),
+                first: utc("2026-11-10T10:00:00Z"),
+                last: utc("2026-11-10T10:30:00Z"),
+                agents_started: 3,
+                agents_finished: 3,
+                closed: true,
+            })
+            .unwrap();
+
+        // Same session id on vega with 7 agents and 9.5M output tokens.
+        let vega_dir = tiny.history.root().join("vega");
+        std::fs::create_dir_all(&vega_dir).unwrap();
+        std::fs::write(
+            vega_dir.join("host.json"),
+            r#"{"machineId":"vega-machine-id","host":"vega"}"#,
+        )
+        .unwrap();
+        let vega_tok = TokenRecord {
+            t: utc("2026-11-10T11:00:00Z"),
+            minutes: 5,
+            session: shared_id.to_string(),
+            cwd: "/home/sam/projects/atlas".to_string(),
+            project: ProjectKey::Repo("github.com/sam/atlas".to_string()),
+            model: "claude-opus-5-5".to_string(),
+            input: 0,
+            out: 9_500_000,
+            cw: 0,
+            cr: 0,
+            answers: 1,
+            agent_answers: 0,
+        };
+        std::fs::write(
+            vega_dir.join("tokens-2026-11.jsonl"),
+            format!("{}\n", serde_json::to_string(&vega_tok).unwrap()),
+        )
+        .unwrap();
+        let vega_sess = crate::history::SessionRecord {
+            t: utc("2026-11-10T11:20:00Z"),
+            session: shared_id.to_string(),
+            cwd: "/home/sam/projects/atlas".to_string(),
+            project: ProjectKey::Repo("github.com/sam/atlas".to_string()),
+            entrypoint: None,
+            title: Some("Vega big session".to_string()),
+            first: utc("2026-11-10T11:00:00Z"),
+            last: utc("2026-11-10T11:20:00Z"),
+            agents_started: 7,
+            agents_finished: 7,
+            closed: true,
+        };
+        std::fs::write(
+            vega_dir.join("sessions-2026-11.jsonl"),
+            format!("{}\n", serde_json::to_string(&vega_sess).unwrap()),
+        )
+        .unwrap();
+
+        let page = activity_in(&tiny.ctx(), &two_weeks(), &all()).unwrap();
+        assert_eq!(page.largest.len(), 10, "Activity lists at most 10 sessions");
+        assert!(page
+            .largest
+            .windows(2)
+            .all(|w| w[0].tokens.out >= w[1].tokens.out));
+
+        // Top 3: atlas 11M (agents=3), atlas 10M (no SessionRecord -> agents=None), vega 9.5M (agents=7).
+        assert_eq!(page.largest[0].host, "atlas");
+        assert_eq!(page.largest[0].label, "atlas-ab");
+        assert_eq!(page.largest[0].title.as_deref(), Some("Atlas big session"));
+        assert_eq!(page.largest[0].agents, Some(3));
+        assert_eq!(page.largest[0].worked_hours, 1);
+
+        assert_eq!(page.largest[1].host, "atlas");
+        assert_eq!(page.largest[1].tokens.out, 10_000_000);
+        assert_eq!(page.largest[1].agents, None);
+
+        assert_eq!(page.largest[2].host, "vega");
+        assert_eq!(page.largest[2].label, "atlas-ab");
+        assert_eq!(page.largest[2].title.as_deref(), Some("Vega big session"));
+        assert_eq!(page.largest[2].agents, Some(7));
+    }
 }

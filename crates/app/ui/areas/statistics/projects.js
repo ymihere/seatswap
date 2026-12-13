@@ -264,8 +264,7 @@ function splitBar(node, env) {
   const noun = NODE_NOUN[node.kind];
   if (!noun) throw new Error(`unknown row kind ${JSON.stringify(node.kind)}`);
   return subscriptionSplit(node.bySubscription, env.accounts, (name, percent) => {
-    const label = name === "unknown account" ? "account not known" : name;
-    return `${label} · ${percentText(percent)} of this ${noun}'s API value`;
+    return `${name} · ${percentText(percent)} of this ${noun}'s API value`;
   });
 }
 

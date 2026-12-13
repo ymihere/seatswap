@@ -431,7 +431,11 @@ function buildWindowRows(row, env) {
 
     const rowEl = h("div", { class: "stats-sub-win" }, [
       h("span", { class: "stats-sub-win-end" }, endChildren),
-      h("span", { class: "stats-sub-num", text: `${Math.round(win.used)} %` }),
+      h("span", {
+        class: "stats-sub-num",
+        text: `${Math.round(win.used)} %`,
+        title: `${Math.round(win.used)} % of its limit`,
+      }),
       h("span", { class: "stats-sub-num" }, [expEl]),
       h("span", {
         class: "stats-sub-win-note",
@@ -474,7 +478,7 @@ function buildDetail(row, env) {
   const expiredHead = hasCurrency(env.currency) ? `Expired ${env.currency}` : "Expired";
   const winHead = h("div", { class: "stats-sub-win-head" }, [
     h("span", { text: "Ended" }),
-    h("span", { class: "stats-sub-num", text: "Used" }),
+    h("span", { class: "stats-sub-num", text: "Used", title: "percent of its limit" }),
     h("span", { class: "stats-sub-num", text: expiredHead }),
     h("span", { text: "Note" }),
   ]);
@@ -535,7 +539,7 @@ function buildDetail(row, env) {
       ? [h("p", { class: "stats-sub-plan-note", text: `Plan history: ${row.planNote}` })]
       : []),
     kpis,
-    h("div", { class: "stats-sub-section-lab", text: "Its limit windows" }),
+    h("div", { class: "stats-sub-section-lab", text: "Its limit windows · % of limit" }),
     ...(hasAnyGridCell(row.grid) ? [winHead] : []),
     buildWindowRows(row, env),
     h("div", { class: "stats-sub-dfoot" }, [
@@ -771,7 +775,9 @@ export async function show(container, env) {
     // Account not known row (R6, R13 Subscriptions)
     if (
       data.unknown !== null &&
-      ((typeof data.unknown.api === "number" && data.unknown.api > 0) || data.unknown.apiPartial)
+      ((typeof data.unknown.api === "number" && data.unknown.api > 0) ||
+        data.unknown.apiPartial ||
+        data.unknown.apiMissing != null)
     ) {
       const naTip = "not tied to a subscription";
       listCard.appendChild(
@@ -843,7 +849,7 @@ export async function show(container, env) {
       h("span", { class: "t", text: "Week by week" }),
       h("span", {
         class: "s",
-        text: `${data.weeks.length} ${data.weeks.length === 1 ? "week" : "weeks"} · oldest first`,
+        text: `percent of each limit · ${data.weeks.length} ${data.weeks.length === 1 ? "week" : "weeks"} · oldest first`,
       }),
     ])
   );

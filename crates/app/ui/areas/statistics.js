@@ -6,6 +6,7 @@ import {
   accountNameText,
   amountNode,
   amountText,
+  amountTip,
   banner,
   clear,
   contrastText,
@@ -16,6 +17,7 @@ import {
   isObject,
   plural,
   readChoice,
+  tokens,
   writeChoice,
 } from "../common.js";
 import { hideTip } from "../charts.js";
@@ -476,10 +478,6 @@ function subscriptionAbbr(id) {
   return accountNameText(state.accounts, id);
 }
 
-function formatWhole(value) {
-  return Number(value).toLocaleString("en-US");
-}
-
 function noteLines(notes, warnings) {
   const lines = [];
   if (isObject(notes)) {
@@ -506,7 +504,7 @@ function noteLines(notes, warnings) {
           throw new Error(`invalid unpricedModels entry ${JSON.stringify(item)}`);
         }
         const unit = item.tokens === 1 ? "token" : "tokens";
-        lines.push(`No API price for ${item.model} (${formatWhole(item.tokens)} ${unit}): not in API value.`);
+        lines.push(`No API price for ${item.model} (${tokens(item.tokens)} ${unit}): not in API value.`);
       }
     }
   } else if (Array.isArray(notes)) {
@@ -533,13 +531,14 @@ function renderNotes(token, notes, warnings) {
   }
 }
 
-function makeAmount(currency) {
+function makeAmount(defaultCurrency) {
   return function amount(value, options) {
     const opts = isObject(options)
       ? options
       : typeof options === "string"
         ? { reason: options }
         : {};
+    const currency = typeof opts.currency === "string" ? opts.currency : defaultCurrency;
     if (value === null || value === undefined) {
       const node = h("span", { text: "—" });
       const reason =
@@ -594,7 +593,7 @@ function makeMoneyBar(currency) {
       }
       extraScale = opts.extraScale;
     }
-    const fmt = (v) => amountText(v, currency);
+    const fmt = (v) => amountTip(v, currency);
     const tipParts = [`Paid ${fmt(paid)}`];
     if (used > 0) tipParts.push(`Used ${fmt(used)}`);
     if (expired > 0) tipParts.push(`Expired ${fmt(expired)}`);

@@ -4,7 +4,6 @@
 
 import {
   WEEKDAYS,
-  amountNode,
   clear,
   dateTimeText,
   emptyLine,
@@ -279,7 +278,7 @@ function buildTiles(data, env) {
     const perWeekNode =
       fig.api.apiCurrency === env.currency
         ? env.amount(perWeek)
-        : amountNode(perWeek, fig.api.apiCurrency);
+        : env.amount(perWeek, { currency: fig.api.apiCurrency });
     const prefix = fig.api.apiPartial ? "≥ " : "";
     const subProps =
       fig.api.apiPartial && fig.api.apiMissing
@@ -321,7 +320,7 @@ function buildHeatCard(data, env) {
     const name = WEEKDAYS[day];
     if (value === null) {
       return {
-        text: "–",
+        text: "—",
         tip: `${name} | this weekday has not begun in this range`,
       };
     }
@@ -403,7 +402,7 @@ function buildLast7Strip(hostRow) {
         h("i", {
           class: part.cls,
           style: { width: `${(part.hours / total) * 100}%` },
-          title: `${hostRow.host}: ${part.hours} h ${part.label}`,
+          title: `${hostRow.host}: ${hoursText(part.hours, { upTo: "h" })} ${part.label}`,
         })
       );
     }

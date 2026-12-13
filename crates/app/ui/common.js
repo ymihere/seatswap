@@ -930,7 +930,7 @@ function accountName(views, id, className) {
 // `bySubscription` list, each as wide as its percent and in its subscription's
 // colour (`accountView` and `isColor`; the muted colour for an id the chips do
 // not know). The `null` part is work without a known subscription: grey and
-// striped, named "unknown account". `tip(name, percent)` gives each part its
+// striped, named "account not known". `tip(name, percent)` gives each part its
 // title. A part that is not `[string|null, finite number >= 0]` is an error.
 function subscriptionSplit(parts, views, tip) {
   if (!Array.isArray(parts)) {
@@ -957,7 +957,7 @@ function subscriptionSplit(parts, views, tip) {
       );
     }
     const unknown = id === null;
-    const name = unknown ? "unknown account" : accountNameText(views, id);
+    const name = unknown ? "account not known" : accountNameText(views, id);
     const view = unknown ? null : accountView(views, id);
     const color = view && isColor(view.color) ? view.color : "var(--muted)";
     const title = tip(name, percent);

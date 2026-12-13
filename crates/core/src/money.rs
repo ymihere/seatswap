@@ -709,7 +709,7 @@ fn monthly_credits() -> LimitKind {
 
 /// Whether a window or limit kind is Ollama's month. The one rule the month
 /// windows and the week windows are told apart by.
-fn is_month_kind(kind: &LimitKind) -> bool {
+pub(crate) fn is_month_kind(kind: &LimitKind) -> bool {
     matches!(kind, LimitKind::Other(name) if name == "monthly_credits")
 }
 

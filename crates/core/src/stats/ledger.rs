@@ -8,9 +8,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use chrono::{DateTime, Duration, Months, TimeZone, Utc};
 use serde::Serialize;
 
-use crate::api::LimitKind;
 use crate::history::AccountRef;
-use crate::money::{split, week_price, Company, PaidPeriod, PeriodWindow, Split, Use, Valuer};
+use crate::money::{
+    is_month_kind, split, week_price, Company, PaidPeriod, PeriodWindow, Split, Use, Valuer,
+};
 
 use super::{
     account_chosen, account_id, account_position, next_week_start, week_start, Ctx, Query,
@@ -102,10 +103,6 @@ pub struct Ledger {
     pub without_price: Vec<String>,
     pub never_read: Vec<String>,
     subscriptions: Vec<String>,
-}
-
-fn is_month_kind(kind: &LimitKind) -> bool {
-    matches!(kind, LimitKind::Other(name) if name == "monthly_credits")
 }
 
 struct Subject {
@@ -1186,5 +1183,45 @@ mod tests {
         // Host filter does filter token records, leaving money intact.
         assert!(!book_all.records.is_empty());
         assert!(book_one.records.is_empty());
+    }
+
+    #[test]
+    fn an_uncertain_window_marks_its_ledger_cell() {
+        let tiny = tiny();
+        tiny.history
+            .append(&WindowRecord {
+                account: tiny.lb_ref(),
+                k: LimitKind::WeeklyAll,
+                m: None,
+                start: Some(utc("2026-10-19T17:00:00Z")),
+                end: utc("2026-10-26T17:00:00Z"),
+                final_percent: 60.0,
+                lost: Some(40.0),
+                last_sample: utc("2026-10-26T10:00:00Z"),
+                plan: Some("Max".to_string()),
+                uncertain: true,
+                reset: false,
+                from: None,
+            })
+            .unwrap();
+        let q = Query {
+            range: RangeKey::Weeks5,
+            accounts: Vec::new(),
+            host: None,
+        };
+        let book = Book::load(&tiny.ctx(), &q, Needs::default()).unwrap();
+        let cell = book
+            .ledger
+            .cell(&tiny.lb().id, utc("2026-10-19T00:00:00Z"))
+            .expect("cell for 19 Oct");
+        assert!(
+            cell.uncertain,
+            "uncertain window propagates to Cell.uncertain"
+        );
+        let certain = book
+            .ledger
+            .cell(&tiny.lb().id, utc("2026-11-02T00:00:00Z"))
+            .expect("certain cell for 2 Nov");
+        assert!(!certain.uncertain);
     }
 }

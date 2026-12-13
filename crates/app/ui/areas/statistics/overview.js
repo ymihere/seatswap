@@ -351,7 +351,11 @@ function buildWeekDetail(week, env) {
           chip,
           h("span", { class: "stats-ov-tag stats-ov-tag-warn", text: "not read" }),
           h("span", { class: "stats-ov-num" }, [priceNode]),
-          h("span", { class: "stats-ov-num stats-ov-muted", text: "–" }),
+          h("span", {
+            class: "stats-ov-num stats-ov-muted",
+            text: "—",
+            title: "usage was not read; neither used nor expired",
+          }),
         ])
       );
       continue;
@@ -424,11 +428,12 @@ function buildWeekDetail(week, env) {
       const fill = h("i");
       fill.style.width = `${share.toFixed(2)}%`;
       fill.style.background = color;
+      const shareLabel = `${Math.round(share)} % of this week's API value`;
       projList.appendChild(
-        h("div", { class: "stats-ov-dproj" }, [
+        h("div", { class: "stats-ov-dproj", title: `${name} · ${shareLabel}` }, [
           h("span", { class: "stats-ov-dproj-name", text: name, title: name }),
           h("span", { class: "stats-ov-dproj-bar" }, [fill]),
-          h("span", { class: "stats-ov-num", text: `${Math.round(share)} %` }),
+          h("span", { class: "stats-ov-num", text: `${Math.round(share)} %`, title: shareLabel }),
         ])
       );
     });
@@ -462,6 +467,9 @@ function buildWeekDetail(week, env) {
     ]),
   ]);
 
+  const bySubLabel = hasCurrency(env.currency)
+    ? `By subscription · money in ${env.currency}`
+    : "By subscription";
   const head = h("div", { class: "stats-ov-dsub-head" }, [
     h("span"),
     h("span"),
@@ -477,10 +485,13 @@ function buildWeekDetail(week, env) {
     ]),
     h("div", { class: "stats-ov-dbody" }, [
       kpis,
-      h("div", { class: "stats-ov-section-lab", text: "By subscription" }),
+      h("div", { class: "stats-ov-section-lab", text: bySubLabel }),
       ...(week.cells.length > 0 ? [head] : []),
       subList,
-      h("div", { class: "stats-ov-section-lab", text: "Where the work went" }),
+      h("div", {
+        class: "stats-ov-section-lab",
+        text: "Where the work went · share of API value",
+      }),
       projList,
       footer,
     ]),

@@ -51,6 +51,7 @@ pub enum StatsError {
 pub(crate) use crate::history::keep_warnings;
 
 /// Add `next` to a value that may not exist yet, through [`Values::sum`].
+#[cfg(test)]
 pub(crate) fn add_opt_value(current: &mut Option<Values>, next: &Values) {
     let sum = match current {
         Some(current) => Values::sum(&[current, next]),
@@ -2012,5 +2013,15 @@ pub(crate) mod tests {
                 .local_minus_utc(),
             3600
         );
+    }
+
+    #[test]
+    fn money_text_formats_amounts_as_the_pages_do() {
+        assert_eq!(money_text(0.0, "EUR"), "0.00 EUR");
+        assert_eq!(money_text(8.31, "EUR"), "8.31 EUR");
+        assert_eq!(money_text(9.99, "EUR"), "9.99 EUR");
+        assert_eq!(money_text(19.4, "EUR"), "19 EUR");
+        assert_eq!(money_text(1204.2, "EUR"), "1,204 EUR");
+        assert_eq!(money_text(42.0, "USD"), "42 USD");
     }
 }

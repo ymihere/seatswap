@@ -21,8 +21,8 @@ use super::activity::BigSession;
 use super::book::{Book, Booked, Needs};
 use super::ledger::Notes;
 use super::{
-    account_abbr, account_chosen, account_id, account_position, add_opt_value, full_half,
-    join_names, local_hour_start, money_text, percent_text, priced_api, range_of, record_chosen,
+    account_abbr, account_chosen, account_id, account_position, full_half, join_names,
+    local_hour_start, money_text, percent_text, priced_api, range_of, record_chosen,
     subscription_shares, Ctx, Query, StatsError,
 };
 
@@ -254,7 +254,7 @@ fn projects_page_from<Tz: TimeZone + Copy>(book: &Book<Tz>) -> Result<ProjectsPa
             .or_default()
             .push(key.clone());
     }
-    let mut orgs: Vec<OrgRow> = Vec::new();
+    let mut orgs: Vec<OrgRow<'_>> = Vec::new();
     for (identity, members) in org_members {
         let mut org_bucket = Bucket::default();
         for member in &members {
@@ -268,6 +268,7 @@ fn projects_page_from<Tz: TimeZone + Copy>(book: &Book<Tz>) -> Result<ProjectsPa
             identity,
             members,
             sums: org_sums,
+            records: org_bucket.records,
         });
     }
     orgs.sort_by(|a, b| {
@@ -314,11 +315,18 @@ fn projects_page_from<Tz: TimeZone + Copy>(book: &Book<Tz>) -> Result<ProjectsPa
 
     let currency = ctx.settings.currency.as_deref().map(str::to_string);
 
+    let sub_index: BTreeMap<&AccountRef, usize> = chosen_subscriptions
+        .iter()
+        .enumerate()
+        .map(|(i, sub)| (sub, i))
+        .collect();
+
     let mut nodes = Vec::new();
     let mut matrix_orgs = Vec::new();
     let mut cells = Vec::new();
     let mut row_totals = Vec::new();
-    let mut column_values: Vec<Option<Values>> = vec![None; chosen_subscriptions.len()];
+    let mut column_records: Vec<Vec<&Booked>> = vec![Vec::new(); chosen_subscriptions.len()];
+    let mut all_matrix_records: Vec<&Booked> = Vec::new();
     let mut sentences = Vec::new();
     for org in &orgs {
         let org_accounts = match &org.identity {
@@ -350,14 +358,20 @@ fn projects_page_from<Tz: TimeZone + Copy>(book: &Book<Tz>) -> Result<ProjectsPa
         ));
         matrix_orgs.push(org.name.clone());
         cells.push(org_cells(org, &chosen_subscriptions));
-        let mut row_parts: Vec<&Values> = Vec::new();
-        for (column, subscription) in chosen_subscriptions.iter().enumerate() {
-            if let Some(values) = org.sums.by_subscription.get(&Some(subscription.clone())) {
-                row_parts.push(values);
-                add_opt_value(&mut column_values[column], values);
+        // Compute matrix row, column and total values directly via `bucket_values`
+        // so unpriced models (R6 / Review Focus 4) are excluded from API sums
+        // without turning any sum into `apiPartial: true` ("≥").
+        let mut row_records: Vec<&Booked> = Vec::new();
+        for &booked in &org.records {
+            if let Some(sub) = &booked.valued.account {
+                if let Some(&column) = sub_index.get(sub) {
+                    row_records.push(booked);
+                    column_records[column].push(booked);
+                    all_matrix_records.push(booked);
+                }
             }
         }
-        row_totals.push(Values::sum(&row_parts));
+        row_totals.push(bucket_values(book, &row_records));
         sentences.extend(org_sentences(ctx, org, &orgs, currency.as_deref()));
 
         let mut members = org.members.clone();
@@ -411,14 +425,11 @@ fn projects_page_from<Tz: TimeZone + Copy>(book: &Book<Tz>) -> Result<ProjectsPa
         }
     }
 
-    let column_totals: Vec<Values> = column_values
-        .into_iter()
-        .map(|values| values.unwrap_or_else(|| Values::sum(&[])))
+    let column_totals: Vec<Values> = column_records
+        .iter()
+        .map(|records| bucket_values(book, records))
         .collect();
-    let matrix_total = {
-        let parts: Vec<&Values> = row_totals.iter().collect();
-        Values::sum(&parts)
-    };
+    let matrix_total = bucket_values(book, &all_matrix_records);
 
     let outside = outside_lines(book);
     let total = ProjectTotal {
@@ -1008,11 +1019,12 @@ impl Sums {
 }
 
 /// One organization of the tree, with its projects and their sums.
-struct OrgRow {
+struct OrgRow<'a> {
     identity: Option<String>,
     name: String,
     members: Vec<ProjectId>,
     sums: Sums,
+    records: Vec<&'a Booked>,
 }
 
 /// What a node row is, before its numbers are added.
@@ -2102,8 +2114,9 @@ mod tests {
         );
     }
 
-    /// R4: the note names the work whose account was taken from the usage
-    /// readings, with the tokens written as the other notes write them.
+    /// A Claude record written while no live event was recorded still gets its
+    /// account from the surrounding usage readings (G-1), so no unknown-account
+    /// slice appears on the project node.
     #[test]
     fn work_from_the_readings_is_named_in_the_notes() {
         let tiny = tiny();
@@ -2577,6 +2590,7 @@ mod tests {
             name: "acme".to_string(),
             members: Vec::new(),
             sums,
+            records: Vec::new(),
         };
         let mut sam_sums = Sums {
             tokens: Tokens::default(),
@@ -2593,6 +2607,7 @@ mod tests {
             name: "sam".to_string(),
             members: Vec::new(),
             sums: sam_sums,
+            records: Vec::new(),
         };
 
         let orgs = vec![acme, sam];
@@ -3071,5 +3086,88 @@ mod tests {
         assert_eq!(detail.folders[1].1, 5_000_000);
         assert_eq!(detail.folders[2].0, "cli");
         assert_eq!(detail.folders[2].1, 4_000_000);
+    }
+
+    /// R6 / Review Focus 4: an unpriced model (`qwen-local`) alongside priced
+    /// work in another subscription/organization must never turn `matrix.total`,
+    /// `matrix.row_totals` or `matrix.column_totals` into `api_partial: true`.
+    #[test]
+    fn an_unpriced_model_does_not_make_matrix_totals_partial() {
+        let mut tiny = tiny();
+        let oa = crate::history::AccountRef {
+            acc: "oa-matrix-r6".to_string(),
+            org: "codex".to_string(),
+        };
+        tiny.provider_subscriptions
+            .push(crate::store::ProviderSubscription {
+                account: oa.clone(),
+                label: "OpenAI".to_string(),
+                abbr: "OA".to_string(),
+                color: "#db2777".to_string(),
+                plan: Some("Plus".to_string()),
+                price: Some(23.0),
+                price_currency: Some("EUR".to_string()),
+            });
+        // Priced OpenAI record in atlas + unpriced local-model record in notes.
+        tiny.prices.take(
+            std::collections::BTreeMap::from([(
+                "openai/gpt-6".to_string(),
+                crate::money::ModelPrice {
+                    input: 1.0,
+                    output: 10.0,
+                    cache_write: 0.0,
+                    cache_read: 0.1,
+                    tiered: false,
+                },
+            )]),
+            utc("2026-10-01T00:00:00Z"),
+        );
+        tiny.history
+            .append_many(&[
+                record(
+                    "2026-11-10T10:00:00Z",
+                    "oa-priced",
+                    "/home/sam/projects/atlas/engine",
+                    atlas(),
+                    "gpt-6",
+                    100_000,
+                ),
+                record(
+                    "2026-11-10T11:00:00Z",
+                    "oa-unpriced",
+                    "/home/sam/notes",
+                    ProjectKey::Folder("notes".to_string()),
+                    "qwen-local",
+                    2,
+                ),
+            ])
+            .unwrap();
+        let (projects, _) = crate::projects::load(&tiny.history, &tiny.accounts).unwrap();
+        let mut ctx = tiny.ctx();
+        ctx.projects = &projects;
+
+        let page = projects_page_in(&ctx, &two_weeks(), &all()).unwrap();
+        assert!(
+            !page.matrix.total.api_partial,
+            "matrix.total must not be partial due to qwen-local: {:?}",
+            page.matrix.total
+        );
+        for (i, row) in page.matrix.row_totals.iter().enumerate() {
+            assert!(
+                !row.api_partial,
+                "matrix.row_totals[{i}] must not be partial: {row:?}"
+            );
+        }
+        for (i, col) in page.matrix.column_totals.iter().enumerate() {
+            assert!(
+                !col.api_partial,
+                "matrix.column_totals[{i}] must not be partial: {col:?}"
+            );
+        }
+        assert!(page
+            .notes
+            .unpriced_models
+            .iter()
+            .any(|m| m.model == "qwen-local" && m.tokens == 2));
     }
 }

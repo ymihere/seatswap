@@ -537,7 +537,7 @@
         "subscriptionPartial": false
       },
       {
-        "api": 96.25999999999999,
+        "api": 96.26,
         "apiCurrency": "EUR",
         "apiMissing": null,
         "apiPartial": false,
@@ -549,8 +549,8 @@
       {
         "api": 12.3,
         "apiCurrency": "EUR",
-        "apiMissing": "no price for qwen-local",
-        "apiPartial": true,
+        "apiMissing": null,
+        "apiPartial": false,
         "subscription": 17.0,
         "currency": "EUR",
         "subscriptionMissing": null,
@@ -580,19 +580,19 @@
       },
       {
         "api": 0.0,
-        "apiCurrency": null,
+        "apiCurrency": "EUR",
         "apiMissing": null,
         "apiPartial": false,
         "subscription": 0.0,
-        "currency": null,
+        "currency": "EUR",
         "subscriptionMissing": null,
         "subscriptionPartial": false
       },
       {
         "api": 17.1,
         "apiCurrency": "EUR",
-        "apiMissing": "no price for qwen-local",
-        "apiPartial": true,
+        "apiMissing": null,
+        "apiPartial": false,
         "subscription": 2.123076923076923,
         "currency": "EUR",
         "subscriptionMissing": null,
@@ -610,11 +610,11 @@
       },
       {
         "api": 0.0,
-        "apiCurrency": null,
+        "apiCurrency": "EUR",
         "apiMissing": null,
         "apiPartial": false,
         "subscription": 0.0,
-        "currency": null,
+        "currency": "EUR",
         "subscriptionMissing": null,
         "subscriptionPartial": false
       }
@@ -622,8 +622,8 @@
     "total": {
       "api": 628.3299999999999,
       "apiCurrency": "EUR",
-      "apiMissing": "no price for qwen-local",
-      "apiPartial": true,
+      "apiMissing": null,
+      "apiPartial": false,
       "subscription": 280.2615384615385,
       "currency": "EUR",
       "subscriptionMissing": null,

@@ -1970,8 +1970,8 @@ to the cent.
   not-read month booked to the week of `A.end + k months`; after the last finished month L with no
   running one, every `k ≥ 1` with `L.end + k months ≤ now`. A stored subscription with a price and
   no window at all is **never read**: it has no cell and is named in the shared notes
-  (`{AB} has a price and no usage reading yet: it is not in Paid.`). A cell without a price has no
-  money; its subscription is named in the notes (`No price for {AB}: it is not in the money.`) and
+  (`{LB} has a price and no usage reading yet: it is not in Paid.`). A cell without a price has no
+  money; its subscription is named in the notes (`No price for {LB}: it is not in the money.`) and
   left out of every money sum.
 - **A record's money and what lies outside the projects.** A token record belongs to the paid period
   that holds its window; its money is its share by API value in USD of **its period's Used**:
@@ -2012,10 +2012,10 @@ to the cent.
   scroll inside the card. The range *This week* shows this same page with one row.
 - **What stands out**: at most five sentences, built in Rust, each shown only while its condition
   holds:
-  1. Expired above 0: `Of {x} expired, {a} was {AB}'s and {b} {AC}'s.`
+  1. Expired above 0: `Of {x} expired, {a} was {LB}'s and {b} {AC}'s.`
   2. Any Claude subscription with money: `The {n} Claude subscriptions were used to {p} %: {x} expired.`
   3. Blocked above 3 minutes: `Blocked {h}. {h2} of it in the week of {date}.`
-  4. Extra above 0: `{n} weeks above 100 % gave {x} of extra use: {AB} in the week of {date}, …`
+  4. Extra above 0: `{n} weeks above 100 % gave {x} of extra use: {LB} in the week of {date}, …`
   5. Not read above 0: `{OA}'s usage was not read in {n} weeks: {x} is neither used nor expired.`
 - **The selected week** (right, defaulting to the newest finished week, or the running week when
   none has finished): Paid, Used, Expired; **By subscription** (chip, bar, `% of its limit` with

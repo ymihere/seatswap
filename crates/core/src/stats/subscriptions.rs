@@ -7,10 +7,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use serde::Serialize;
 
-use crate::api::LimitKind;
 use crate::history::{AccountRef, Event, EventKind, Hosted, Range, Sample, WindowRecord};
 use crate::live_sessions::Values;
-use crate::money::{valued_kind, Company, PaidPeriod, Split, Valuer};
+use crate::money::{is_month_kind, valued_kind, Company, PaidPeriod, Split, Valuer};
 
 use super::book::{Book, Booked, Needs};
 use super::ledger::{Cell, Notes};
@@ -102,10 +101,6 @@ struct SubSubject {
     id: String,
     company: Company,
     stored: bool,
-}
-
-fn is_month_kind(kind: &LimitKind) -> bool {
-    matches!(kind, LimitKind::Other(name) if name == "monthly_credits")
 }
 
 fn compute_times_paid(api: &Values, money: Option<Split>, currency: Option<&str>) -> Option<f64> {
@@ -306,7 +301,7 @@ fn subscriptions_from<Tz: TimeZone + Copy>(
         let plan = own_claude_periods
             .iter()
             .rev()
-            .find(|period| period.from <= ctx.now)
+            .find(|period| period.from <= book.range.to)
             .and_then(|period| period.plan.clone())
             .or_else(|| {
                 stored_account(ctx, &subject.account)
@@ -1223,5 +1218,47 @@ mod tests {
         let ac = page.rows.iter().find(|r| r.id == tiny.ac().id).unwrap();
         assert_eq!(ac.plan.as_deref(), Some("Max 20x"));
         assert_eq!(ac.plan_note.as_deref(), Some("Max 5x until 10 Nov"));
+    }
+
+    #[test]
+    fn a_partial_or_other_currency_api_value_gives_no_times_paid() {
+        let mut tiny = tiny();
+        // Drop FX rates so API values stay in USD while Paid is in EUR:
+        // currency mismatch must return times_paid = None on both row and total.
+        tiny.fx.points.clear();
+        let q = Query {
+            range: RangeKey::Weeks5,
+            accounts: Vec::new(),
+            host: None,
+        };
+        let page = subscriptions_page(&tiny.ctx(), &q).unwrap();
+        let lb = page.rows.iter().find(|r| r.id == tiny.lb().id).unwrap();
+        assert_eq!(
+            lb.api.as_ref().and_then(|v| v.api_currency.as_deref()),
+            Some("USD")
+        );
+        assert_eq!(lb.times_paid, None);
+        assert_eq!(page.total.times_paid, None);
+
+        // Partial API value in the same currency must also return times_paid = None.
+        let partial_api = Values {
+            api: Some(120.0),
+            api_currency: Some("EUR".to_string()),
+            api_missing: Some("dollar rate missing for a day".to_string()),
+            api_partial: true,
+            subscription: None,
+            currency: Some("EUR".to_string()),
+            subscription_missing: None,
+            subscription_partial: false,
+        };
+        let split = Split {
+            paid: 40.0,
+            used: 40.0,
+            ..Split::default()
+        };
+        assert_eq!(
+            compute_times_paid(&partial_api, Some(split), Some("EUR")),
+            None
+        );
     }
 }
