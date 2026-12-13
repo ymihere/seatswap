@@ -780,6 +780,7 @@ pub(crate) fn blocked_by_week<Tz: TimeZone + Copy>(
 
 /// The blocked hours of `spans` per local weekday: delegates to
 /// [`blocked::blocked_by_weekday`] until X-1 removes the old callers.
+#[allow(dead_code)] // removed in X-1
 pub(crate) fn blocked_by_weekday<Tz: TimeZone + Copy>(
     spans: &[BlockedSpan],
     rhythm: &Rhythm,
@@ -2639,27 +2640,25 @@ pub(crate) mod tests {
             to: utc("2026-03-30T22:00:00Z"),
         };
         let ctx = ctx_with(&tiny, SummerZone);
-        let page = activity::rhythm_in(&ctx, &range, &all()).expect("the Rhythm page");
+        let page = activity::activity_in(&ctx, &range, &all()).expect("the Activity page");
 
         assert!(close(page.heat[9], 500_000.0), "heat 9: {}", page.heat[9]);
         assert!(close(page.heat[8], 0.0), "heat 8: {}", page.heat[8]);
         assert!(
-            close(
-                page.per_day[0].working_hours.expect("one whole Monday"),
-                1.0
-            ),
-            "Monday: {:?}",
-            page.per_day[0].working_hours
+            page.blocked_by_weekday[0].is_some(),
+            "Monday has begun in the range: {:?}",
+            page.blocked_by_weekday[0]
         );
-        // The same record with the range ending at 12:00 UTC: Monday 30 March
-        // has not ended there (it ends at 22:00 UTC), so its average is `None`,
-        // never 0.
-        let mid_day = Range {
-            from: utc("2026-03-23T00:00:00Z"),
+        // A range inside a single day (Monday 30 March 00:00..14:00 local +02:00):
+        // Monday has begun, Tuesday has not.
+        let one_day = Range {
+            from: utc("2026-03-29T22:00:00Z"),
             to: utc("2026-03-30T12:00:00Z"),
         };
-        let mid_day_page = activity::rhythm_in(&ctx, &mid_day, &all()).expect("the Rhythm page");
-        assert_eq!(mid_day_page.per_day[0].working_hours, None);
+        let one_day_page =
+            activity::activity_in(&ctx, &one_day, &all()).expect("the Activity page");
+        assert!(one_day_page.blocked_by_weekday[0].is_some());
+        assert_eq!(one_day_page.blocked_by_weekday[1], None);
     }
 
     /// Every column of a range across the change starts at Monday 00:00 local:
