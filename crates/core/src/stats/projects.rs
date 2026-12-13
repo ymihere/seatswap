@@ -1,7 +1,7 @@
-//! The Projects page (spec §3.6): the tree of organizations, projects and
-//! folders, the organization × subscription matrix with its sentences, the
-//! tokens per percent of each account, and one project's detail. Everything
-//! here only reads.
+//! The Projects page (R5, R10, R13 Projects): the tree of organizations,
+//! projects and folders, the lines outside, the total row, the organization ×
+//! subscription matrix with its sentences, and one project's detail. Reads
+//! only from [`super::book::Book`] (R15).
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
@@ -9,19 +9,21 @@ use std::collections::{BTreeMap, BTreeSet};
 use chrono::{DateTime, NaiveDate, TimeZone, Utc};
 use serde::Serialize;
 
-use crate::history::{AccountRef, Hosted, Hosts, Range, TokenRecord};
-use crate::live_sessions::Values;
-use crate::money::{usd_rate, Company, Fx, Missing, Valuer};
+use crate::history::{AccountRef, Range, SessionRecord};
+use crate::live_sessions::{most_output, session_label, Values};
+use crate::money::{usd_rate, Company, Fx, Missing, Valued};
 use crate::project::ProjectKey;
 use crate::projects::{Project, ProjectId};
-use crate::store::{Account, Settings};
+use crate::store::Settings;
 use crate::transcripts::Tokens;
 
+use super::activity::BigSession;
+use super::book::{Book, Booked, Needs};
+use super::ledger::Notes;
 use super::{
-    account_abbr, account_chosen, account_id, account_weeks_valued, add_opt_value, add_value,
-    full_half, join_names, keep_warnings, money_text, output_by_account_week, percent_text,
-    priced_api, range_of, record_chosen, subscription_shares, thousands, week_start, windows_span,
-    Ctx, Query, StatsError,
+    account_abbr, account_chosen, account_id, account_position, add_opt_value, full_half,
+    join_names, local_hour_start, money_text, percent_text, priced_api, range_of, record_chosen,
+    subscription_shares, Ctx, Query, StatsError,
 };
 
 /// The level of a row of the tree.
@@ -50,21 +52,44 @@ pub struct Node {
     /// when the node has no priced API value or the page's total has none (an
     /// unknown share is not a measured zero), or when the page's total is zero.
     pub share: Option<f64>,
-    /// The two values of the node's records, built with [`Values::of`]: a
-    /// missing half names its reason, and the API half names its currency.
+    /// The two values of the node's records: API value from `in_range` records
+    /// (R6, excluding `Missing::NoPrice`) and subscription money from
+    /// `cell_in_range` records (R5).
     pub values: Values,
     /// Each subscription's share of this node's API value, in %, largest first;
-    /// ties in the chips' order ([`account_position`]). The id is a stored
-    /// Claude account's id ([`account_id`]) or a provider subscription's
-    /// `account.acc`; `None` is work without a known subscription (a Claude
-    /// record without an account, a provider record without a named
-    /// subscription). A share of an API value counts the priced work only
-    /// ([`priced_api`]): it divides a subscription's known API part by the
-    /// node's known API part, so a part without a price is left out. Empty when
-    /// the node has no priced API value or it is 0.
+    /// ties in the chips' order ([`account_position`]). `None` is work without
+    /// a known subscription. Counts priced work only ([`priced_api`]).
     pub by_subscription: Vec<(Option<String>, f64)>,
-    /// The distinct sessions of the node's records.
+    /// Distinct `(host, session)` pairs of the node's `in_range` records (R10).
     pub sessions: u32,
+}
+
+/// The total row `All work` under the tree (R13 Projects, P-1).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectTotal {
+    pub tokens_out: u64,
+    pub used: f64,
+    pub api: Values,
+    pub sessions: u32,
+}
+
+/// Why a slice of Used money is carried by no shown project record (R5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum OutsideKind {
+    NotRecorded,
+    NoRecord,
+    OtherHosts,
+}
+
+/// One line outside the projects tree, per subscription and reason (R5, P-1).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Outside {
+    pub kind: OutsideKind,
+    pub subscription: String,
+    pub money: f64,
 }
 
 /// The Projects page of one range.
@@ -75,22 +100,14 @@ pub struct ProjectsPage {
     /// organization.
     pub nodes: Vec<Node>,
     pub matrix: Matrix,
-    /// The output tokens per percent of a finished account week, per chosen
-    /// account; an account without a finished week of the range is left out.
-    pub tokens_per_percent: Vec<(String, f64)>,
-    /// The tokens of the Claude records whose account is unknown; a record of
-    /// another provider belongs to its provider subscription and is not
-    /// counted here.
-    pub unknown_account_tokens: Tokens,
-    /// The distinct models whose API value is missing because they have no
-    /// price, sorted.
-    pub without_price: Vec<String>,
-    /// What the page says is not in the tree, in the order the plan gives it.
-    pub notes: Vec<String>,
-    /// The dollar rate the page's API values are converted with, as
-    /// `{ "value": 0.9048, "date": "2026-11-13", "currency": "EUR",
-    /// "varies": false }`; `null` when the API values are already in USD or no
-    /// rate of the settings' currency exists.
+    pub total: ProjectTotal,
+    /// Used money not carried by any shown project record (R5).
+    pub outside: Vec<Outside>,
+    /// Shared notes block (R4, R6).
+    pub notes: Notes,
+    /// The dollar rate the page's API values are converted with; `null` when
+    /// the API values are already in USD or no rate of the settings' currency
+    /// exists.
     pub usd_rate: Option<UsdRate>,
 }
 
@@ -104,11 +121,9 @@ pub struct UsdRate {
     /// The day the looked-up rate is from.
     pub date: Option<NaiveDate>,
     /// The currency the rate converts into: the settings' currency the rate is
-    /// for. The page writes this one, never another view's currency.
+    /// for.
     pub currency: String,
-    /// Whether the rate of the range's days is not one value all along: the
-    /// valuer converts each record at its own day's rate, so the page says
-    /// "each day's rate" when this is true.
+    /// Whether the rate of the range's days is not one value all along.
     pub varies: bool,
 }
 
@@ -119,27 +134,24 @@ pub struct Matrix {
     /// The organizations' shown names, in the tree's order.
     pub orgs: Vec<String>,
     /// The chosen Claude accounts in [`Ctx::accounts`]' order, then the chosen
-    /// provider subscriptions in the chips' order (stored order), with the ids
-    /// [`Node::by_subscription`] writes.
+    /// provider subscriptions in the chips' order, plus any removed
+    /// subscription with `cell_in_range` records in an organization.
     pub subscriptions: Vec<String>,
-    /// The subscription value per organization and subscription:
-    /// `cells[org][subscription]`; `None` when a record of it has no subscription
-    /// value (a provider subscription without a price), and a measured
-    /// `Some(0.0)` when it has no record there.
+    /// The R5 subscription value per organization and subscription:
+    /// `cells[org][subscription]`; `None` when a record of it has no
+    /// subscription value (e.g. an unpriced subscription), and `Some(0.0)`
+    /// when it has no `cell_in_range` record there.
     pub cells: Vec<Vec<Option<f64>>>,
-    /// Each organization's cells added up over the subscriptions, as the
-    /// [`Values::sum`] of their records: `row_totals[org]`. A cell without a
-    /// value makes the sum partial (R3), never unknown.
+    /// Each organization's cells added up over the subscriptions.
     pub row_totals: Vec<Values>,
-    /// Each subscription's cells added up over the organizations:
-    /// `column_totals[subscription]`.
+    /// Each subscription's cells added up over the organizations.
     pub column_totals: Vec<Values>,
     /// Every cell added up.
     pub total: Values,
     pub sentences: Vec<String>,
 }
 
-/// One project, all of its records of the range, independent of the host.
+/// One project, its records in the range (and its R5 money).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectDetail {
@@ -148,26 +160,29 @@ pub struct ProjectDetail {
     /// The agent answers as a share of all answers, in %; 0 when the records
     /// have no answers.
     pub agent_share: f64,
-    /// Each host's share of the project's API value, in %, largest first; a
-    /// share of an API value counts the priced work only, like a node's share.
-    pub hosts: Vec<(String, f64)>,
-    /// The two values of the project's records, built with [`Values::of`].
+    /// The two values of the project's records (API from `in_range` per R6,
+    /// subscription money from `cell_in_range` per R5).
     pub values: Values,
     /// Each subscription's share of the project's API value, in %, by the same
     /// rule as [`Node::by_subscription`].
     pub by_subscription: Vec<(Option<String>, f64)>,
+    /// Each subscription's R5 subscription money in this project, in the same
+    /// order as [`ProjectDetail::by_subscription`]; `None` for account not
+    /// known or an unpriced subscription.
+    pub by_subscription_money: Vec<(Option<String>, Option<f64>)>,
     /// The project's API value as a share of the page's API value, in %; `None`
-    /// when the project has no priced API value or the page's total has none (an
-    /// unknown share is not a measured zero), or when the page's total is zero.
+    /// when the project has no priced API value or the page's total has none,
+    /// or when the page's total is zero.
     pub share: Option<f64>,
-    /// The output tokens per calendar week and model, weeks oldest first and
-    /// models by tokens.
-    pub weekly_by_model: WeeklyByModel,
+    /// Distinct `(host, session)` pairs of the project's `in_range` records (R10).
     pub sessions: u32,
+    /// Up to four largest sessions by output tokens, with `workedHours` counted
+    /// by R9 (hours with output tokens).
+    pub largest: Vec<BigSession>,
+    /// Up to three folders by output tokens (`(folder, out_tokens, values)`),
+    /// empty when the project has only one folder.
+    pub folders: Vec<(String, u64, Values)>,
 }
-
-/// The output tokens per calendar week and model.
-type WeeklyByModel = Vec<(DateTime<Utc>, Vec<(String, u64)>)>;
 
 /// The Projects page of the range the query names.
 pub fn projects_page<Tz: TimeZone + Copy>(
@@ -185,58 +200,51 @@ pub(crate) fn projects_page_in<Tz: TimeZone + Copy>(
     range: &Range,
     q: &Query,
 ) -> Result<ProjectsPage, StatsError> {
-    let valuer = Valuer::build(
-        ctx.history,
+    let book = Book::load_in(
+        ctx,
         range,
-        ctx.prices,
-        ctx.fx,
-        ctx.settings,
-        ctx.accounts,
-        ctx.provider_subscriptions,
-        ctx.warnings,
-        &ctx.zone,
+        q,
+        Needs {
+            sessions: false,
+            ups: false,
+        },
     )?;
-    let weeks = account_weeks_valued(ctx, range, q, &valuer)?;
-    let read = keep_warnings(ctx.warnings, || {
-        ctx.history.read::<TokenRecord>(range, &Hosts::All)
-    })?;
+    projects_page_from(&book)
+}
 
-    // The chosen records of the range, each valued once, under the project it
-    // belongs to after the project log's joins.
-    let mut entries: Vec<Entry> = Vec::new();
+fn projects_page_from<Tz: TimeZone + Copy>(book: &Book<Tz>) -> Result<ProjectsPage, StatsError> {
+    let ctx = &book.ctx;
+    let q = &book.query;
+
+    // Group chosen records under their joined project root.
+    let mut entries: Vec<Entry<'_>> = Vec::new();
     let mut projects: BTreeMap<ProjectId, Project> = BTreeMap::new();
-    let mut sums: BTreeMap<ProjectId, Sums> = BTreeMap::new();
-    for hosted in &read.records {
-        if let Some(host) = &q.host {
-            if host != &hosted.host {
-                continue;
-            }
+    let mut buckets: BTreeMap<ProjectId, Bucket<'_>> = BTreeMap::new();
+    let mut total_sessions: BTreeSet<(&str, &str)> = BTreeSet::new();
+    for booked in &book.records {
+        if booked.in_range {
+            total_sessions.insert((booked.host.as_str(), booked.record.session.as_str()));
         }
-        let value = valuer.value(&hosted.host, &hosted.record);
-        if !record_chosen(ctx, q, &value) {
-            continue;
-        }
-        let values = Values::of(std::slice::from_ref(&value), ctx.settings, ctx.fx, ctx.now);
         let project = ctx
             .projects
-            .of(&ProjectId::of(&hosted.record.project, &hosted.host));
+            .of(&ProjectId::of(&booked.record.project, &booked.host));
         let root = project.key.clone();
         projects.entry(root.clone()).or_insert(project);
         let entry = Entry {
-            host: &hosted.host,
-            record: &hosted.record,
-            value,
-            values,
+            booked,
             root: root.clone(),
         };
-        sums.entry(root).or_default().add(&entry);
+        buckets.entry(root).or_default().add(booked);
         entries.push(entry);
     }
 
-    let page_values = {
-        let parts: Vec<&Values> = entries.iter().map(|entry| &entry.values).collect();
-        Values::sum(&parts)
-    };
+    let sums: BTreeMap<ProjectId, Sums> = buckets
+        .iter()
+        .map(|(root, bucket)| (root.clone(), bucket.finish(book)))
+        .collect();
+
+    let figures = book.figures(None);
+    let page_values = figures.api.clone();
 
     // The organizations with records, by API value, the unassigned ones last.
     let mut org_members: BTreeMap<Option<String>, Vec<ProjectId>> = BTreeMap::new();
@@ -248,12 +256,13 @@ pub(crate) fn projects_page_in<Tz: TimeZone + Copy>(
     }
     let mut orgs: Vec<OrgRow> = Vec::new();
     for (identity, members) in org_members {
-        let mut org_sums = Sums::default();
+        let mut org_bucket = Bucket::default();
         for member in &members {
-            if let Some(project_sums) = sums.get(member) {
-                org_sums.merge(project_sums);
+            if let Some(bucket) = buckets.get(member) {
+                org_bucket.extend(bucket);
             }
         }
+        let org_sums = org_bucket.finish(book);
         orgs.push(OrgRow {
             name: org_name(ctx, &identity),
             identity,
@@ -269,23 +278,40 @@ pub(crate) fn projects_page_in<Tz: TimeZone + Copy>(
             .then_with(|| a.name.cmp(&b.name))
     });
 
-    let chosen_accounts: Vec<&Account> = ctx
-        .accounts
-        .iter()
-        .filter(|account| account_chosen(ctx, q, Some(&AccountRef::of(account))))
-        .collect();
-    // The matrix's columns: the chosen Claude accounts in the stored accounts'
-    // order, then the chosen provider subscriptions in the chips' order.
-    let mut chosen_subscriptions: Vec<AccountRef> = chosen_accounts
-        .iter()
-        .map(|account| AccountRef::of(account))
-        .collect();
-    chosen_subscriptions.extend(
-        ctx.provider_subscriptions
-            .iter()
-            .filter(|subscription| account_chosen(ctx, q, Some(&subscription.account)))
-            .map(|subscription| subscription.account.clone()),
-    );
+    // The matrix's columns: chosen Claude accounts in stored order, chosen
+    // provider subscriptions in chips' order, plus any removed subscription
+    // that carries `cell_in_range` records in an organization so the matrix
+    // total always equals the level-0 nodes' money.
+    let mut seen_subs: BTreeSet<AccountRef> = BTreeSet::new();
+    let mut chosen_subscriptions: Vec<AccountRef> = Vec::new();
+    for account in ctx.accounts {
+        let reference = AccountRef::of(account);
+        if account_chosen(ctx, q, Some(&reference)) && seen_subs.insert(reference.clone()) {
+            chosen_subscriptions.push(reference);
+        }
+    }
+    for subscription in ctx.provider_subscriptions {
+        if account_chosen(ctx, q, Some(&subscription.account))
+            && seen_subs.insert(subscription.account.clone())
+        {
+            chosen_subscriptions.push(subscription.account.clone());
+        }
+    }
+    let mut extra_subs: Vec<AccountRef> = Vec::new();
+    for org in &orgs {
+        for (sub, values) in &org.sums.by_subscription {
+            let Some(sub) = sub else { continue };
+            let has_cell_money = values.subscription.is_none()
+                || values.subscription_partial
+                || values.subscription.is_some_and(|v| v > 0.0);
+            if has_cell_money && seen_subs.insert(sub.clone()) {
+                extra_subs.push(sub.clone());
+            }
+        }
+    }
+    extra_subs.sort_by_key(|a| account_id(ctx, a));
+    chosen_subscriptions.extend(extra_subs);
+
     let currency = ctx.settings.currency.as_deref().map(str::to_string);
 
     let mut nodes = Vec::new();
@@ -324,10 +350,6 @@ pub(crate) fn projects_page_in<Tz: TimeZone + Copy>(
         ));
         matrix_orgs.push(org.name.clone());
         cells.push(org_cells(org, &chosen_subscriptions));
-        // The row total is the sum of the records of its cells: every chosen
-        // subscription that has records in this organization, partial halves
-        // and their reasons kept (R3). A subscription with no record here adds
-        // nothing, the same as its measured 0 cell.
         let mut row_parts: Vec<&Values> = Vec::new();
         for (column, subscription) in chosen_subscriptions.iter().enumerate() {
             if let Some(values) = org.sums.by_subscription.get(&Some(subscription.clone())) {
@@ -359,11 +381,15 @@ pub(crate) fn projects_page_in<Tz: TimeZone + Copy>(
             ));
             let total_folders: usize = project.folders.values().map(Vec::len).sum();
             if total_folders > 1 {
-                let mut folders: BTreeMap<String, Sums> = BTreeMap::new();
+                let mut folder_buckets: BTreeMap<String, Bucket<'_>> = BTreeMap::new();
                 for entry in entries.iter().filter(|entry| entry.root == key) {
-                    let name = folder_name(project, entry.host, &entry.record.cwd);
-                    folders.entry(name).or_default().add(entry);
+                    let name = folder_name(project, &entry.booked.host, &entry.booked.record.cwd);
+                    folder_buckets.entry(name).or_default().add(entry.booked);
                 }
+                let folders: BTreeMap<String, Sums> = folder_buckets
+                    .into_iter()
+                    .map(|(name, bucket)| (name, bucket.finish(book)))
+                    .collect();
                 let mut names: Vec<String> = folders.keys().cloned().collect();
                 names.sort_by(|a, b| {
                     api_order(folders[a].api(), folders[b].api()).then_with(|| a.cmp(b))
@@ -385,127 +411,23 @@ pub(crate) fn projects_page_in<Tz: TimeZone + Copy>(
         }
     }
 
-    // The ratios divide each window by its own span, which can reach past the
-    // range; the reads that serve them cover every chosen window whole.
-    let week_span = windows_span(&weeks, range);
-    let week_tokens = keep_warnings(ctx.warnings, || {
-        ctx.history.read::<TokenRecord>(&week_span, &Hosts::All)
-    })?;
-    let mut week_records: Vec<(AccountRef, &TokenRecord)> = Vec::new();
-    for hosted in &week_tokens.records {
-        if q.host.as_ref().is_some_and(|host| host != &hosted.host) {
-            continue;
-        }
-        let value = valuer.value(&hosted.host, &hosted.record);
-        let Some(account) = value.account else {
-            continue;
-        };
-        if !account_chosen(ctx, q, Some(&account)) {
-            continue;
-        }
-        week_records.push((account, &hosted.record));
-    }
-    let output_by_week = output_by_account_week(
-        &weeks,
-        week_records
-            .iter()
-            .map(|(account, record)| (account, *record)),
-    );
-    let mut tokens_per_percent = Vec::new();
-    for account in &chosen_accounts {
-        let reference = AccountRef::of(account);
-        let account_weeks: Vec<_> = weeks
-            .iter()
-            .filter(|week| week.account == reference)
-            .collect();
-        let percent: f64 = account_weeks.iter().map(|week| week.used).sum();
-        if account_weeks.is_empty() || percent <= 0.0 {
-            continue;
-        }
-        let out: u64 = output_by_week
-            .iter()
-            .filter(|((week_account, _), _)| week_account == &reference)
-            .map(|(_, out)| *out)
-            .sum();
-        tokens_per_percent.push((account.id.clone(), out as f64 / percent));
-    }
-
-    let mut unknown_account_tokens = Tokens::default();
-    let mut readings_tokens = Tokens::default();
-    let mut has_readings = false;
-    for entry in &entries {
-        if entry.value.company == Company::Anthropic && entry.value.account.is_none() {
-            unknown_account_tokens += Tokens::from(entry.record);
-        }
-        if entry.value.account_from_readings {
-            has_readings = true;
-            readings_tokens += Tokens::from(entry.record);
-        }
-    }
-
-    let mut without_price = BTreeSet::new();
-    for entry in &entries {
-        if let Some(Missing::NoPrice { model }) = &entry.value.api_missing {
-            without_price.insert(model.clone());
-        }
-    }
-
-    let mut notes = vec![NO_TRANSCRIPT.to_string()];
-    let unknown_total = unknown_account_tokens.input
-        + unknown_account_tokens.out
-        + unknown_account_tokens.cw
-        + unknown_account_tokens.cr;
-    if unknown_total != 0 {
-        notes.push(format!(
-            "{} tokens have no known account.",
-            thousands(unknown_total as i64)
-        ));
-    }
-    // R4: a record whose account came from the usage readings counts as that
-    // account everywhere on the page; only this note names the readings.
-    if has_readings {
-        let readings_total =
-            readings_tokens.input + readings_tokens.out + readings_tokens.cw + readings_tokens.cr;
-        notes.push(format!(
-            "{} tokens: account taken from the usage readings.",
-            thousands(readings_total as i64)
-        ));
-    }
-    // A record with a known account can still have no subscription value (a
-    // Claude week without a reading, a provider subscription without a price);
-    // the page says how many tokens that leaves out and why.
-    let mut without_subscription = Tokens::default();
-    let mut reasons = BTreeSet::new();
-    let mut has_unvalued = false;
-    for entry in &entries {
-        if entry.value.account.is_some() && entry.value.subscription.is_none() {
-            has_unvalued = true;
-            without_subscription += Tokens::from(entry.record);
-            if let Some(missing) = &entry.value.subscription_missing {
-                reasons.insert(missing.to_string());
-            }
-        }
-    }
-    if has_unvalued {
-        let total = without_subscription.input
-            + without_subscription.out
-            + without_subscription.cw
-            + without_subscription.cr;
-        notes.push(format!(
-            "{} tokens have no subscription value: {}.",
-            thousands(total as i64),
-            reasons.into_iter().collect::<Vec<String>>().join("; ")
-        ));
-    }
-
     let column_totals: Vec<Values> = column_values
         .into_iter()
         .map(|values| values.unwrap_or_else(|| Values::sum(&[])))
         .collect();
-    let total = {
+    let matrix_total = {
         let parts: Vec<&Values> = row_totals.iter().collect();
         Values::sum(&parts)
     };
+
+    let outside = outside_lines(book);
+    let total = ProjectTotal {
+        tokens_out: figures.tokens_out,
+        used: figures.money.used,
+        api: figures.api,
+        sessions: total_sessions.len() as u32,
+    };
+
     Ok(ProjectsPage {
         nodes,
         matrix: Matrix {
@@ -516,22 +438,133 @@ pub(crate) fn projects_page_in<Tz: TimeZone + Copy>(
                 .collect(),
             row_totals,
             column_totals,
-            total,
+            total: matrix_total,
             cells,
             sentences,
         },
-        tokens_per_percent,
-        unknown_account_tokens,
-        without_price: without_price.into_iter().collect(),
-        notes,
-        usd_rate: page_usd_rate(ctx, range),
+        total,
+        outside,
+        notes: book.notes(),
+        usd_rate: page_usd_rate(ctx, &book.range),
     })
+}
+
+/// Used money from the ledger that no shown project record carries (R5).
+/// One line per `(kind, subscription)` so `level-0 nodes' money + outside == ledger.total().used`.
+fn outside_lines<Tz: TimeZone + Copy>(book: &Book<Tz>) -> Vec<Outside> {
+    let ctx = &book.ctx;
+    let q = &book.query;
+    let week_set: BTreeSet<DateTime<Utc>> = book.weeks.iter().copied().collect();
+
+    // Money already carried by shown records in `book.records`, per (subscription_id, week).
+    let mut shown_by_cell: BTreeMap<(String, DateTime<Utc>), f64> = BTreeMap::new();
+    for booked in &book.records {
+        if !booked.cell_in_range {
+            continue;
+        }
+        if let (Some(sub), Some(week), Some(money)) = (
+            &booked.valued.account,
+            booked.valued.week,
+            booked.valued.subscription,
+        ) {
+            let id = account_id(ctx, sub);
+            *shown_by_cell.entry((id, week)).or_insert(0.0) += money;
+        }
+    }
+
+    // When a host is chosen, money carried by other hosts' records in the same
+    // chosen cells comes straight from `book.all_tokens` (no extra history read).
+    let mut other_hosts_by_cell: BTreeMap<(String, DateTime<Utc>), f64> = BTreeMap::new();
+    if let Some(chosen_host) = q.host.as_deref() {
+        for hosted in &book.all_tokens {
+            if hosted.host == chosen_host {
+                continue;
+            }
+            let valued = book.valuer.value(&hosted.host, &hosted.record);
+            if !record_chosen(ctx, q, &valued) {
+                continue;
+            }
+            if let (Some(sub), Some(week), Some(money)) =
+                (&valued.account, valued.week, valued.subscription)
+            {
+                if week_set.contains(&week) {
+                    let id = account_id(ctx, sub);
+                    *other_hosts_by_cell.entry((id, week)).or_insert(0.0) += money;
+                }
+            }
+        }
+    }
+
+    let mut company_by_id: BTreeMap<String, Company> = BTreeMap::new();
+    for account in ctx.accounts {
+        company_by_id.insert(account.id.clone(), Company::Anthropic);
+    }
+    for sub in ctx.provider_subscriptions {
+        company_by_id.insert(sub.account.acc.clone(), Company::of_account(&sub.account));
+    }
+    for period in book.valuer.periods() {
+        company_by_id
+            .entry(account_id(ctx, &period.account))
+            .or_insert_with(|| Company::of_account(&period.account));
+    }
+
+    let mut totals: BTreeMap<(OutsideKind, String), f64> = BTreeMap::new();
+    for cell in &book.ledger.cells {
+        let Some(money) = cell.money else {
+            continue;
+        };
+        if money.used <= 0.0 {
+            continue;
+        }
+        let company = company_by_id
+            .get(&cell.subscription)
+            .copied()
+            .unwrap_or(Company::Anthropic);
+        if !company.work_recorded() {
+            *totals
+                .entry((OutsideKind::NotRecorded, cell.subscription.clone()))
+                .or_insert(0.0) += money.used;
+            continue;
+        }
+        let key = (cell.subscription.clone(), cell.week);
+        let shown = shown_by_cell.get(&key).copied().unwrap_or(0.0);
+        let other = other_hosts_by_cell.get(&key).copied().unwrap_or(0.0);
+        if other > 1e-6 {
+            *totals
+                .entry((OutsideKind::OtherHosts, cell.subscription.clone()))
+                .or_insert(0.0) += other;
+        }
+        let no_record = (money.used - shown - other).max(0.0);
+        if no_record > 1e-6 {
+            *totals
+                .entry((OutsideKind::NoRecord, cell.subscription.clone()))
+                .or_insert(0.0) += no_record;
+        }
+    }
+
+    let mut outside: Vec<Outside> = totals
+        .into_iter()
+        .filter(|(_, money)| *money > 1e-6)
+        .map(|((kind, subscription), money)| Outside {
+            kind,
+            subscription,
+            money,
+        })
+        .collect();
+    outside.sort_by(|a, b| {
+        a.kind
+            .cmp(&b.kind)
+            .then_with(|| {
+                account_position(ctx, &a.subscription).cmp(&account_position(ctx, &b.subscription))
+            })
+            .then_with(|| a.subscription.cmp(&b.subscription))
+    });
+    outside
 }
 
 /// The dollar rate the page's API values are in, at the range's end: from the
 /// same `settings` and `fx` the page's [`Valuer`] is built from, through
-/// [`crate::money::usd_rate`] — the function that turns every record's USD value
-/// into the settings' currency. `None` when the API values are already in USD,
+/// [`crate::money::usd_rate`]. `None` when the API values are already in USD,
 /// or when the settings name no currency or no rate of it.
 fn page_usd_rate<Tz: TimeZone + Copy>(ctx: &Ctx<Tz>, range: &Range) -> Option<UsdRate> {
     let currency = ctx.settings.currency.as_deref()?;
@@ -553,11 +586,7 @@ fn round_rate(value: f64) -> f64 {
     (value * 10_000.0).round() / 10_000.0
 }
 
-/// Whether the rate of the range's days is not one value all along. Every day
-/// asks [`crate::money::usd_rate`] — the same source the valuer asks — so a
-/// looked-up rate changes when the days do not all use the same `fx` point.
-/// Days are `range.from` .. `range.to` (the range's end is exclusive), so a
-/// point on the end's midnight is not in the range.
+/// Whether the rate of the range's days is not one value all along.
 fn rate_varies(settings: &Settings, fx: &Fx, range: &Range) -> bool {
     let from = range.from.date_naive();
     let to = last_day(range);
@@ -592,8 +621,7 @@ fn last_day(range: &Range) -> NaiveDate {
     }
 }
 
-/// The detail of the project `key`, over all hosts: a folder key is per host,
-/// so every host's folder of that name counts.
+/// The detail of the project `key`, over the chosen hosts and accounts.
 pub fn project_detail<Tz: TimeZone + Copy>(
     ctx: &Ctx<Tz>,
     q: &Query,
@@ -611,36 +639,31 @@ pub(crate) fn project_detail_in<Tz: TimeZone + Copy>(
     q: &Query,
     key: &ProjectKey,
 ) -> Result<ProjectDetail, StatsError> {
-    let valuer = Valuer::build(
-        ctx.history,
+    let book = Book::load_in(
+        ctx,
         range,
-        ctx.prices,
-        ctx.fx,
-        ctx.settings,
-        ctx.accounts,
-        ctx.provider_subscriptions,
-        ctx.warnings,
-        &ctx.zone,
+        q,
+        Needs {
+            sessions: true,
+            ups: false,
+        },
     )?;
-    let read = keep_warnings(ctx.warnings, || {
-        ctx.history.read::<TokenRecord>(range, &Hosts::All)
-    })?;
-    // The records of the chosen host, and among them the project's own.
-    let in_host =
-        |hosted: &&Hosted<TokenRecord>| q.host.as_ref().is_none_or(|host| host == &hosted.host);
-    let in_project = |hosted: &&Hosted<TokenRecord>| {
-        let detail = ctx.projects.of(&ProjectId::of(key, &hosted.host));
+    project_detail_from(&book, key)
+}
+
+fn project_detail_from<Tz: TimeZone + Copy>(
+    book: &Book<Tz>,
+    key: &ProjectKey,
+) -> Result<ProjectDetail, StatsError> {
+    let ctx = &book.ctx;
+    let in_project = |booked: &&Booked| {
+        let detail = ctx.projects.of(&ProjectId::of(key, &booked.host));
         let record = ctx
             .projects
-            .of(&ProjectId::of(&hosted.record.project, &hosted.host));
+            .of(&ProjectId::of(&booked.record.project, &booked.host));
         record.key == detail.key
     };
-    let matching: Vec<_> = read
-        .records
-        .iter()
-        .filter(in_host)
-        .filter(in_project)
-        .collect();
+    let matching: Vec<&Booked> = book.records.iter().filter(in_project).collect();
     let known = ctx.projects.projects.iter().any(|project| {
         &project.key.key == key || project.joined.iter().any(|joined| &joined.key.key == key)
     });
@@ -651,8 +674,8 @@ pub(crate) fn project_detail_in<Tz: TimeZone + Copy>(
         )));
     }
 
-    let name = match matching.first() {
-        Some(hosted) => ctx.projects.of(&ProjectId::of(key, &hosted.host)).name,
+    let project = match matching.first() {
+        Some(booked) => ctx.projects.of(&ProjectId::of(key, &booked.host)),
         None => ctx
             .projects
             .projects
@@ -661,87 +684,84 @@ pub(crate) fn project_detail_in<Tz: TimeZone + Copy>(
                 &project.key.key == key
                     || project.joined.iter().any(|joined| &joined.key.key == key)
             })
-            .map(|project| project.name.clone())
-            .unwrap_or_else(|| {
-                ctx.projects
-                    .of(&ProjectId::of(key, ctx.history.host()))
-                    .name
-            }),
+            .cloned()
+            .unwrap_or_else(|| ctx.projects.of(&ProjectId::of(key, ctx.history.host()))),
     };
+    let name = project.name.clone();
 
-    let mut sums = Sums::default();
-    // The page's whole API value, over the same host and account choice, so the
-    // project's share is its part of all use and not of another span.
-    let mut page_values: Option<Values> = None;
+    let mut bucket = Bucket::default();
     let mut answers = 0u64;
     let mut agent_answers = 0u64;
-    let mut hosts: BTreeMap<String, Values> = BTreeMap::new();
-    let mut weekly: BTreeMap<DateTime<Utc>, BTreeMap<String, u64>> = BTreeMap::new();
-    for hosted in read.records.iter().filter(in_host) {
-        let value = valuer.value(&hosted.host, &hosted.record);
-        if !record_chosen(ctx, q, &value) {
-            continue;
+    let mut folder_buckets: BTreeMap<String, Bucket<'_>> = BTreeMap::new();
+    for booked in &matching {
+        bucket.add(booked);
+        if booked.in_range {
+            answers += u64::from(booked.record.answers);
+            agent_answers += u64::from(booked.record.agent_answers);
         }
-        let values = Values::of(std::slice::from_ref(&value), ctx.settings, ctx.fx, ctx.now);
-        add_opt_value(&mut page_values, &values);
-        if !in_project(&hosted) {
-            continue;
-        }
-        let entry = Entry {
-            host: &hosted.host,
-            record: &hosted.record,
-            value,
-            values,
-            root: ProjectId::of(&hosted.record.project, &hosted.host),
-        };
-        sums.add(&entry);
-        answers += u64::from(hosted.record.answers);
-        agent_answers += u64::from(hosted.record.agent_answers);
-        add_value(&mut hosts, hosted.host.clone(), &entry.values);
-        *weekly
-            .entry(week_start(hosted.record.t, &ctx.zone))
-            .or_default()
-            .entry(hosted.record.model.clone())
-            .or_insert(0) += hosted.record.out;
+        let folder = folder_name(&project, &booked.host, &booked.record.cwd);
+        folder_buckets.entry(folder).or_default().add(booked);
     }
 
-    let host_values = {
-        let parts: Vec<&Values> = hosts.values().collect();
-        Values::sum(&parts)
-    };
-    // A host's share divides the host's value by all hosts' value; a share of an
-    // API value counts the priced work only ([`priced_api`]), so a host whose
-    // value is partial keeps the share of its known part.
-    let mut host_shares: Vec<(String, f64)> = hosts
-        .iter()
-        .filter_map(|(host, values)| {
-            share_of(values, Some(&host_values)).map(|share| (host.clone(), share))
-        })
-        .collect();
-    host_shares.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-
-    let weekly_by_model: WeeklyByModel = weekly
-        .into_iter()
-        .map(|(week, models)| {
-            let mut models: Vec<(String, u64)> = models.into_iter().collect();
-            models.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-            (week, models)
-        })
-        .collect();
-
+    let sums = bucket.finish(book);
+    let page_values = book.figures(None).api;
     let values = sums.values();
     let by_subscription = subscription_shares(
         ctx,
         &values,
-        sums.by_subscription.iter().map(|(subscription, values)| {
-            (
-                subscription
-                    .as_ref()
-                    .map(|subscription| account_id(ctx, subscription)),
-                values,
-            )
-        }),
+        sums.by_subscription
+            .iter()
+            .filter(|(_, values)| values.api.is_some_and(|a| a > 0.0))
+            .map(|(subscription, values)| {
+                (
+                    subscription
+                        .as_ref()
+                        .map(|subscription| account_id(ctx, subscription)),
+                    values,
+                )
+            }),
     );
+    let mut money_by_id: BTreeMap<Option<String>, Option<f64>> = BTreeMap::new();
+    for (sub, vals) in &sums.by_subscription {
+        let id = sub.as_ref().map(|sub| account_id(ctx, sub));
+        let money = if sub.is_none() {
+            None
+        } else {
+            full_half(
+                vals.subscription,
+                vals.subscription_partial,
+                vals.subscription_missing.as_deref(),
+            )
+            .0
+        };
+        money_by_id.insert(id, money);
+    }
+    let by_subscription_money: Vec<(Option<String>, Option<f64>)> = by_subscription
+        .iter()
+        .map(|(id, _)| (id.clone(), money_by_id.get(id).copied().flatten()))
+        .collect();
+
+    let largest = largest_sessions(book, &matching, 4);
+
+    let total_folders: usize = project.folders.values().map(Vec::len).sum();
+    let mut folders: Vec<(String, u64, Values)> = if total_folders > 1 {
+        folder_buckets
+            .into_iter()
+            .filter_map(|(folder, fbucket)| {
+                let fsums = fbucket.finish(book);
+                if fsums.has_in_range {
+                    Some((folder, fsums.tokens.out, fsums.values()))
+                } else {
+                    None
+                }
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    folders.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    folders.truncate(3);
+
     Ok(ProjectDetail {
         name,
         tokens: sums.tokens,
@@ -750,72 +770,240 @@ pub(crate) fn project_detail_in<Tz: TimeZone + Copy>(
         } else {
             0.0
         },
-        hosts: host_shares,
         values,
         by_subscription,
-        share: share_of(&sums.values(), page_values.as_ref()),
-        weekly_by_model,
-        sessions: sums.sessions.len() as u32,
+        by_subscription_money,
+        share: share_of(&sums.values(), Some(&page_values)),
+        sessions: sums.sessions,
+        largest,
+        folders,
     })
 }
 
-/// One chosen token record of the page.
+/// The largest sessions in `records` by `in_range` output tokens (shared by
+/// Projects detail and Activity, with `worked_hours` counted by R9).
+pub(crate) fn largest_sessions<Tz: TimeZone + Copy>(
+    book: &Book<Tz>,
+    records: &[&Booked],
+    limit: usize,
+) -> Vec<BigSession> {
+    let ctx = &book.ctx;
+
+    #[derive(Default)]
+    struct Sum<'a> {
+        host: String,
+        session: String,
+        project: String,
+        tokens: Tokens,
+        hours: BTreeSet<DateTime<Utc>>,
+        by_model: BTreeMap<String, u64>,
+        records: Vec<&'a Booked>,
+    }
+
+    let mut sums: BTreeMap<(String, String), Sum<'_>> = BTreeMap::new();
+    for &booked in records {
+        if !booked.in_range {
+            continue;
+        }
+        let key = (booked.host.clone(), booked.record.session.clone());
+        let sum = sums.entry(key).or_insert_with(|| Sum {
+            host: booked.host.clone(),
+            session: booked.record.session.clone(),
+            project: ctx
+                .projects
+                .of(&ProjectId::of(&booked.record.project, &booked.host))
+                .name,
+            ..Sum::default()
+        });
+        sum.tokens += Tokens::from(&booked.record);
+        // R9: an hour with agent work holds a chosen token record with output tokens.
+        if booked.record.out > 0 {
+            sum.hours
+                .insert(local_hour_start(booked.record.t, &ctx.zone));
+        }
+        *sum.by_model.entry(booked.record.model.clone()).or_insert(0) += booked.record.out;
+        sum.records.push(booked);
+    }
+
+    let mut newest_records: BTreeMap<(&str, &str), &SessionRecord> = BTreeMap::new();
+    for hosted in &book.sessions {
+        let record = &hosted.record;
+        newest_records
+            .entry((hosted.host.as_str(), record.session.as_str()))
+            .and_modify(|newest| {
+                if record.t > newest.t {
+                    *newest = record;
+                }
+            })
+            .or_insert(record);
+    }
+
+    let mut largest: Vec<BigSession> = sums
+        .into_values()
+        .map(|sum| {
+            let (title, agents) = newest_records
+                .get(&(sum.host.as_str(), sum.session.as_str()))
+                .map_or((None, None), |record| {
+                    (record.title.clone(), Some(record.agents_started))
+                });
+            let values = bucket_values(book, &sum.records);
+            BigSession {
+                label: session_label(&sum.project, &sum.session),
+                title,
+                project: sum.project,
+                host: sum.host,
+                model: most_output(&sum.by_model),
+                worked_hours: sum.hours.len() as u32,
+                tokens: sum.tokens,
+                values,
+                agents,
+            }
+        })
+        .collect();
+    largest.sort_by(|a, b| {
+        b.tokens
+            .out
+            .cmp(&a.tokens.out)
+            .then_with(|| a.label.cmp(&b.label))
+            .then_with(|| a.host.cmp(&b.host))
+    });
+    largest.truncate(limit);
+    largest
+}
+
+/// Build the two halves of [`Values`] for a bucket of [`Booked`] records:
+/// - API half from `in_range` records, excluding `Missing::NoPrice` (R6). When
+///   the bucket has `in_range` records and every one of them lacks a model
+///   price, the API half is `None` (never a made-up `0.0`).
+/// - Subscription half from `cell_in_range` records, excluding `Missing::NoPrice`
+///   (R5).
+pub(crate) fn bucket_values<Tz: TimeZone + Copy>(book: &Book<Tz>, records: &[&Booked]) -> Values {
+    let mut has_in_range = false;
+    let mut first_no_price: Option<String> = None;
+    let mut priced_api_records: Vec<&Booked> = Vec::new();
+    for &booked in records {
+        if !booked.in_range {
+            continue;
+        }
+        has_in_range = true;
+        if let Some(Missing::NoPrice { .. }) = &booked.valued.api_missing {
+            if first_no_price.is_none() {
+                first_no_price = booked.valued.api_missing.as_ref().map(ToString::to_string);
+            }
+        } else {
+            priced_api_records.push(booked);
+        }
+    }
+    let api_part = if has_in_range && priced_api_records.is_empty() {
+        Values {
+            api: None,
+            api_currency: None,
+            api_missing: first_no_price,
+            api_partial: false,
+            subscription: Some(0.0),
+            currency: book.ctx.settings.currency.clone(),
+            subscription_missing: None,
+            subscription_partial: false,
+        }
+    } else {
+        book.api_values(priced_api_records)
+    };
+
+    let sub_valued: Vec<Valued> = records
+        .iter()
+        .filter(|booked| {
+            booked.cell_in_range
+                && !matches!(
+                    booked.valued.subscription_missing,
+                    Some(Missing::NoPrice { .. })
+                )
+        })
+        .map(|booked| booked.valued.clone())
+        .collect();
+    let sub_part = Values::of(&sub_valued, book.ctx.settings, book.ctx.fx, book.range.to);
+
+    Values {
+        api: api_part.api,
+        api_currency: api_part.api_currency,
+        api_missing: api_part.api_missing,
+        api_partial: api_part.api_partial,
+        subscription: sub_part.subscription,
+        currency: sub_part.currency,
+        subscription_missing: sub_part.subscription_missing,
+        subscription_partial: sub_part.subscription_partial,
+    }
+}
+
+/// One chosen token record of the page, attached to its joined project root.
 struct Entry<'a> {
-    host: &'a str,
-    record: &'a TokenRecord,
-    /// The record's two values, from [`Values::of`].
-    value: crate::money::Valued,
-    values: Values,
-    /// The project the record belongs to after the log's joins.
+    booked: &'a Booked,
     root: ProjectId,
 }
 
-/// The sums of some records: every half is a [`Values`] sum, so a missing part
-/// makes it unknown with its reason and two currencies are never added.
+/// Records collected for one node, org, or folder before finishing into [`Sums`].
 #[derive(Default)]
+struct Bucket<'a> {
+    records: Vec<&'a Booked>,
+}
+
+impl<'a> Bucket<'a> {
+    fn add(&mut self, booked: &'a Booked) {
+        self.records.push(booked);
+    }
+
+    fn extend(&mut self, other: &Bucket<'a>) {
+        self.records.extend(other.records.iter().copied());
+    }
+
+    fn finish<Tz: TimeZone + Copy>(&self, book: &Book<Tz>) -> Sums {
+        let mut tokens = Tokens::default();
+        let mut sessions: BTreeSet<(&str, &str)> = BTreeSet::new();
+        let mut has_in_range = false;
+        let mut by_sub_records: BTreeMap<Option<AccountRef>, Vec<&Booked>> = BTreeMap::new();
+        for &booked in &self.records {
+            if booked.in_range {
+                has_in_range = true;
+                tokens += Tokens::from(&booked.record);
+                sessions.insert((booked.host.as_str(), booked.record.session.as_str()));
+            }
+            by_sub_records
+                .entry(booked.valued.account.clone())
+                .or_default()
+                .push(booked);
+        }
+        let values = bucket_values(book, &self.records);
+        let by_subscription = by_sub_records
+            .into_iter()
+            .map(|(sub, recs)| (sub, bucket_values(book, &recs)))
+            .collect();
+        Sums {
+            tokens,
+            values,
+            by_subscription,
+            sessions: sessions.len() as u32,
+            has_in_range,
+        }
+    }
+}
+
+/// Finished sums of a node, organization, or folder.
 struct Sums {
     tokens: Tokens,
-    values: Option<Values>,
+    values: Values,
     /// The records' two values by subscription: a Claude account, a provider
-    /// subscription, or `None` for work without a known subscription. The API
-    /// shares and the subscription values are the same accumulation.
+    /// subscription, or `None` for work without a known subscription.
     by_subscription: BTreeMap<Option<AccountRef>, Values>,
-    sessions: BTreeSet<String>,
+    sessions: u32,
+    has_in_range: bool,
 }
 
 impl Sums {
-    fn add(&mut self, entry: &Entry) {
-        let record = entry.record;
-        self.tokens += Tokens::from(record);
-        self.sessions.insert(record.session.clone());
-        add_opt_value(&mut self.values, &entry.values);
-        add_value(
-            &mut self.by_subscription,
-            entry.value.account.clone(),
-            &entry.values,
-        );
-    }
-
-    fn merge(&mut self, other: &Sums) {
-        self.tokens += other.tokens;
-        if let Some(values) = &other.values {
-            add_opt_value(&mut self.values, values);
-        }
-        for (subscription, values) in &other.by_subscription {
-            add_value(&mut self.by_subscription, subscription.clone(), values);
-        }
-        self.sessions.extend(other.sessions.iter().cloned());
-    }
-
     fn values(&self) -> Values {
-        match &self.values {
-            Some(values) => values.clone(),
-            None => Values::sum(&[]),
-        }
+        self.values.clone()
     }
 
     fn api(&self) -> Option<f64> {
-        self.values().api
+        self.values.api
     }
 }
 
@@ -850,14 +1038,17 @@ fn node_from<Tz: TimeZone + Copy>(
     let by_subscription = subscription_shares(
         ctx,
         &values,
-        sums.by_subscription.iter().map(|(subscription, values)| {
-            (
-                subscription
-                    .as_ref()
-                    .map(|subscription| account_id(ctx, subscription)),
-                values,
-            )
-        }),
+        sums.by_subscription
+            .iter()
+            .filter(|(_, values)| values.api.is_some_and(|a| a > 0.0))
+            .map(|(subscription, values)| {
+                (
+                    subscription
+                        .as_ref()
+                        .map(|subscription| account_id(ctx, subscription)),
+                    values,
+                )
+            }),
     );
     Node {
         kind: label.kind,
@@ -869,14 +1060,12 @@ fn node_from<Tz: TimeZone + Copy>(
         share: share_of(&values, Some(page)),
         values,
         by_subscription,
-        sessions: sums.sessions.len() as u32,
+        sessions: sums.sessions,
     }
 }
 
 /// A value as a share of the page's total, in %: unknown when either value has
-/// no priced API part or the total is zero, never a made-up 0 %. A share of an
-/// API value counts the priced work only ([`priced_api`]): it divides the
-/// value's known API part by the page's known API part, partial or not.
+/// no priced API part or the total is zero, never a made-up 0 %.
 fn share_of(values: &Values, page: Option<&Values>) -> Option<f64> {
     let api = priced_api(values);
     let total = page.and_then(priced_api);
@@ -1151,9 +1340,6 @@ fn path_parts(path: &str) -> Vec<&str> {
         .collect()
 }
 
-/// What the page says about use that leaves no transcript.
-const NO_TRANSCRIPT: &str = "Use that leaves no transcript on a host with seatswap (claude.ai, the phone, Claude Desktop, a host without a shared history) is in the percent but in no project.";
-
 fn key_text(key: &ProjectKey) -> String {
     match key {
         ProjectKey::Repo(repo) => format!("repository {repo}"),
@@ -1165,9 +1351,9 @@ fn key_text(key: &ProjectKey) -> String {
 mod tests {
     use super::*;
 
-    use tempfile::tempdir;
-
-    use crate::history::{Event, EventKind, HistoryDir, LimitSample, Sample, Source, WindowRecord};
+    use crate::history::{
+        Event, EventKind, HistoryDir, LimitSample, Sample, Source, TokenRecord, WindowRecord,
+    };
     use crate::projects::{ProjectEdit, ProjectsLogRecord};
     use crate::stats::tests::{
         all, append_codex_records, codex_ref, provider_subscription, tiny, utc,
@@ -1447,19 +1633,6 @@ mod tests {
     }
 
     #[test]
-    fn tokens_per_percent() {
-        let tiny = tiny();
-        let page = projects_page_in(&tiny.ctx(), &two_weeks(), &all()).unwrap();
-
-        let lb = page
-            .tokens_per_percent
-            .iter()
-            .find(|(id, _)| id == &tiny.lb().id)
-            .expect("LB's tokens per percent");
-        assert!(close(lb.1, 3_000_000.0 / 180.0), "LB {}", lb.1);
-    }
-
-    #[test]
     fn the_usd_rate_is_the_pages_rate_with_its_date() {
         let mut tiny = tiny();
         let date = NaiveDate::from_ymd_opt(2026, 11, 13).expect("the rate's date");
@@ -1513,26 +1686,23 @@ mod tests {
         let page = projects_page_in(&tiny.ctx(), &range, &all()).unwrap();
         let atlas = node(&page, "atlas");
         assert_eq!(atlas.tokens.out, 7_000_000);
+        assert_eq!(atlas.values.api, Some(140.0));
         assert!(
             atlas.values.subscription.is_some(),
             "the known part of the subscription stays: {:?}",
             atlas.values
         );
         assert!(
-            atlas.values.subscription_partial,
-            "the record without an account makes the subscription sum partial"
+            !atlas.values.subscription_partial,
+            "an unknown-account record is outside paid periods (R5) and does not mark Used partial"
         );
-        assert_eq!(
-            atlas.values.subscription_missing.as_deref(),
-            Some("no account was in use at that time")
-        );
-        assert_eq!(page.unknown_account_tokens.out, 1_000_000);
         assert!(
-            page.notes
+            atlas
+                .by_subscription
                 .iter()
-                .any(|note| note == "1,000,000 tokens have no known account."),
-            "notes: {:#?}",
-            page.notes
+                .any(|(id, share)| id.is_none() && *share > 0.0),
+            "unknown-account work appears as None in by_subscription: {:?}",
+            atlas.by_subscription
         );
     }
 
@@ -1552,35 +1722,32 @@ mod tests {
             .expect("a record without a price");
 
         let page = projects_page_in(&tiny.ctx(), &two_weeks(), &all()).unwrap();
-        assert_eq!(page.without_price, vec!["claude-x".to_string()]);
+        assert_eq!(
+            page.notes.unpriced_models,
+            vec![crate::stats::ledger::UnpricedModel {
+                model: "claude-x".to_string(),
+                tokens: 1_000_000,
+            }]
+        );
         let atlas = node(&page, "atlas");
         assert_eq!(atlas.tokens.out, 7_000_000);
-        assert!(
-            atlas.values.api.is_some(),
-            "the priced records' known part stays: {:?}",
+        assert_eq!(
+            atlas.values.api,
+            Some(120.0),
+            "the priced records' API value stays intact: {:?}",
             atlas.values
         );
         assert!(
-            atlas.values.api_partial,
-            "one record without a price makes the sum partial"
-        );
-        assert_eq!(
-            atlas.values.api_missing.as_deref(),
-            Some("no price for claude-x")
+            !atlas.values.api_partial,
+            "an unpriced model is left out of API value and named in notes (R6)"
         );
         assert!(
             atlas.values.subscription.is_some(),
-            "the priced records' known part stays"
+            "the priced records' subscription money stays intact"
         );
         assert!(
-            atlas.values.subscription_partial,
-            "the unpriced record's week has no subscription value either"
-        );
-        assert!(
-            page.notes.iter().any(|note| note
-                == "1,000,000 tokens have no subscription value: no price for claude-x."),
-            "notes: {:#?}",
-            page.notes
+            !atlas.values.subscription_partial,
+            "an unpriced model takes no share and does not block the week's priced records (R5)"
         );
     }
 
@@ -1591,26 +1758,15 @@ mod tests {
 
         assert_eq!(detail.name, "atlas");
         assert_eq!(detail.tokens.out, 6_000_000);
-        assert_eq!(detail.hosts, vec![("atlas".to_string(), 100.0)]);
         assert_eq!(detail.sessions, 3);
         assert!(close(detail.values.subscription.unwrap(), 103.846));
         assert_eq!(detail.values.api, Some(120.0));
-
-        assert_eq!(detail.weekly_by_model.len(), 2);
-        assert_eq!(
-            detail.weekly_by_model[0],
-            (
-                utc("2026-11-02T00:00:00Z"),
-                vec![("claude-opus-5-5".to_string(), 2_000_000)]
-            )
-        );
-        assert_eq!(
-            detail.weekly_by_model[1],
-            (
-                utc("2026-11-09T00:00:00Z"),
-                vec![("claude-opus-5-5".to_string(), 4_000_000)]
-            )
-        );
+        assert_eq!(detail.largest.len(), 3);
+        assert_eq!(detail.folders.len(), 2);
+        assert_eq!(detail.folders[0].0, "engine");
+        assert_eq!(detail.folders[0].1, 3_000_000);
+        assert_eq!(detail.folders[1].0, "frontend");
+        assert_eq!(detail.folders[1].1, 3_000_000);
     }
 
     #[test]
@@ -1750,14 +1906,7 @@ mod tests {
             ]),
             "the chip ids, and null for work without a known subscription"
         );
-        assert_eq!(page.unknown_account_tokens, before.unknown_account_tokens);
         assert_eq!(page.matrix, before.matrix, "Codex is in no matrix cell");
-        assert!(
-            !page.notes.iter().any(|note| note.contains("OpenAI")),
-            "the matrix now has the provider's column: {:#?}",
-            page.notes
-        );
-        assert!(!before.notes.iter().any(|note| note.contains("OpenAI")));
 
         let only_lb = Query {
             range: crate::stats::RangeKey::All,
@@ -1884,7 +2033,8 @@ mod tests {
                 k: crate::api::LimitKind::Other("monthly_credits".to_string()),
                 m: None,
                 p: percent,
-                r: Some(utc("2026-12-01T00:00:00Z")),
+                // Ends inside `two_weeks()` (2 Nov .. 16 Nov) so the month cell lies in range (R2, R5).
+                r: Some(utc("2026-11-15T22:00:00Z")),
                 b: false,
             }],
         };
@@ -1993,17 +2143,14 @@ mod tests {
             .expect("the work of the readings");
 
         let page = projects_page_in(&tiny.ctx(), &two_weeks(), &all()).unwrap();
+        let atlas_node = node(&page, "atlas");
         assert!(
-            page.notes
+            atlas_node
+                .by_subscription
                 .iter()
-                .any(|note| note == "1,000,000 tokens: account taken from the usage readings."),
-            "notes: {:#?}",
-            page.notes
-        );
-        assert_eq!(
-            page.unknown_account_tokens,
-            Tokens::default(),
-            "the record has an account, so it is not unknown work"
+                .all(|(id, _)| id.is_some()),
+            "the record got its account from the usage readings, so none is unknown: {:?}",
+            atlas_node.by_subscription
         );
     }
 
@@ -2066,166 +2213,21 @@ mod tests {
             "the detail counts the joined record"
         );
     }
-    /// A ratio divides a window by its own span: Last week with AC's window
-    /// reaching two days past the range counts the record of 17 Nov too.
-    #[test]
-    fn tokens_per_percent_count_the_whole_window() {
-        let tiny = tiny();
-        tiny.history
-            .append(&crate::history::WindowRecord {
-                account: tiny.ac_ref(),
-                k: crate::api::LimitKind::WeeklyAll,
-                m: None,
-                start: Some(utc("2026-11-11T00:00:00Z")),
-                end: utc("2026-11-18T00:00:00Z"),
-                final_percent: 100.0,
-                lost: Some(0.0),
-                last_sample: utc("2026-11-17T23:58:00Z"),
-                plan: Some("Team Premium".to_string()),
-                uncertain: false,
-                reset: false,
-                from: None,
-            })
-            .expect("AC's window reaching past the range");
-        tiny.history
-            .append(&record(
-                "2026-11-17T10:00:00Z",
-                "s7",
-                "/home/sam/projects/atlas/engine",
-                atlas(),
-                "claude-opus-5-5",
-                2_000_000,
-            ))
-            .expect("the record after the range's end");
-        let last_week = Range {
-            from: utc("2026-11-09T00:00:00Z"),
-            to: utc("2026-11-16T00:00:00Z"),
-        };
-
-        let page = projects_page_in(&tiny.ctx(), &last_week, &all()).unwrap();
-        let ac = page
-            .tokens_per_percent
-            .iter()
-            .find(|(id, _)| id == &tiny.ac().id)
-            .expect("AC's tokens per percent");
-        assert!(
-            close(ac.1, 5_000_000.0 / 190.0),
-            "AC's two windows of the week use 90 % and 100 %: {}",
-            ac.1
-        );
-    }
-
-    /// A record in the first window of a week that a reset split in two counts
-    /// for that week: the token of 3 Nov is in the 2 Nov .. 5 Nov 12:00 window,
-    /// while the week's used percent is the sum of both windows (92).
-    #[test]
-    fn a_token_in_the_first_window_of_a_reset_week_is_counted() {
-        let tiny = tiny();
-        let dir = tempdir().expect("a temp history");
-        let history = HistoryDir::at(dir.path(), "atlas");
-        history
-            .append(&Event {
-                t: utc("2026-11-02T08:00:00Z"),
-                kind: EventKind::Live {
-                    account: Some(tiny.lb_ref()),
-                },
-            })
-            .expect("LB live");
-        history
-            .append_many(&[
-                WindowRecord {
-                    account: tiny.lb_ref(),
-                    k: crate::api::LimitKind::WeeklyAll,
-                    m: None,
-                    start: Some(utc("2026-11-02T00:00:00Z")),
-                    end: utc("2026-11-05T12:00:00Z"),
-                    final_percent: 62.0,
-                    lost: None,
-                    last_sample: utc("2026-11-05T11:58:00Z"),
-                    plan: Some("Max".to_string()),
-                    uncertain: false,
-                    reset: true,
-                    from: None,
-                },
-                WindowRecord {
-                    account: tiny.lb_ref(),
-                    k: crate::api::LimitKind::WeeklyAll,
-                    m: None,
-                    start: Some(utc("2026-11-05T12:00:00Z")),
-                    end: utc("2026-11-09T12:00:00Z"),
-                    final_percent: 30.0,
-                    lost: Some(70.0),
-                    last_sample: utc("2026-11-09T11:58:00Z"),
-                    plan: Some("Max".to_string()),
-                    uncertain: false,
-                    reset: false,
-                    from: Some(0.0),
-                },
-            ])
-            .expect("the two windows of the reset week");
-        history
-            .append(&record(
-                "2026-11-03T10:00:00Z",
-                "s0",
-                "/home/sam/ledger",
-                atlas(),
-                "claude-opus-5-5",
-                1_000_000,
-            ))
-            .expect("the token in the first window");
-        let ctx = Ctx {
-            history: &history,
-            ..tiny.ctx()
-        };
-
-        // The range starts after the token and before the first window's
-        // midpoint; the whole week counts, so the token counts too.
-        let page = projects_page_in(
-            &ctx,
-            &Range {
-                from: utc("2026-11-03T12:00:00Z"),
-                to: utc("2026-11-21T00:00:00Z"),
-            },
-            &all(),
-        )
-        .unwrap();
-        let lb = page
-            .tokens_per_percent
-            .iter()
-            .find(|(id, _)| id == &tiny.lb().id)
-            .expect("LB's tokens per percent");
-        assert!(
-            close(lb.1, 1_000_000.0 / 92.0),
-            "the token of 3 Nov lies in the first window and the week uses 92 %: {}",
-            lb.1
-        );
-    }
-
     // ---- proof tests of the review of T-5 ----
 
-    /// A total of parts where one part is missing keeps the known part and says
-    /// so (R3): it is partial, not a measured zero and not unknown. A record of
-    /// a model without a price leaves its account's cell without a subscription
-    /// value, so the row, the column and the total that hold it are partial.
+    /// A total of parts where one part is missing (an unpriced subscription)
+    /// keeps the known part and says why it is partial (R3).
     #[test]
     fn a_missing_cell_makes_the_totals_partial() {
-        let tiny = tiny();
+        let mut tiny = tiny();
+        // Remove AC's monthly price so AC's matrix cells are missing (`None`),
+        // while LB stays priced.
+        tiny.accounts[1].price = None;
         let projects = with_acme_account(&tiny);
         let ctx = Ctx {
             projects: &projects,
             ..tiny.ctx()
         };
-        // The record is of 15 Nov, when AC was the live account.
-        tiny.history
-            .append(&record(
-                "2026-11-15T09:00:00Z",
-                "s5",
-                "/home/sam/projects/atlas/engine",
-                atlas(),
-                "claude-x",
-                1_000_000,
-            ))
-            .expect("a record without a price");
 
         let page = projects_page_in(&ctx, &two_weeks(), &all()).unwrap();
         let matrix = &page.matrix;
@@ -2247,18 +2249,18 @@ mod tests {
         let acme = org("acme");
         let ac = subscription(&tiny.ac().id);
         let lb = subscription(&tiny.lb().id);
-        let reason = "no price for claude-x";
+        let reason = "the account has no monthly price";
 
         assert_eq!(
             matrix.cells[sam][ac], None,
-            "the cell of the account whose week has an unpriced record is partial and shown unknown"
+            "the cell of an unpriced account is unknown"
         );
         assert!(
             close(
                 matrix.row_totals[sam].subscription.expect("the known part"),
-                74.769 + 29.077
+                74.769
             ),
-            "the row keeps its known part: {:?}",
+            "the row keeps its known part (LB): {:?}",
             matrix.row_totals[sam]
         );
         assert!(
@@ -2269,35 +2271,34 @@ mod tests {
             matrix.row_totals[sam].subscription_missing.as_deref(),
             Some(reason)
         );
+        assert_eq!(
+            matrix.column_totals[ac].subscription, None,
+            "an unpriced account's column has no known part"
+        );
+        assert_eq!(
+            matrix.column_totals[ac].subscription_missing.as_deref(),
+            Some(reason)
+        );
         assert!(
             close(
-                matrix.column_totals[ac]
+                matrix
+                    .total
                     .subscription
-                    .expect("the known part"),
-                16.154 + 29.077
+                    .expect("the grand total's known part"),
+                74.769
             ),
-            "the column keeps its known part: {:?}",
-            matrix.column_totals[ac]
-        );
-        assert!(
-            matrix.column_totals[ac].subscription_partial,
-            "a column with an unknown cell is partial"
-        );
-        assert!(
-            close(
-                matrix.total.subscription.expect("the known part"),
-                74.769 + 16.154 + 29.077
-            ),
-            "the grand total keeps its known part: {:?}",
+            "the grand total keeps its known part (LB): {:?}",
             matrix.total
         );
         assert!(
             matrix.total.subscription_partial,
-            "the total of a matrix with an unknown cell is partial"
+            "the grand total is partial when a cell is unknown"
         );
         assert_eq!(matrix.total.subscription_missing.as_deref(), Some(reason));
-        // The parts that are known keep their measured values.
-        assert!(close(matrix.row_totals[acme].subscription.unwrap(), 16.154));
+        assert_eq!(
+            matrix.cells[acme][ac], None,
+            "acme's AC cell is unknown too"
+        );
         assert!(close(
             matrix.column_totals[lb].subscription.unwrap(),
             74.769
@@ -2384,7 +2385,12 @@ mod tests {
         let acme_kb = ProjectKey::Repo("github.com/acme/acme-kb".to_string());
 
         let page = projects_page_in(&tiny.ctx(), &day, &all()).unwrap();
-        assert_eq!(page.nodes.len(), 2, "the organization and its project");
+        let active_projects: Vec<&Node> = page
+            .nodes
+            .iter()
+            .filter(|n| n.kind == NodeKind::Project && n.tokens.out > 0)
+            .collect();
+        assert_eq!(active_projects.len(), 1, "only acme-kb has tokens on 8 Nov");
         assert!(
             close(node(&page, "acme-kb").share.unwrap(), 100.0),
             "the only project is all the use: {:?}",
@@ -2529,34 +2535,8 @@ mod tests {
     /// part. The organizations' sentences divide subscription values, whose
     /// partial halves are still lower bounds, so they are left out (R3).
     #[test]
-    fn a_partial_value_keeps_a_host_share_and_leaves_out_the_sentences() {
+    fn a_partial_value_leaves_out_the_sentences() {
         let tiny = tiny();
-        tiny.history
-            .append(&record(
-                "2026-11-15T09:00:00Z",
-                "s5",
-                "/home/sam/projects/atlas/engine",
-                atlas(),
-                "claude-x",
-                1_000_000,
-            ))
-            .expect("a record without a price");
-
-        let detail = project_detail_in(&tiny.ctx(), &two_weeks(), &all(), &atlas()).unwrap();
-        assert!(detail.values.api_partial, "{:?}", detail.values);
-        assert_eq!(
-            detail.hosts.len(),
-            1,
-            "the host keeps its share of the priced work: {:?}",
-            detail.hosts
-        );
-        assert_eq!(detail.hosts[0].0, "atlas");
-        assert!(
-            close(detail.hosts[0].1, 100.0),
-            "the only host holds all of the priced value: {}",
-            detail.hosts[0].1
-        );
-
         let projects = with_acme_account(&tiny);
         let ctx = Ctx {
             projects: &projects,
@@ -2579,12 +2559,15 @@ mod tests {
             api_partial: false,
             subscription: Some(amount),
             currency: Some("EUR".to_string()),
-            subscription_missing: Some("no price for claude-x".to_string()),
+            subscription_missing: Some("the account has no monthly price".to_string()),
             subscription_partial: true,
         };
         let mut sums = Sums {
-            values: Some(full(100.0)),
-            ..Sums::default()
+            tokens: Tokens::default(),
+            values: full(100.0),
+            by_subscription: BTreeMap::new(),
+            sessions: 0,
+            has_in_range: false,
         };
         sums.by_subscription.insert(Some(tiny.ac_ref()), full(29.0));
         sums.by_subscription
@@ -2595,7 +2578,13 @@ mod tests {
             members: Vec::new(),
             sums,
         };
-        let mut sam_sums = Sums::default();
+        let mut sam_sums = Sums {
+            tokens: Tokens::default(),
+            values: Values::sum(&[]),
+            by_subscription: BTreeMap::new(),
+            sessions: 0,
+            has_in_range: false,
+        };
         sam_sums
             .by_subscription
             .insert(Some(tiny.ac_ref()), partial(71.0));
@@ -2717,5 +2706,370 @@ mod tests {
 
         let json = serde_json::to_value(&page).expect("the page's JSON shape");
         assert_eq!(json["usdRate"]["varies"], false);
+    }
+
+    #[test]
+    fn project_money_and_the_lines_outside_add_up_to_used() {
+        let mut tiny = tiny();
+        let oa = codex_ref();
+        let go = crate::stats::tests::google_ref();
+        tiny.provider_subscriptions
+            .push(provider_subscription(&oa, "OA", Some(26.0)));
+        tiny.provider_subscriptions
+            .push(provider_subscription(&go, "GO", Some(26.0)));
+        tiny.history
+            .append_many(&[
+                WindowRecord {
+                    account: oa.clone(),
+                    k: crate::api::LimitKind::WeeklyAll,
+                    m: None,
+                    start: Some(utc("2026-11-02T06:00:00Z")),
+                    end: utc("2026-11-09T06:00:00Z"),
+                    final_percent: 50.0,
+                    lost: Some(50.0),
+                    last_sample: utc("2026-11-09T05:55:00Z"),
+                    plan: Some("Plus".to_string()),
+                    uncertain: false,
+                    reset: false,
+                    from: None,
+                },
+                WindowRecord {
+                    account: go.clone(),
+                    k: crate::api::LimitKind::WeeklyAll,
+                    m: None,
+                    start: Some(utc("2026-11-02T06:00:00Z")),
+                    end: utc("2026-11-09T06:00:00Z"),
+                    final_percent: 40.0,
+                    lost: Some(60.0),
+                    last_sample: utc("2026-11-09T05:55:00Z"),
+                    plan: Some("AI Pro".to_string()),
+                    uncertain: false,
+                    reset: false,
+                    from: None,
+                },
+            ])
+            .unwrap();
+
+        let q = Query {
+            range: crate::stats::RangeKey::Weeks5,
+            accounts: Vec::new(),
+            host: None,
+        };
+        let page = projects_page(&tiny.ctx(), &q).unwrap();
+        let ov = crate::stats::overview::overview(&tiny.ctx(), &q).unwrap();
+
+        let nodes_money: f64 = page
+            .nodes
+            .iter()
+            .filter(|n| n.level == 0)
+            .filter_map(|n| n.values.subscription)
+            .fold(0.0, |sum, v| sum + v);
+        let outside_money: f64 = page.outside.iter().map(|o| o.money).fold(0.0, |s, v| s + v);
+        assert!(
+            (nodes_money + outside_money - ov.total.money.used).abs() < 0.005,
+            "nodes ({nodes_money}) + outside ({outside_money}) != used ({})",
+            ov.total.money.used
+        );
+        assert!(
+            (page.total.used - ov.total.money.used).abs() < 0.005,
+            "total.used ({}) != overview used ({})",
+            page.total.used,
+            ov.total.money.used
+        );
+
+        let go_out = page
+            .outside
+            .iter()
+            .find(|o| o.subscription == go.acc && o.kind == OutsideKind::NotRecorded)
+            .expect("Google used week is listed as notRecorded");
+        let expected_go = crate::money::week_price(26.0) * 0.40;
+        assert!((go_out.money - expected_go).abs() < 0.005);
+
+        let oa_out = page
+            .outside
+            .iter()
+            .find(|o| o.subscription == oa.acc && o.kind == OutsideKind::NoRecord)
+            .expect("used OA week without a record is listed as noRecord");
+        let expected_oa = crate::money::week_price(26.0) * 0.50;
+        assert!((oa_out.money - expected_oa).abs() < 0.005);
+
+        // Verify camelCase wire format for total and outside kinds.
+        let json = serde_json::to_value(&page).unwrap();
+        assert_eq!(json["total"]["tokensOut"], page.total.tokens_out);
+        let kinds: Vec<&str> = json["outside"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|o| o["kind"].as_str())
+            .collect();
+        assert!(kinds.contains(&"notRecorded"));
+        assert!(kinds.contains(&"noRecord"));
+    }
+
+    #[test]
+    fn a_chosen_host_puts_the_other_hosts_work_outside() {
+        let tiny = tiny();
+        let vega_dir = HistoryDir::at(tiny.dir.path(), "vega");
+        vega_dir
+            .append(&Event {
+                t: utc("2026-11-02T08:00:00Z"),
+                kind: EventKind::Live {
+                    account: Some(tiny.lb_ref()),
+                },
+            })
+            .unwrap();
+        std::fs::write(
+            tiny.dir.path().join("vega/host.json"),
+            "{\"machineId\":\"0b4e7c22-6a1d-4e3f-8c59-2d7a9e1b4f60\"}",
+        )
+        .unwrap();
+        vega_dir
+            .append(&record(
+                "2026-11-04T10:00:00Z",
+                "sv1",
+                "/home/sam/projects/ledger",
+                ProjectKey::Repo("github.com/sam/ledger".to_string()),
+                "claude-opus-5-5",
+                2_000_000,
+            ))
+            .unwrap();
+        let (projects, _) = crate::projects::load(&tiny.history, &tiny.accounts).unwrap();
+        let mut ctx = tiny.ctx();
+        ctx.projects = &projects;
+
+        let q = Query {
+            range: crate::stats::RangeKey::Weeks5,
+            accounts: Vec::new(),
+            host: Some("atlas".to_string()),
+        };
+        let page = projects_page(&ctx, &q).unwrap();
+        let ov = crate::stats::overview::overview(&ctx, &q).unwrap();
+
+        let other = page
+            .outside
+            .iter()
+            .find(|o| o.subscription == tiny.lb().id && o.kind == OutsideKind::OtherHosts)
+            .expect("vega's LB work appears as otherHosts");
+        assert!(other.money > 0.0);
+
+        let nodes_money: f64 = page
+            .nodes
+            .iter()
+            .filter(|n| n.level == 0)
+            .filter_map(|n| n.values.subscription)
+            .fold(0.0, |sum, v| sum + v);
+        let outside_money: f64 = page.outside.iter().map(|o| o.money).fold(0.0, |s, v| s + v);
+        assert!(
+            (nodes_money + outside_money - ov.total.money.used).abs() < 0.005,
+            "nodes ({nodes_money}) + outside ({outside_money}) != used ({})",
+            ov.total.money.used
+        );
+    }
+
+    #[test]
+    fn a_week_above_one_hundred_percent_gives_its_projects_the_used_money_only() {
+        let tiny = tiny();
+        // Second window in LB's first week (distinct start and end, midpoint
+        // still in week 2 Nov): 100% + 48% = 148% -> Used = 100%, Extra = 48%.
+        tiny.history
+            .append(&WindowRecord {
+                account: tiny.lb_ref(),
+                k: crate::api::LimitKind::WeeklyAll,
+                m: None,
+                start: Some(utc("2026-11-06T00:00:00Z")),
+                end: utc("2026-11-08T17:00:00Z"),
+                final_percent: 48.0,
+                lost: Some(52.0),
+                last_sample: utc("2026-11-08T16:55:00Z"),
+                plan: Some("Max".to_string()),
+                uncertain: false,
+                reset: true,
+                from: None,
+            })
+            .unwrap();
+        let q = Query {
+            range: crate::stats::RangeKey::Weeks5,
+            accounts: Vec::new(),
+            host: None,
+        };
+        let page = projects_page(&tiny.ctx(), &q).unwrap();
+        let ov = crate::stats::overview::overview(&tiny.ctx(), &q).unwrap();
+        assert!(
+            ov.total.money.extra > 0.0,
+            "overview sees the extra above 100%"
+        );
+
+        let nodes_money: f64 = page
+            .nodes
+            .iter()
+            .filter(|n| n.level == 0)
+            .filter_map(|n| n.values.subscription)
+            .fold(0.0, |sum, v| sum + v);
+        let outside_money: f64 = page.outside.iter().map(|o| o.money).fold(0.0, |s, v| s + v);
+        assert!(
+            (nodes_money + outside_money - ov.total.money.used).abs() < 0.005,
+            "projects + outside ({}) must equal Used ({}), never Used + Extra",
+            nodes_money + outside_money,
+            ov.total.money.used
+        );
+    }
+
+    #[test]
+    fn a_session_on_two_hosts_counts_twice_and_over_two_weeks_once() {
+        let tiny = tiny();
+        // Same session id "s1" on atlas in a second week -> still counts once on atlas.
+        tiny.history
+            .append(&record(
+                "2026-11-11T10:00:00Z",
+                "s1",
+                "/home/sam/projects/atlas/engine",
+                atlas(),
+                "claude-opus-5-5",
+                500_000,
+            ))
+            .unwrap();
+        // Same session id "s1" on vega -> counts separately (R10: (host, session)).
+        let vega_dir = HistoryDir::at(tiny.dir.path(), "vega");
+        vega_dir
+            .append(&Event {
+                t: utc("2026-11-02T08:00:00Z"),
+                kind: EventKind::Live {
+                    account: Some(tiny.lb_ref()),
+                },
+            })
+            .unwrap();
+        std::fs::write(
+            tiny.dir.path().join("vega/host.json"),
+            "{\"machineId\":\"0b4e7c22-6a1d-4e3f-8c59-2d7a9e1b4f60\"}",
+        )
+        .unwrap();
+        vega_dir
+            .append(&record(
+                "2026-11-04T10:00:00Z",
+                "s1",
+                "/home/sam/projects/atlas/engine",
+                atlas(),
+                "claude-opus-5-5",
+                500_000,
+            ))
+            .unwrap();
+        let (projects, _) = crate::projects::load(&tiny.history, &tiny.accounts).unwrap();
+        let mut ctx = tiny.ctx();
+        ctx.projects = &projects;
+
+        let q = Query {
+            range: crate::stats::RangeKey::Weeks5,
+            accounts: Vec::new(),
+            host: None,
+        };
+        let page = projects_page(&ctx, &q).unwrap();
+        let detail = project_detail(&ctx, &q, &atlas()).unwrap();
+
+        // atlas has s1 (two weeks on atlas -> 1), s4 (atlas -> 1), s3 (atlas -> 1), s1 (vega -> 1) = 4.
+        let atlas_node = node(&page, "atlas");
+        assert_eq!(atlas_node.sessions, 4);
+        assert_eq!(detail.sessions, 4);
+        // Total sessions: atlas's 4 + acme-kb's s2 = 5.
+        assert_eq!(page.total.sessions, 5);
+    }
+
+    #[test]
+    fn the_matrix_total_is_the_projects_money() {
+        let tiny = tiny();
+        let q = Query {
+            range: crate::stats::RangeKey::Weeks5,
+            accounts: Vec::new(),
+            host: None,
+        };
+        let page = projects_page(&tiny.ctx(), &q).unwrap();
+        let nodes_money: f64 = page
+            .nodes
+            .iter()
+            .filter(|n| n.level == 0)
+            .filter_map(|n| n.values.subscription)
+            .fold(0.0, |sum, v| sum + v);
+        let matrix_money = page.matrix.total.subscription.expect("matrix total");
+        assert!(
+            (matrix_money - nodes_money).abs() < 0.005,
+            "matrix total ({matrix_money}) != nodes money ({nodes_money})"
+        );
+    }
+
+    #[test]
+    fn a_projects_detail_lists_its_four_largest_sessions_and_three_folders() {
+        let tiny = tiny();
+        // Add 5 sessions across 4 folders of atlas (plus existing s1, s4, s3).
+        tiny.history
+            .append_many(&[
+                record(
+                    "2026-11-11T12:00:00Z",
+                    "s5",
+                    "/home/sam/projects/atlas/api",
+                    atlas(),
+                    "claude-opus-5-5",
+                    5_000_000,
+                ),
+                record(
+                    "2026-11-11T13:00:00Z",
+                    "s6",
+                    "/home/sam/projects/atlas/cli",
+                    atlas(),
+                    "claude-opus-5-5",
+                    4_000_000,
+                ),
+                record(
+                    "2026-11-11T14:00:00Z",
+                    "s7",
+                    "/home/sam/projects/atlas/engine",
+                    atlas(),
+                    "claude-opus-5-5",
+                    2_500_000,
+                ),
+                // Cache-read-only record in another hour must not add to worked_hours (R9).
+                TokenRecord {
+                    t: utc("2026-11-11T15:00:00Z"),
+                    minutes: 60,
+                    session: "s5".to_string(),
+                    cwd: "/home/sam/projects/atlas/api".to_string(),
+                    project: atlas(),
+                    model: "claude-opus-5-5".to_string(),
+                    input: 0,
+                    out: 0,
+                    cw: 0,
+                    cr: 1_000_000,
+                    answers: 1,
+                    agent_answers: 0,
+                },
+            ])
+            .unwrap();
+        let (projects, _) = crate::projects::load(&tiny.history, &tiny.accounts).unwrap();
+        let mut ctx = tiny.ctx();
+        ctx.projects = &projects;
+
+        let q = Query {
+            range: crate::stats::RangeKey::Weeks5,
+            accounts: Vec::new(),
+            host: None,
+        };
+        let detail = project_detail(&ctx, &q, &atlas()).unwrap();
+
+        assert_eq!(detail.largest.len(), 4, "top 4 sessions");
+        assert_eq!(detail.largest[0].tokens.out, 5_000_000);
+        assert_eq!(
+            detail.largest[0].worked_hours, 1,
+            "cache-read-only hour does not count as worked_hours (R9)"
+        );
+        assert_eq!(detail.largest[1].tokens.out, 4_000_000);
+        assert_eq!(detail.largest[2].tokens.out, 3_000_000);
+        assert_eq!(detail.largest[3].tokens.out, 2_500_000);
+
+        assert_eq!(detail.folders.len(), 3, "top 3 folders by output");
+        // engine = 2M (s1) + 1M (s4) + 2.5M (s7) = 5.5M; api = 5M; cli = 4M; frontend = 3M (4th, omitted).
+        assert_eq!(detail.folders[0].0, "engine");
+        assert_eq!(detail.folders[0].1, 5_500_000);
+        assert_eq!(detail.folders[1].0, "api");
+        assert_eq!(detail.folders[1].1, 5_000_000);
+        assert_eq!(detail.folders[2].0, "cli");
+        assert_eq!(detail.folders[2].1, 4_000_000);
     }
 }

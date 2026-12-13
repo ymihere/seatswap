@@ -59,6 +59,7 @@ pub(crate) fn add_opt_value(current: &mut Option<Values>, next: &Values) {
 }
 
 /// Add `next` to one key's value, through [`Values::sum`].
+#[allow(dead_code)] // removed in X-1
 pub(crate) fn add_value<K: Ord>(values: &mut BTreeMap<K, Values>, key: K, next: &Values) {
     match values.get_mut(&key) {
         Some(current) => {
@@ -118,6 +119,7 @@ pub(crate) fn week_span(week: &AccountWeek) -> Range {
 
 /// The range that covers every account week whole, widened from `range` so a
 /// ratio divides a window by its own span.
+#[allow(dead_code)] // removed in X-1
 pub(crate) fn windows_span(weeks: &[AccountWeek], range: &Range) -> Range {
     let mut span = *range;
     for week in weeks {
@@ -891,6 +893,7 @@ pub(crate) fn week_of_record<'a>(
 
 /// The output tokens of each account's records whose window is one of its
 /// account weeks, keyed by the account and the calendar week of that window.
+#[allow(dead_code)] // removed in X-1
 pub(crate) fn output_by_account_week<'a>(
     weeks: &[AccountWeek],
     records: impl IntoIterator<Item = (&'a AccountRef, &'a TokenRecord)>,
