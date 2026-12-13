@@ -1,348 +1,451 @@
-/* Statistics: the Subscriptions page (ui/areas/statistics/subscriptions.js). */
-/* ---------- Subscriptions ---------- */
+/* Statistics: the Subscriptions page (R13 Subscriptions, S-2). */
 
-.stats-subscriptions {
-  flex: 1;
+.stats-subs {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  grid-template-rows: auto auto minmax(0, 1fr);
-  gap: 12px;
+  grid-template-columns: minmax(0, 1.68fr) minmax(0, 1fr);
+  gap: 10px;
+  align-items: start;
   min-width: 0;
-  min-height: 0;
+  flex: 0 0 auto;
 }
 
-.stats-subscriptions > .hcard {
-  min-width: 0;
-  min-height: 0;
-}
-
-/* ---------- the totals line ---------- */
-
-.stats-sub-totals {
-  grid-column: 1 / -1;
-  flex-direction: row;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 18px;
-  padding: 7px 12px;
-  font-size: 13px;
-  line-height: 18px;
-}
-
-.stats-sub-totals-title {
-  font-weight: 600;
-  white-space: nowrap;
-}
-
-.stats-sub-totals b {
-  font-weight: 600;
-}
-
-/* ---------- the shared row pieces ---------- */
-
-.stats-sub-account {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-
-.stats-sub-work {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  min-width: 0;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.stats-sub-basis {
-  white-space: nowrap;
-}
-
-.stats-warn {
-  color: var(--warn);
-}
-
-/* ---------- card 1: what does each plan give me? ---------- */
-
-.stats-sub-plans-body {
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
+.stats-page-stage:has(> .stats-subs) {
   overflow-y: auto;
 }
 
-.stats-sub-plans-row {
-  grid-template-columns: 104px minmax(0, 1fr) 166px 64px;
-  column-gap: 8px;
-}
-
-.stats-sub-sizes-head {
-  grid-template-columns: 1fr;
-  height: 22px;
-  color: var(--muted);
-  font-size: 11px;
-  line-height: 15px;
-}
-
-.stats-sub-size-row {
-  grid-template-columns: 30px minmax(0, 1fr) auto 84px;
-  column-gap: 8px;
-  height: 22px;
-}
-
-.stats-sub-size-text {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  min-width: 0;
-}
-
-/* The plan's name is the point of the line: it is not cut while the row has
-   room for it. */
-.stats-sub-size-text .stats-plan {
-  flex: none;
-}
-
-.stats-sub-size-name {
-  white-space: nowrap;
-}
-
-/* ---------- card 2: am I using what I pay for? ---------- */
-
-.stats-sub-usage-body {
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  overflow-y: auto;
-}
-
-.stats-sub-usage-row {
-  grid-template-columns: 136px 84px minmax(0, 1fr) 40px 64px 128px;
-  height: 26px;
-}
-
-.stats-sub-usage-group {
-  grid-template-columns: 1fr auto;
-  height: 20px;
-  font-size: 11px;
-}
-
-.stats-sub-group-company {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.stats-sub-usage-total {
-  font-weight: 600;
-  background: color-mix(in oklab, var(--text) 4%, transparent);
-}
-
-/* A subscription with no price ever entered: the price cell is muted and wraps
-   in its 84 px column, and "set it" is the Settings address for that row. */
-.stats-sub-no-price {
-  white-space: normal;
-  overflow: visible;
-  font-size: 11px;
-  line-height: 12px;
-}
-
-.stats-sub-no-price a {
-  color: var(--muted);
-  text-decoration: underline;
-}
-
-.stats-sub-no-price a:hover {
-  color: var(--text);
-}
-
-.stats-sub-no-price a:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 1px;
-}
-
-.stats-sub-total-label {
-  white-space: nowrap;
-}
-
-.stats-sub-api {
-  white-space: nowrap;
-}
-
-/* ---------- card 3: what 1 % of a limit buys ---------- */
-
-.stats-sub-acc-tabs {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  flex-wrap: wrap;
-  min-width: 0;
-}
-
-.stats-sub-acc-tab {
+.stats-subs .stats-acc {
   display: inline-flex;
   align-items: center;
-  height: 24px;
-  padding: 0 1px;
-  border: 1px solid transparent;
-  border-radius: 7px;
-  background: none;
-  color: var(--text);
+  justify-content: center;
+  min-width: 28px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 6px;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  line-height: 1;
+  white-space: nowrap;
 }
 
-.stats-sub-acc-tab:hover {
+.stats-sub-acc-un {
+  background: color-mix(in oklab, var(--muted) 22%, transparent);
+  color: var(--muted);
+}
+
+.stats-sub-left {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+/* Each subscription table */
+.stats-sub-row {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1.25fr) 50px minmax(0, 0.85fr) 44px 50px 48px 84px 46px;
+  column-gap: 8px;
+  align-items: center;
+  width: 100%;
+  padding: 7px 12px;
+  border: 0;
+  border-top: 1px solid var(--border);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  line-height: 16px;
+  text-align: left;
+  font-variant-numeric: tabular-nums;
+}
+
+.stats-sub-head {
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  padding-top: 6px;
+  padding-bottom: 6px;
+}
+
+.stats-sub-row-btn {
+  cursor: pointer;
+}
+
+.stats-sub-row-btn:hover {
   background: var(--hover);
 }
 
-.stats-sub-acc-tab-on {
-  background: var(--card-raised);
-  border-color: var(--border);
-  box-shadow: 0 1px 2px var(--border);
+.stats-sub-row-btn.is-selected {
+  background: color-mix(in oklab, var(--focus) 11%, transparent);
+  box-shadow: inset 2px 0 0 var(--focus);
 }
 
-.stats-sub-onepct-body {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
+.stats-sub-row-btn:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
 }
 
-.stats-sub-onepct {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 0 12px 8px;
+.stats-sub-total {
+  font-weight: 600;
+  background: color-mix(in oklab, var(--track) 45%, transparent);
 }
 
-.stats-sub-onepct-top {
+.stats-sub-unknown {
+  color: var(--muted);
+}
+
+.stats-sub-plan {
   display: flex;
-  align-items: center;
-  gap: 8px;
+  align-items: baseline;
+  gap: 4px;
   min-width: 0;
 }
 
-.stats-sub-models {
-  color: var(--muted);
-  font-size: 10px;
-  line-height: 14px;
-  white-space: nowrap;
+.stats-sub-plan-name {
+  color: var(--text);
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
 }
 
-.stats-sub-onepct-panels {
-  flex: 1;
-  min-height: 0;
+.stats-sub-plan-price {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.stats-sub-no-price {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  color: var(--muted);
+}
+
+.stats-sub-set-price {
+  color: var(--focus);
+  text-decoration: none;
+  font-weight: 500;
+}
+
+.stats-sub-set-price:hover {
+  text-decoration: underline;
+}
+
+.stats-sub-bar-cell {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.stats-sub-num {
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.stats-sub-muted {
+  color: var(--muted);
+}
+
+.stats-sub-extra-text {
+  color: var(--focus);
+}
+
+.stats-sub-extra-pill {
+  color: var(--focus);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.stats-sub-exp-val {
+  color: var(--danger);
+}
+
+.stats-sub-tag {
+  display: inline-block;
+  padding: 1px 5px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 14px;
+  white-space: nowrap;
+}
+
+.stats-sub-tag-open {
+  color: var(--muted);
+  background: color-mix(in oklab, var(--muted) 16%, transparent);
+}
+
+.stats-sub-tag-warn {
+  color: var(--warn);
+  background: color-mix(in oklab, var(--warn) 16%, transparent);
+}
+
+.stats-sub-tag-month {
+  color: var(--muted);
+  border: 1px dashed var(--border-strong);
+  background: transparent;
+}
+
+/* Week by week grid */
+.stats-sub-gscroll {
+  overflow-x: auto;
+  border-top: 1px solid var(--border);
+}
+
+.stats-sub-grid {
   display: flex;
   flex-direction: column;
+  min-width: 100%;
+  width: max-content;
 }
 
-.stats-sub-limit {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.stats-sub-limit .chart {
-  flex: 1;
-  min-height: 78px;
-}
-
-.stats-sub-note {
-  margin: 0;
-  padding: 5px 10px;
-  border-left: 2px solid currentColor;
-  border-radius: 7px;
+.stats-sub-grow {
+  display: grid;
+  column-gap: 4px;
+  align-items: center;
+  width: 100%;
+  padding: 6px 12px 6px 0;
+  border: 0;
+  border-top: 1px solid var(--border);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
   font-size: 12px;
-  line-height: 17px;
+  line-height: 16px;
+  text-align: left;
+  font-variant-numeric: tabular-nums;
 }
 
-.stats-sub-note-ok {
-  border-color: var(--focus);
-  background: color-mix(in oklab, var(--focus) 10%, transparent);
-  color: var(--text);
+.stats-sub-ghead {
+  border-top: 0;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  padding-top: 6px;
+  padding-bottom: 6px;
 }
 
-.stats-sub-note-warn {
-  border-color: var(--warn);
-  background: color-mix(in oklab, var(--warn) 14%, transparent);
-  color: var(--text);
+.stats-sub-ghead-col {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  white-space: nowrap;
 }
 
-.stats-sub-now {
+.stats-sub-ghead-run {
+  color: var(--focus);
+  font-size: 9px;
+}
+
+.stats-sub-gsticky {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  padding: 2px 0 2px 12px;
+  background: var(--card);
+}
+
+.stats-sub-grow-btn {
+  cursor: pointer;
+}
+
+.stats-sub-grow-btn:hover {
+  background: var(--hover);
+}
+
+.stats-sub-grow-btn:hover .stats-sub-gsticky {
+  background: color-mix(in oklab, var(--text) 7%, var(--card));
+}
+
+.stats-sub-grow-btn.is-selected {
+  background: color-mix(in oklab, var(--focus) 11%, transparent);
+}
+
+.stats-sub-grow-btn.is-selected .stats-sub-gsticky {
+  background: color-mix(in oklab, var(--focus) 11%, var(--card));
+  box-shadow: inset 2px 0 0 var(--focus);
+}
+
+.stats-sub-grow-btn:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+.stats-sub-gcell {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  white-space: nowrap;
+}
+
+/* Selected subscription detail (right) */
+.stats-sub-detail {
+  min-width: 0;
+}
+
+.stats-sub-dhead {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+
+.stats-sub-dhead-l {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.stats-sub-dbody {
+  padding: 0 12px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.stats-sub-plan-note {
   margin: 0;
   color: var(--muted);
-  font-size: 11px;
-  line-height: 15px;
+  font-size: 11.5px;
+  line-height: 16px;
 }
 
-/* ---------- card 4: tokens a week, per subscription and model ---------- */
-
-.stats-sub-tokens-body {
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  overflow-y: auto;
+.stats-sub-dkpis {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 4px 0;
 }
 
-.stats-sub-model-row {
-  column-gap: 10px;
-}
-
-.lr.hd.stats-sub-model-head {
-  height: 26px;
-  text-transform: none;
-  letter-spacing: 0;
-  font-size: 11px;
-  line-height: 12px;
-  white-space: normal;
-}
-
-.lr.hd.stats-sub-model-head > * {
-  white-space: normal;
-}
-
-.stats-sub-token-row {
-  height: 26px;
-}
-
-.stats-sub-token-cell {
+.stats-subs .stats-kpi {
   display: flex;
   flex-direction: column;
   gap: 2px;
   min-width: 0;
+  padding: 4px 10px;
 }
 
-.stats-sub-token-text {
-  font-size: 11px;
-  line-height: 13px;
+.stats-subs .stats-kpi + .stats-kpi {
+  border-left: 1px solid var(--border);
+}
+
+.stats-subs .stats-kpi-label {
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.stats-subs .stats-kpi-value {
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 20px;
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
-/* An estimated figure has no measured range: its bar is striped. */
-.stats-subscriptions .stats-ubar-est i {
-  background: repeating-linear-gradient(135deg, var(--c) 0 3px, transparent 3px 6px);
-  box-shadow: inset 0 0 0 1px var(--c);
-  border-radius: 4px;
-}
-
-.stats-sub-token-note {
-  margin: auto 0 0;
-  padding: 2px 12px 4px;
+.stats-subs .stats-kpi-sub {
   color: var(--muted);
   font-size: 11px;
   line-height: 15px;
+  white-space: nowrap;
+}
+
+.stats-sub-section-lab {
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.stats-sub-win-head {
+  display: grid;
+  grid-template-columns: 96px 50px 66px minmax(0, 1fr);
+  column-gap: 8px;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  padding-bottom: 3px;
+  border-bottom: 1px solid var(--border);
+}
+
+.stats-sub-wins {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 210px;
+  overflow-y: auto;
+}
+
+.stats-sub-win {
+  display: grid;
+  grid-template-columns: 96px 50px 66px minmax(0, 1fr);
+  column-gap: 8px;
+  align-items: center;
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.stats-sub-win-end {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.stats-sub-win-note {
+  color: var(--muted);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.stats-sub-dfoot {
+  margin-top: 2px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12px;
+}
+
+.stats-sub-dfrow {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.stats-sub-dflab {
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.stats-sub-dfval {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.stats-sub-fw {
+  margin: 0;
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--text);
 }

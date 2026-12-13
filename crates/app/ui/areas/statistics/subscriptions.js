@@ -1,1244 +1,918 @@
-// The Subscriptions page (spec §3.3, R6 of specs/plan-1.3/PLAN.md): what each
-// plan gives, whether it is used, what 1 % of a limit buys over the weeks, and
-// the tokens a full week holds per subscription and model. The page formats
-// and draws the struct; every sum, share and sentence comes from the Rust page.
+// The Subscriptions page (R13 Subscriptions, S-2): Each subscription, Week by
+// week, and the selected subscription detail on the right. Formats and draws
+// the Rust `SubscriptionsPage` struct; nothing is computed from other figures
+// except a percent of two shown amounts.
 
 import {
   accountName,
   accountNameText,
-  accountPlan,
   accountView,
-  amountNode,
-  amountTip,
   clear,
-  durationText,
-  hoursText,
+  dateTimeText,
   emptyLine,
   h,
-  isColor,
-  modelName,
-  percentText,
-  providerName,
+  hoursText,
+  isObject,
+  kpi,
   shortDate,
   tokens,
+  valueNode,
 } from "../../common.js";
-import { lines } from "../../charts.js";
 
-// The three limits the JSON may name, and the one wording of each.
-const LIMITS = {
-  week: { tab: "Week", phrase: "week" },
-  "5h": { tab: "5 h", phrase: "5 h window" },
-  month: { tab: "Month", phrase: "month" },
+const COMPANY_NAMES = {
+  anthropic: "Claude",
+  openai: "OpenAI",
+  ollama: "Ollama",
+  google: "Google",
 };
 
-// Why a figure in hours of work is missing: no hour of the last 4 weeks holds
-// priced work of the company's models (the Rust page's worked hour).
-const NO_WORKED_HOUR = "no hour with priced work of this company in the last 4 weeks";
+function hasCurrency(currency) {
+  return typeof currency === "string" && /^[A-Z]{3}$/.test(currency);
+}
 
-// Which subscriptions the totals line and the total row count (the Rust page's
-// `UsageEntry::counted`).
-const TOTALS_COUNT =
-  "the totals count the subscriptions with a finished week in this range whose work seatswap records; Google's work is not recorded";
-
-function requireObject(value, what) {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) {
-    throw new Error(`${what} must be an object, not ${JSON.stringify(value)}`);
+function percentNode(part, whole, suffix, zeroReason) {
+  if (typeof part !== "number" || typeof whole !== "number" || whole <= 0) {
+    return h("span", { class: "stats-sub-muted", text: "—", title: zeroReason });
   }
-  return value;
+  const text = `${Math.round((part / whole) * 100)} %${suffix ? ` ${suffix}` : ""}`;
+  return h("span", { text });
 }
 
-function requireArray(value, what) {
-  if (!Array.isArray(value)) {
-    throw new Error(`${what} must be a list, not ${JSON.stringify(value)}`);
+function extraAmount(amount, env, opts) {
+  const node = env.amount(amount, opts);
+  if (!hasCurrency(env.currency)) return node;
+  return h("span", {}, [document.createTextNode("+"), node]);
+}
+
+function formatTimes(value) {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) return null;
+  return value >= 10 ? `${Math.round(value)} ×` : `${value.toFixed(1)} ×`;
+}
+
+function validateSplit(split, label) {
+  if (!isObject(split)) throw new Error(`${label} is missing its money split`);
+  for (const field of ["paid", "used", "expired", "open", "notRead", "extra"]) {
+    if (typeof split[field] !== "number" || !Number.isFinite(split[field]) || split[field] < 0) {
+      throw new Error(`${label}.${field} is invalid: ${JSON.stringify(split[field])}`);
+    }
   }
-  return value;
 }
 
-function requireString(value, what) {
-  if (typeof value !== "string" || value === "") {
-    throw new Error(`${what} must be a non-empty string, not ${JSON.stringify(value)}`);
+function validateCell(cell, label) {
+  if (!isObject(cell) || typeof cell.subscription !== "string" || cell.subscription === "") {
+    throw new Error(`${label} is invalid`);
   }
-  return value;
-}
-
-function optionalString(value, what) {
-  if (value === null || value === undefined) return null;
-  return requireString(value, what);
-}
-
-function requireNumber(value, what) {
-  if (typeof value !== "number" || !Number.isFinite(value)) {
-    throw new Error(`${what} must be a finite number, not ${JSON.stringify(value)}`);
+  if (cell.span !== "week" && cell.span !== "month") {
+    throw new Error(`${label}.span is invalid: ${JSON.stringify(cell.span)}`);
   }
-  return value;
-}
-
-function optionalNumber(value, what) {
-  if (value === null || value === undefined) return null;
-  return requireNumber(value, what);
-}
-
-function requireWholeNumber(value, what) {
-  const number = requireNumber(value, what);
-  if (!Number.isInteger(number) || number < 0) {
-    throw new Error(`${what} must be a whole number of 0 or more, not ${JSON.stringify(value)}`);
+  if (cell.state !== "finished" && cell.state !== "running" && cell.state !== "notRead") {
+    throw new Error(`${label}.state is invalid: ${JSON.stringify(cell.state)}`);
   }
-  return number;
-}
-
-function requireBoolean(value, what) {
-  if (typeof value !== "boolean") {
-    throw new Error(`${what} must be true or false, not ${JSON.stringify(value)}`);
+  if (cell.state === "notRead") {
+    if (cell.usedPercent !== null) {
+      throw new Error(`${label}.usedPercent must be null for notRead`);
+    }
+  } else if (
+    typeof cell.usedPercent !== "number" ||
+    !Number.isFinite(cell.usedPercent) ||
+    cell.usedPercent < 0
+  ) {
+    throw new Error(`${label}.usedPercent is invalid`);
   }
-  return value;
-}
-
-function requireTime(value, what) {
-  requireString(value, what);
-  if (Number.isNaN(Date.parse(value))) {
-    throw new Error(`${what} has no readable time: ${JSON.stringify(value)}`);
+  if (
+    typeof cell.extraPercent !== "number" ||
+    !Number.isFinite(cell.extraPercent) ||
+    cell.extraPercent < 0
+  ) {
+    throw new Error(`${label}.extraPercent is invalid`);
   }
-  return value;
-}
-
-function limitInfo(value) {
-  requireString(value, "a limit");
-  const info = LIMITS[value];
-  if (info === undefined) {
-    throw new Error(`unknown limit ${JSON.stringify(value)}: use week, 5h or month`);
+  if (cell.money !== null) validateSplit(cell.money, `${label}.money`);
+  if (!Array.isArray(cell.windows)) throw new Error(`${label}.windows is missing`);
+  for (const [wi, win] of cell.windows.entries()) {
+    if (
+      !isObject(win) ||
+      typeof win.end !== "string" ||
+      typeof win.used !== "number" ||
+      !Number.isFinite(win.used) ||
+      win.used < 0 ||
+      typeof win.running !== "boolean" ||
+      typeof win.reset !== "boolean"
+    ) {
+      throw new Error(`${label}.windows[${wi}] is invalid`);
+    }
   }
-  return info;
 }
 
-// The company name as plain text, through common.js's one provider tag: an
-// unknown company is an error there, never a tag of its own.
-function companyText(company) {
-  return providerName(company).textContent;
-}
-
-function colorOf(env, id) {
-  const view = accountView(env.accounts, id);
-  return view && isColor(view.color) ? view.color : "var(--muted)";
-}
-
-function planNode(plan, id, env) {
-  const text = optionalString(plan, "a plan");
-  if (text !== null) return h("span", { class: "stats-plan", text });
-  return accountPlan(env.accounts, id);
-}
-
-function amountCell(value, currency, reason) {
-  const node = amountNode(value, currency);
-  if (value === null || value === undefined) node.title = reason;
-  return node;
-}
-
-function shareCell(value, reason) {
-  if (value === null || value === undefined) {
-    return h("span", { class: "n mf", text: "—", title: reason });
+function validateGridCell(entry, label) {
+  if (entry === "none") return;
+  if (!isObject(entry)) throw new Error(`${label} is invalid`);
+  if (Object.prototype.hasOwnProperty.call(entry, "month")) {
+    if (!isObject(entry.month) || typeof entry.month.ends !== "string") {
+      throw new Error(`${label}.month is invalid`);
+    }
+    return;
   }
-  return h("span", { class: "n", text: percentText(requireNumber(value, "a used share")) });
+  if (Object.prototype.hasOwnProperty.call(entry, "cell")) {
+    validateCell(entry.cell, `${label}.cell`);
+    return;
+  }
+  throw new Error(`${label} has unknown grid variant`);
 }
 
-// A subscription row whose price was never entered: the row's id is the stored
-// account's id or the provider subscription's `account.acc`, the item the
-// Settings address `#settings/accounts?<id>` accepts. A row whose entered price
-// cannot be shown in the display currency keeps its "—" with its reason.
-function noPriceCell(id) {
-  return h("span", { class: "mf stats-sub-no-price" }, [
-    "no price yet · ",
+function validateSubscriptions(data) {
+  if (!isObject(data)) throw new Error("stats_subscriptions returned an unexpected reply");
+  if (!Array.isArray(data.weeks) || !data.weeks.every((w) => typeof w === "string")) {
+    throw new Error("subscriptions.weeks is invalid");
+  }
+  if (data.runningWeek !== null && typeof data.runningWeek !== "string") {
+    throw new Error("subscriptions.runningWeek is invalid");
+  }
+  if (!Array.isArray(data.rows)) throw new Error("subscriptions.rows is missing");
+  for (const [index, row] of data.rows.entries()) {
+    if (
+      !isObject(row) ||
+      typeof row.id !== "string" ||
+      row.id === "" ||
+      typeof row.company !== "string"
+    ) {
+      throw new Error(`subscriptions.rows[${index}] is invalid`);
+    }
+    if (
+      row.priceMonth !== null &&
+      (typeof row.priceMonth !== "number" || !Number.isFinite(row.priceMonth) || row.priceMonth < 0)
+    ) {
+      throw new Error(`subscriptions.rows[${index}].priceMonth is invalid`);
+    }
+    if (row.money !== null) validateSplit(row.money, `subscriptions.rows[${index}].money`);
+    if (row.api !== null && !isObject(row.api)) {
+      throw new Error(`subscriptions.rows[${index}].api is invalid`);
+    }
+    if (
+      row.timesPaid !== null &&
+      (typeof row.timesPaid !== "number" || !Number.isFinite(row.timesPaid) || row.timesPaid < 0)
+    ) {
+      throw new Error(`subscriptions.rows[${index}].timesPaid is invalid`);
+    }
+    if (!Array.isArray(row.grid) || row.grid.length !== data.weeks.length) {
+      throw new Error(`subscriptions.rows[${index}].grid length does not match weeks`);
+    }
+    row.grid.forEach((cell, ci) =>
+      validateGridCell(cell, `subscriptions.rows[${index}].grid[${ci}]`)
+    );
+    if (row.now !== null) {
+      if (
+        !isObject(row.now) ||
+        typeof row.now.usedPercent !== "number" ||
+        !Number.isFinite(row.now.usedPercent) ||
+        row.now.usedPercent < 0 ||
+        typeof row.now.resetsAt !== "string"
+      ) {
+        throw new Error(`subscriptions.rows[${index}].now is invalid`);
+      }
+    }
+    if (row.notReadSince !== null && typeof row.notReadSince !== "string") {
+      throw new Error(`subscriptions.rows[${index}].notReadSince is invalid`);
+    }
+    if (row.fullWeek !== null) {
+      if (
+        !isObject(row.fullWeek) ||
+        typeof row.fullWeek.tokens !== "number" ||
+        !Number.isFinite(row.fullWeek.tokens) ||
+        row.fullWeek.tokens < 0 ||
+        typeof row.fullWeek.basisHours !== "number" ||
+        !Number.isFinite(row.fullWeek.basisHours) ||
+        row.fullWeek.basisHours < 0
+      ) {
+        throw new Error(`subscriptions.rows[${index}].fullWeek is invalid`);
+      }
+    } else if (typeof row.fullWeekMissing !== "string" || row.fullWeekMissing === "") {
+      throw new Error(`subscriptions.rows[${index}].fullWeekMissing is missing`);
+    }
+  }
+  if (data.unknown !== null && !isObject(data.unknown)) {
+    throw new Error("subscriptions.unknown is invalid");
+  }
+  if (!isObject(data.total)) throw new Error("subscriptions.total is missing");
+  if (
+    typeof data.total.priceMonth !== "number" ||
+    !Number.isFinite(data.total.priceMonth) ||
+    data.total.priceMonth < 0
+  ) {
+    throw new Error("subscriptions.total.priceMonth is invalid");
+  }
+  validateSplit(data.total.money, "subscriptions.total.money");
+  if (!isObject(data.total.api)) throw new Error("subscriptions.total.api is missing");
+  if (
+    data.total.timesPaid !== null &&
+    (typeof data.total.timesPaid !== "number" ||
+      !Number.isFinite(data.total.timesPaid) ||
+      data.total.timesPaid < 0)
+  ) {
+    throw new Error("subscriptions.total.timesPaid is invalid");
+  }
+  if (!isObject(data.notes)) throw new Error("subscriptions.notes is missing");
+}
+
+function firstMonthEntry(grid) {
+  for (const item of grid) {
+    if (isObject(item) && Object.prototype.hasOwnProperty.call(item, "month")) {
+      return item.month;
+    }
+  }
+  return null;
+}
+
+function firstCellMissing(grid) {
+  for (const item of grid) {
+    if (
+      isObject(item) &&
+      Object.prototype.hasOwnProperty.call(item, "cell") &&
+      typeof item.cell.moneyMissing === "string" &&
+      item.cell.moneyMissing !== ""
+    ) {
+      return item.cell.moneyMissing;
+    }
+  }
+  return null;
+}
+
+function hasAnyGridCell(grid) {
+  return grid.some((g) => isObject(g) && Object.prototype.hasOwnProperty.call(g, "cell"));
+}
+
+function noPriceNode(id) {
+  return h("span", { class: "stats-sub-no-price" }, [
+    document.createTextNode("· no price yet · "),
     h("a", {
       href: `#settings/accounts?${id}`,
       class: "stats-sub-set-price",
       text: "set it",
       title: "Enter the monthly price in Settings → Accounts",
+      onclick: (event) => event.stopPropagation(),
     }),
   ]);
 }
 
-// A subscribed price in the display currency; the price the user entered stays
-// in the tooltip when the row carries one.
-function priceCell(row, currency, reason, env) {
-  const price = optionalNumber(row.priceMonth, "a usage row's priceMonth");
-  // The "all" total row is a sum, not a subscription: it never carries a link.
-  if (row.id !== "all" && price === null) {
-    const id = requireString(row.id, "a usage row's id");
-    // Settings can only open a row its account or provider subscription gives:
-    // a Claude account no longer stored has no such row, so its cell keeps
-    // "—" with the row's reason.
-    if (
-      (row.entered === null || row.entered === undefined) &&
-      accountView(env.accounts, id) !== null
-    ) {
-      return noPriceCell(id);
-    }
+function planPriceNode(row, env, { withPeriod = false } = {}) {
+  const planName = row.plan || COMPANY_NAMES[row.company] || row.company;
+  if (row.priceMonth === null) {
+    return h("span", { class: "stats-sub-plan" }, [
+      h("span", { class: "stats-sub-plan-name", text: planName, title: row.planNote || planName }),
+      noPriceNode(row.id),
+    ]);
   }
-  const node = amountCell(price, currency, reason);
-  if (row.entered === null || row.entered === undefined) return node;
-  requireObject(row.entered, "a usage row's entered price");
-  const amount = requireNumber(row.entered.amount, "an entered price's amount");
-  const enteredCurrency = optionalString(
-    row.entered.currency,
-    "an entered price's currency"
-  );
-  node.title = `entered as ${amount}${enteredCurrency === null ? "" : ` ${enteredCurrency}`}${
-    typeof currency === "string" ? `, shown in ${currency}` : ""
-  }`;
+  const priceChildren = [document.createTextNode("· "), env.amount(row.priceMonth)];
+  if (withPeriod) priceChildren.push(document.createTextNode(" a month"));
+  const node = h("span", { class: "stats-sub-plan" }, [
+    h("span", { class: "stats-sub-plan-name", text: planName }),
+    h("span", { class: "stats-sub-muted stats-sub-plan-price" }, priceChildren),
+  ]);
+  if (row.planNote) node.title = row.planNote;
   return node;
 }
 
-// A bar's width is a percent; the text beside it carries the number itself,
-// which may pass 100. An estimated bar is striped by its class.
-function barNode(percent, color, title, estimated) {
-  const bar = h("span", {
-    class: `stats-ubar${estimated ? " stats-ubar-est" : ""}`,
-    style: { "--c": color },
-  });
-  if (percent !== null) {
-    const value = requireNumber(percent, "a bar width");
-    if (value < 0) throw new Error(`a bar width ${String(value)} is not a percent`);
-    const fill = h("i", { style: { width: `${Math.min(value, 100)}%` } });
-    if (!estimated) fill.style.background = color;
-    bar.appendChild(fill);
-  }
-  if (title) bar.title = title;
-  return bar;
-}
-
-function ratioText(value, what) {
-  const fixed = requireNumber(value, what).toFixed(2);
-  return fixed.endsWith("0") ? fixed.slice(0, -1) : fixed;
-}
-
-// An hours figure of work: whole hours from 1h up, minutes below ("30h",
-// "40min"), hours not rolled into days.
-function workHoursText(hours) {
-  const value = requireNumber(hours, "a number of hours");
-  if (value < 0) throw new Error(`a number of hours ${String(value)} is negative`);
-  return hoursText(value >= 1 ? Math.round(value) : Math.round(value * 60) / 60, { upTo: "h" });
-}
-
-function signedPercentText(value) {
-  const number = requireNumber(value, "a change's percent");
-  if (number === 0) return percentText(0);
-  const sign = number < 0 ? "−" : "+";
-  return `${sign}${percentText(Math.abs(number))}`;
-}
-
-function cardHead(title, sub) {
-  return h("div", { class: "ch" }, [
-    h("span", { class: "t", text: title }),
-    typeof sub === "string" ? h("span", { class: "s", text: sub }) : null,
-  ]);
-}
-
-// ---------------------------------------------------------------------------
-// the totals line
-// ---------------------------------------------------------------------------
-
-function totalsCard(totals, missing, currency, env) {
-  requireObject(totals, "totals");
-  const count = requireWholeNumber(totals.count, "totals.count");
-  const price = optionalNumber(totals.priceMonth, "totals.priceMonth");
-  const api = optionalNumber(totals.apiMonth, "totals.apiMonth");
-  const times = optionalNumber(totals.timesPaid, "totals.timesPaid");
-  const used = optionalNumber(totals.tokensUsedMonth, "totals.tokensUsedMonth");
-  const weeks = requireWholeNumber(totals.weeks, "totals.weeks");
-  const partial = requireArray(totals.partial, "totals.partial");
-
-  const card = h("div", { class: "hcard stats-sub-totals" });
-  // A sum over no counted subscription has no figure at all: the line says
-  // why (`usageTotal.missing`) instead of writing 0 for each sum.
-  if (count === 0) {
-    card.appendChild(
-      h("span", {
-        class: "mf",
-        text: `No totals: ${missing}.`,
-        title: TOTALS_COUNT,
-      })
-    );
-    return card;
-  }
-  card.appendChild(
-    h("span", {
-      class: "x13 stats-sub-totals-title",
-      text: `All ${count} subscription${count === 1 ? "" : "s"}, a month`,
-      title: TOTALS_COUNT,
-    })
-  );
-  card.appendChild(
-    h("span", {}, ["cost ", h("b", {}, [amountCell(price, currency, "no price in this range")])])
-  );
-  const worth = h("span", {}, [
-    "worth ",
-    h("b", {}, [amountCell(api, currency, "no API value in this range")]),
-    " at API prices ",
-  ]);
-  if (times === null) {
-    worth.appendChild(h("span", { class: "mf", text: "(× —)", title: "no price to compare with" }));
-  } else {
-    worth.appendChild(h("span", { class: "mf", text: `(× ${times.toFixed(1)})` }));
-  }
-  card.appendChild(worth);
-  if (used === null) {
-    card.appendChild(
-      h("span", { class: "mf", text: "tokens used —", title: "no tokens measured in this range" })
-    );
-  } else {
-    card.appendChild(h("span", {}, ["tokens used ", h("b", { text: tokens(used) })]));
-  }
-  card.appendChild(h("span", { class: "sp" }));
-  const weeksNode = h("span", {
-    class: "xs mf",
-    text: `from ${rangeWeeksText(weeks)}`,
-  });
-  for (const entry of partial) {
-    requireObject(entry, "an entry of totals.partial");
-    const id = requireString(entry.id, "totals.partial[].id");
-    const ownWeeks = requireWholeNumber(entry.weeks, "totals.partial[].weeks");
-    weeksNode.appendChild(
-      document.createTextNode(`, ${accountNameText(env.accounts, id)} from its ${ownWeeks}`)
-    );
-  }
-  card.appendChild(weeksNode);
-  return card;
-}
-
-// ---------------------------------------------------------------------------
-// card 1: what does each plan give me?
-// ---------------------------------------------------------------------------
-
-// The finished calendar weeks a figure covers: "the last 3 weeks", or, in a
-// range whose only week still runs, the windows of it that have finished.
-function rangeWeeksText(weeks) {
-  if (weeks === 0) return "the windows of this week that have finished";
-  return `the last ${weeks} week${weeks === 1 ? "" : "s"}`;
-}
-
-function trendNode(change) {
-  requireObject(change, "a change");
-  const model = requireString(change.model, "change.model");
-  const percent = requireNumber(change.percent, "change.percent");
-  const since = requireTime(change.since, "change.since");
-  const before = requireNumber(change.before, "change.before");
-  const after = requireNumber(change.after, "change.after");
-  return h("span", {
-    class: "stats-warn",
-    text: `${modelName(model)} ${signedPercentText(percent)} since ${shortDate(since)}`,
-    title: `1 % bought ${tokens(before)} tokens before, ${tokens(after)} since`,
-  });
-}
-
-// The reference plan's name and id. `sizes.reference` is the reference
-// subscription's id; its name comes from its size row, else the account view.
-function referencePlan(sizes, env) {
-  if (sizes.reference === null || sizes.reference === undefined) {
-    return { id: null, text: "—", title: "no measured plan in this range" };
-  }
-  const reference = requireString(sizes.reference, "sizes.reference");
-  const rows = requireArray(sizes.rows, "sizes.rows");
-  const row = rows.find((candidate) => candidate && candidate.id === reference);
-  if (row) {
-    const plan = optionalString(row.plan, "sizes.rows[].plan");
-    if (plan !== null) return { id: reference, text: plan, title: `measured against ${plan}` };
-    const view = accountView(env.accounts, reference);
-    if (view && typeof view.plan === "string" && view.plan !== "") {
-      return {
-        id: reference,
-        text: view.plan,
-        title: `measured against ${view.plan}`,
-      };
+function maxExtraScale(rows, totalMoney) {
+  let scale = 1;
+  const check = (m) => {
+    if (m && m.paid > 0 && m.extra > 0) {
+      scale = Math.max(scale, 1 + m.extra / m.paid);
     }
-  }
-  throw new Error(`sizes.reference ${JSON.stringify(reference)} names no plan row`);
+  };
+  for (const row of rows) check(row.money);
+  check(totalMoney);
+  return scale;
 }
 
-function planRowNode(row, env, unmeasured) {
-  requireObject(row, "a plan row");
-  const id = requireString(row.id, "a plan row's id");
-  companyText(row.company);
-  const company = requireString(row.company, "a plan row's company");
-  const fullHours = optionalNumber(row.fullHours, "a plan row's fullHours");
-  const fullTokens = optionalNumber(row.fullTokens, "a plan row's fullTokens");
-  const basis = optionalNumber(row.basisHours, "a plan row's basisHours");
-  const thin = requireBoolean(row.thin, "a plan row's thin");
-  const missing = optionalString(row.missing, "a plan row's missing reason");
+function timesNode(timesPaid, reason) {
+  const text = formatTimes(timesPaid);
+  if (text !== null) return h("span", { text });
+  return h("span", { class: "stats-sub-muted", text: "—", title: reason });
+}
 
-  const line = h("div", { class: "lr stats-sub-plans-row" });
-  const account = h("span", { class: "stats-sub-account" });
-  account.appendChild(accountName(env.accounts, id));
-  account.appendChild(planNode(row.plan, id, env));
-  line.appendChild(account);
-
-  const work = h("span", { class: "stats-sub-work" });
-  if (missing !== null) {
-    work.appendChild(h("span", { class: "mf", text: "—", title: missing }));
-  } else if ((fullHours === null) !== (fullTokens === null)) {
-    throw new Error(`a plan row ${JSON.stringify(id)} has only one of fullHours and fullTokens`);
-  } else if (fullHours === null) {
-    work.appendChild(h("span", { class: "mf", text: "—", title: NO_WORKED_HOUR }));
-  } else {
-    if (fullHours < 0) throw new Error(`a plan row's fullHours are negative: ${fullHours}`);
-    if (fullTokens < 0) throw new Error(`a plan row's fullTokens are negative: ${fullTokens}`);
-    work.appendChild(h("b", { text: workHoursText(fullHours) }));
-    work.appendChild(document.createTextNode(" of work · "));
-    work.appendChild(h("b", { text: tokens(fullTokens) }));
-    work.appendChild(document.createTextNode(" tokens"));
-    if (company === "ollama") work.appendChild(h("span", { class: "mf", text: " a month" }));
-    work.title =
-      "a full limit in hours you actually worked with this company's models over the last 4 weeks, at their average cost, and in tokens at your mix of models";
+function rowMissingReason(row) {
+  if (row.priceMonth === null) return "no monthly price set";
+  const cellMissing = firstCellMissing(row.grid);
+  if (cellMissing !== null) return cellMissing;
+  const month = firstMonthEntry(row.grid);
+  if (month !== null) {
+    return `monthly limit: counted in the week it ends, ${shortDate(month.ends)}`;
   }
-  line.appendChild(work);
+  if (row.money === null) return "no usage reading yet";
+  return "nothing paid in this range";
+}
 
-  if (missing !== null) {
-    line.appendChild(h("span", { class: "mf", text: "—", title: missing }));
-  } else if (unmeasured.has(id)) {
-    // Its factor still leans on the plan's name (Plan sizes says "not
-    // measured yet"), so there is no measured course over the weeks either.
-    line.appendChild(
-      h("span", {
-        class: "stats-warn",
-        text: "not measured yet",
-        title: "too little priced work in this range: the hours lean on the plan's name",
-      })
-    );
-  } else {
-    // Too few points tell no change, so such a line is not called steady.
-    const trendMissing = optionalString(row.trendMissing, "a plan row's trendMissing");
-    if (row.trend !== null && row.trend !== undefined) {
-      line.appendChild(trendNode(row.trend));
-    } else if (trendMissing !== null) {
-      line.appendChild(h("span", { class: "mf", text: "—", title: trendMissing }));
-    } else {
-      line.appendChild(h("span", { class: "mf", text: "steady" }));
+function rowTimesReason(row, currency) {
+  if (row.api === null) return "seatswap does not record this provider's work";
+  if (row.priceMonth === null) return "no monthly price set";
+  if (row.money === null || row.money.paid <= 0) return rowMissingReason(row);
+  if (row.api.apiPartial || row.api.api === null) {
+    return row.api.apiMissing || "API value is partial";
+  }
+  if (hasCurrency(currency) && row.api.apiCurrency && row.api.apiCurrency !== currency) {
+    return `API value is in ${row.api.apiCurrency}, not ${currency}`;
+  }
+  return "not available";
+}
+
+function totalTimesReason(total, currency) {
+  if (total.money.paid <= 0) return "nothing paid in this range";
+  if (total.api.apiPartial || total.api.api === null) {
+    return total.api.apiMissing || "API value is partial";
+  }
+  if (hasCurrency(currency) && total.api.apiCurrency && total.api.apiCurrency !== currency) {
+    return `API value is in ${total.api.apiCurrency}, not ${currency}`;
+  }
+  return "ratio requires full API value and paid money";
+}
+
+function buildWindowRows(row, env) {
+  const list = h("div", { class: "stats-sub-wins" });
+  const entries = [];
+  let prevPlan = null;
+
+  for (const item of row.grid) {
+    if (!isObject(item) || !Object.prototype.hasOwnProperty.call(item, "cell")) continue;
+    const cell = item.cell;
+    if (cell.state === "notRead") {
+      entries.push({ kind: "notRead", cell });
+      continue;
     }
+    const cellMissing =
+      typeof cell.moneyMissing === "string" && cell.moneyMissing !== ""
+        ? cell.moneyMissing
+        : rowMissingReason(row);
+
+    cell.windows.forEach((win, wi) => {
+      const notes = [];
+      if (win.reset) notes.push("reset early");
+      if (wi > 0 && cell.extraPercent > 0) notes.push("second window: extra");
+      if (cell.span === "month") notes.push("one month");
+      if (win.plan && prevPlan && win.plan !== prevPlan) {
+        notes.push(`plan changed to ${win.plan}`);
+      }
+      if (win.plan) prevPlan = win.plan;
+      entries.push({
+        kind: "window",
+        cell,
+        win,
+        isLastInCell: wi === cell.windows.length - 1,
+        notes,
+        cellMissing,
+      });
+    });
   }
 
-  const basisNode = h("span", { class: "n stats-sub-basis" });
-  if (missing !== null) {
-    basisNode.appendChild(h("span", { class: "mf", text: "—", title: missing }));
-  } else if (basis === null) {
-    basisNode.appendChild(h("span", { class: "mf", text: "—", title: "no work in this range" }));
-  } else {
-    if (basis < 0) throw new Error(`a plan row's basisHours is negative: ${basis}`);
-    basisNode.appendChild(document.createTextNode(workHoursText(basis)));
-    if (thin && !unmeasured.has(id)) {
-      basisNode.appendChild(
-        h("span", {
-          class: "stats-warn",
-          text: " · thin",
-          title: "the range's half-width is more than 20 % of the value",
-        })
+  if (entries.length === 0) {
+    const month = firstMonthEntry(row.grid);
+    if (month !== null) {
+      list.appendChild(
+        emptyLine(`monthly limit: counted in the week it ends, ${shortDate(month.ends)}`)
       );
+    } else {
+      list.appendChild(emptyLine("no usage reading yet"));
     }
+    return list;
   }
-  line.appendChild(basisNode);
-  return line;
-}
 
-function planSizes(sizes, env, body) {
-  requireObject(sizes, "sizes");
-  const rows = requireArray(sizes.rows, "sizes.rows");
-  const reference = referencePlan(sizes, env);
-
-  body.appendChild(
-    h("div", { class: "lr stats-sub-sizes-head" }, [
-      h("span", {
-        text:
-          reference.id === null
-            ? "Plan sizes: no plan measured in this range yet"
-            : `Plan sizes, measured against ${reference.text}`,
-        title: reference.title,
-      }),
-    ])
-  );
-  if (rows.length === 0) {
-    body.appendChild(emptyLine("no measured plan in this range"));
-    return;
-  }
-  for (const row of rows) {
-    requireObject(row, "a plan size row");
-    const id = optionalString(row.id, "a plan size row's id");
-    if (id !== null && id === reference.id) continue;
-    const plan = optionalString(row.plan, "a plan size row's plan");
-    const ofReference = optionalNumber(row.ofReference, "a plan size row's ofReference");
-    const low = optionalNumber(row.low, "a plan size row's low");
-    const high = optionalNumber(row.high, "a plan size row's high");
-    const byName = optionalNumber(row.byName, "a plan size row's byName");
-    const measured = requireBoolean(row.measured, "a plan size row's measured");
-
-    const line = h("div", { class: "lr stats-sub-size-row" });
-    line.appendChild(id === null ? h("span") : accountName(env.accounts, id));
-    const text = h("span", { class: "stats-sub-size-text" });
-
-    if (ofReference === null) {
-      if (measured) {
-        throw new Error(`a plan size row with no ratio of the reference is measured`);
-      }
-      if (low !== null || high !== null) {
-        throw new Error(`a plan size row with no ratio of the reference has a range`);
-      }
-      text.classList.add("mf");
-      text.appendChild(planNode(plan, id, env));
-      text.appendChild(document.createTextNode(" · not measured yet"));
-      if (byName !== null) {
-        text.appendChild(
-          document.createTextNode(`, counts as ${ratioText(byName, "byName")}× by its name`)
-        );
-      }
-      line.appendChild(text);
-      line.appendChild(h("span"));
-      line.appendChild(h("span"));
-      body.appendChild(line);
+  // Oldest first, matching #mk-subs and "Week by week" so plan changes read in order.
+  for (const entry of entries) {
+    if (entry.kind === "notRead") {
+      const { cell } = entry;
+      const noteEl = cell.money
+        ? h("span", { class: "stats-sub-win-note" }, [
+            env.amount(cell.money.paid),
+            document.createTextNode(" paid"),
+          ])
+        : h("span", {
+            class: "stats-sub-win-note",
+            text: cell.moneyMissing || rowMissingReason(row),
+          });
+      list.appendChild(
+        h("div", { class: "stats-sub-win" }, [
+          h("span", { class: "stats-sub-win-end", text: `week of ${shortDate(cell.week)}` }),
+          h("span", { class: "stats-sub-num" }, [
+            h("span", { class: "stats-sub-tag stats-sub-tag-warn", text: "not read" }),
+          ]),
+          h("span", {
+            class: "stats-sub-num stats-sub-muted",
+            text: "—",
+            title: "usage was not read; neither used nor expired",
+          }),
+          noteEl,
+        ])
+      );
       continue;
     }
 
-    if (low === null || high === null) {
-      throw new Error(`a plan size row with a ratio of the reference has no range`);
+    const { cell, win, isLastInCell, notes, cellMissing } = entry;
+    const endChildren = [document.createTextNode(shortDate(win.end))];
+    if (win.running) {
+      endChildren.push(h("span", { class: "stats-sub-tag stats-sub-tag-open", text: "open" }));
     }
-    if (high < low) throw new Error(`a plan size row's high ${high} is below its low ${low}`);
-    text.appendChild(h("b", { text: `${ratioText(ofReference, "ofReference")}× ${reference.text}` }));
-    if (plan !== null && plan !== reference.text) {
-      text.appendChild(h("span", { class: "stats-plan", text: ` · ${plan}` }));
-    }
-    if (!measured) text.classList.add("mf");
-    line.appendChild(text);
-    if (byName === null) {
-      line.appendChild(
-        h("span", {
-          class: "mf stats-sub-size-name",
-          text: "by name —",
-          title: "this plan's name gives no capacity",
-        })
-      );
-    } else {
-      line.appendChild(
-        h("span", {
-          class: "mf stats-sub-size-name",
-          text: `by name ${ratioText(byName, "byName")}×`,
-          title: "the size the plan's name gives, against the reference plan",
-        })
-      );
-    }
-    line.appendChild(
-      measured
-        ? h("span", {
-            class: "n mf",
-            text: `± ${ratioText((high - low) / 2, "a plan size row's range")}`,
-            title: "the range of the ratio",
-          })
-        : h("span", {
-            class: "n mf",
-            text: "not measured",
-            title: "only a few hours of work rest on this figure",
-          })
-    );
-    body.appendChild(line);
-  }
-}
 
-function plansCard(plans, sizes, env) {
-  const rows = requireArray(plans, "plans");
-  const card = h("div", { class: "hcard stats-sub-plans" });
-  card.appendChild(cardHead("What does each plan give me?", "your actual work, measured"));
-  const body = h("div", { class: "stats-sub-plans-body" });
-  if (rows.length === 0) {
-    body.appendChild(emptyLine("no subscription in this range"));
-  } else {
-    body.appendChild(
-      h("div", { class: "lr hd stats-sub-plans-row" }, [
-        h("span", { text: "Subscription" }),
-        h("span", {
-          text: "A full limit holds",
-          title:
-            "an hour of work: an hour of the last 4 weeks with work of this company's models, at their average cost and tokens; Ollama: a month's limit",
-        }),
-        h("span", { text: "Over the weeks" }),
-        h("span", {
-          class: "n",
-          text: "Based on",
-          title: "the hours of your work these figures were measured on",
-        }),
-      ])
-    );
-    // The plans whose factor is not measured, as Plan sizes reports them.
-    const unmeasured = new Set(
-      requireArray(sizes.rows, "sizes.rows")
-        .filter((size) => size && size.measured === false)
-        .map((size) => size.id)
-    );
-    for (const row of rows) body.appendChild(planRowNode(row, env, unmeasured));
-  }
-  planSizes(sizes, env, body);
-  card.appendChild(body);
-  return card;
-}
-
-// ---------------------------------------------------------------------------
-// card 2: am I using what I pay for?
-// ---------------------------------------------------------------------------
-
-function usageLabel(row, env) {
-  const id = requireString(row.id, "a usage row's id");
-  const label = h("span", { class: "stats-sub-account" });
-  label.appendChild(accountName(env.accounts, id));
-  label.appendChild(planNode(row.plan, id, env));
-  const since = optionalString(row.since, "a usage row's since");
-  if (since !== null) {
-    requireTime(since, "a usage row's since");
-    label.appendChild(
-      h("span", {
-        class: "stats-plan",
-        text: `since ${shortDate(since)}`,
-        title: `this subscription started ${shortDate(since)}`,
-      })
-    );
-  }
-  return label;
-}
-
-function usageCells(row, currency, env) {
-  const missing = optionalString(row.missing, "a usage row's missing reason");
-  const used = optionalNumber(row.usedPercent, "a usage row's usedPercent");
-  const expired = optionalNumber(row.expired, "a usage row's expired");
-  const api = optionalNumber(row.api, "a usage row's api");
-  const times = optionalNumber(row.timesPaid, "a usage row's timesPaid");
-  const color = colorOf(env, row.id);
-
-  const priceReason = missing || "no price entered for this subscription";
-  const usedReason = missing || "no finished week in this range";
-  const apiReason = missing || "no API value for this subscription";
-  const timesReason = missing || "no paid money to compare with";
-  const expiredReason = missing || "no finished week in this range";
-
-  const cells = [priceCell(row, currency, priceReason, env)];
-  const plan = optionalString(row.plan, "a usage row's plan");
-  const barTitle =
-    used === null
-      ? usedReason
-      : `${
-          row.id === "all"
-            ? "all subscriptions"
-            : plan === null
-              ? accountNameText(env.accounts, row.id)
-              : plan
-        } · used ${percentText(used)}`;
-  cells.push(barNode(used, color, barTitle, false));
-  cells.push(shareCell(used, usedReason));
-  cells.push(amountCell(expired, currency, expiredReason));
-
-  const apiCell = h("span", { class: "n stats-sub-api" });
-  if (api === null) {
-    apiCell.appendChild(h("span", { class: "mf", text: "—", title: apiReason }));
-  } else {
-    apiCell.appendChild(amountNode(api, currency));
-    apiCell.appendChild(document.createTextNode(" · × "));
-    if (times === null) {
-      apiCell.appendChild(h("span", { class: "mf", text: "—", title: timesReason }));
-    } else {
-      apiCell.appendChild(document.createTextNode(times.toFixed(1)));
-    }
-    apiCell.title = `${amountTip(api, currency)} at API prices`;
-  }
-  cells.push(apiCell);
-  return cells;
-}
-
-function usageRowNode(row, currency, env) {
-  requireObject(row, "a usage row");
-  const line = h("div", { class: "lr stats-sub-usage-row" });
-  line.appendChild(usageLabel(row, env));
-  for (const cell of usageCells(row, currency, env)) line.appendChild(cell);
-  return line;
-}
-
-function usageTotalNode(row, count, currency, env) {
-  requireObject(row, "usageTotal");
-  if (row.id !== "all") {
-    throw new Error(`usageTotal.id must be "all", not ${JSON.stringify(row.id)}`);
-  }
-  const line = h("div", { class: "lr stats-sub-usage-row stats-sub-usage-total" });
-  line.appendChild(
-    h("span", { class: "stats-sub-total-label", text: `All ${count}`, title: TOTALS_COUNT })
-  );
-  for (const cell of usageCells(row, currency, env)) line.appendChild(cell);
-  return line;
-}
-
-function usageCard(groups, total, totalMissing, totalCount, weeks, currency, env) {
-  const list = requireArray(groups, "usage");
-  const card = h("div", { class: "hcard stats-sub-usage" });
-  card.appendChild(
-    cardHead(
-      "Am I using what I pay for?",
-      totalCount === 0 ? totalMissing : rangeWeeksText(weeks)
-    )
-  );
-  const body = h("div", { class: "stats-sub-usage-body" });
-  body.appendChild(
-    h("div", { class: "lr hd stats-sub-usage-row" }, [
-      h("span", { text: "Subscription" }),
-      h("span", { class: "n", text: "Price / month" }),
-      h("span", { text: "Used" }),
-      h("span"),
-      h("span", { class: "n", text: "Expired" }),
-      h("span", { class: "n", text: "At API prices · × paid" }),
-    ])
-  );
-  for (const group of list) {
-    requireObject(group, "a usage group");
-    companyText(group.company);
-    const groupCount = requireWholeNumber(group.count, "a usage group's count");
-    const price = optionalNumber(group.priceMonth, "a usage group's priceMonth");
-    const rows = requireArray(group.rows, "a usage group's rows");
-    // A company with no subscription in the range gets no subtitle row: its
-    // count and price would describe nothing below it.
-    if (rows.length === 0) continue;
-    const line = h("div", { class: "lr stats-sub-usage-group" });
-    line.appendChild(
-      h("span", { class: "stats-sub-group-company" }, [
-        providerName(group.company, "the company of these subscriptions"),
-        h("span", {
-          class: "mf",
-          text: `${groupCount} subscription${groupCount === 1 ? "" : "s"} · `,
-        }),
-        amountCell(price, currency, "no price entered for these subscriptions"),
-        h("span", { class: "mf", text: " a month" }),
-      ])
-    );
-    body.appendChild(line);
-    for (const row of rows) body.appendChild(usageRowNode(row, currency, env));
-  }
-  // With nothing counted the total row would be a row of sums over no
-  // subscription; the card's subtitle already says why there is no figure.
-  if (totalCount > 0) body.appendChild(usageTotalNode(total, totalCount, currency, env));
-  card.appendChild(body);
-  return card;
-}
-
-// ---------------------------------------------------------------------------
-// card 3: what 1 % of a limit buys, over the weeks
-// ---------------------------------------------------------------------------
-
-function changeSentence(change, id, limit, env) {
-  requireObject(change, "a change");
-  const model = requireString(change.model, "change.model");
-  const since = requireTime(change.since, "change.since");
-  const percent = requireNumber(change.percent, "change.percent");
-  const before = requireNumber(change.before, "change.before");
-  const after = requireNumber(change.after, "change.after");
-  const direction = percent < 0 ? "fewer" : "more";
-  const abbr = accountNameText(env.accounts, id);
-  return `Since ${shortDate(since)}, 1 % of ${abbr}'s ${limitInfo(limit).phrase} buys about ${percentText(
-    Math.abs(percent)
-  )} ${direction} ${modelName(model)} tokens: ${tokens(after)} instead of ${tokens(before)}.`;
-}
-
-function nowLines(entry, limit, env, panel) {
-  const now = requireArray(entry.now, "a per-percent entry's now");
-  for (const item of now) {
-    requireObject(item, "a per-percent entry's now row");
-    const model = requireString(item.model, "a now row's model");
-    const value = requireNumber(item.tokens, "a now row's tokens");
-    panel.appendChild(
-      h("p", { class: "stats-sub-now", text: `1 % buys ${modelName(model)} ${tokens(value)} tokens` })
-    );
-  }
-  const minutes = optionalNumber(entry.minutes, "a per-percent entry's minutes");
-  if (minutes !== null && minutes < 0) throw new Error("a per-percent entry's minutes are negative");
-  const worth = h("p", { class: "stats-sub-now" });
-  worth.appendChild(document.createTextNode("1 % ≈ "));
-  worth.appendChild(
-    minutes === null
-      ? h("span", { class: "mf", text: "—", title: NO_WORKED_HOUR })
-      : document.createTextNode(durationText(Math.round(minutes * 60)))
-  );
-  worth.appendChild(document.createTextNode(" of your work"));
-  panel.appendChild(worth);
-
-  const holds = optionalNumber(entry.windowHoldsMinutes, "windowHoldsMinutes");
-  if (limit === "5h") {
-    const line = h("p", { class: "stats-sub-now" });
-    line.appendChild(document.createTextNode("A full 5 h window holds "));
-    if (holds === null) {
-      line.appendChild(
-        h("span", {
-          class: "mf",
-          text: "—",
-          title: NO_WORKED_HOUR,
-        })
-      );
-    } else {
-      if (holds < 0) throw new Error("windowHoldsMinutes is negative");
-      line.appendChild(document.createTextNode(durationText(Math.round(holds * 60))));
-    }
-    line.appendChild(document.createTextNode(" of your work."));
-    panel.appendChild(line);
-  } else if (holds !== null) {
-    throw new Error(`windowHoldsMinutes is set on a ${limit} line; it is only set on 5h lines`);
-  }
-}
-
-function limitPanel(entry, env) {
-  const id = requireString(entry.id, "a per-percent entry's id");
-  const limit = requireString(entry.limit, "a per-percent entry's limit");
-  limitInfo(limit);
-  const model = requireString(entry.model, "a per-percent entry's model");
-  const points = requireArray(entry.points, "a per-percent entry's points");
-  const change = entry.change === null || entry.change === undefined ? null : entry.change;
-
-  const panel = h("div", { class: "stats-sub-limit" });
-
-  if (points.length === 0) {
-    panel.appendChild(emptyLine("no finished week in this range"));
-  } else {
-    // The steady note is a reading of the points; a line without points says
-    // only that there is nothing to read yet.
-    const note = h("p", {
-      class: `stats-sub-note ${change === null ? "stats-sub-note-ok" : "stats-sub-note-warn"}`,
-    });
-    const changeMissing = optionalString(entry.changeMissing, "a per-percent entry's changeMissing");
-    if (change === null && changeMissing !== null) {
-      note.className = "stats-sub-note mf";
-      note.textContent = `${changeMissing.charAt(0).toUpperCase()}${changeMissing.slice(1)}.`;
-    } else if (change === null) {
-      note.textContent = "Steady. No week left its usual range.";
-    } else {
-      note.textContent = changeSentence(change, id, limit, env);
-    }
-    panel.appendChild(note);
-
-    const primary = [];
-    const likelyUpTo = [];
-    const likelyFrom = [];
-    for (const point of points) {
-      requireObject(point, "a per-percent point");
-      const week = requireTime(point.week, "a per-percent point's week");
-      const value = requireNumber(point.tokens, "a per-percent point's tokens");
-      const low = requireNumber(point.low, "a per-percent point's low");
-      const high = optionalNumber(point.high, "a per-percent point's high");
-      primary.push([week, value]);
-      likelyFrom.push([week, low]);
-      if (high !== null) likelyUpTo.push([week, high]);
-    }
-    const modelText = modelName(model);
-    const series = [
-      {
-        name: `${modelText} per 1 %`,
-        color: "var(--text)",
-        points: primary,
-        tip: (time, value) =>
-          `${shortDate(new Date(time))}: ${tokens(value)} ${modelText} tokens per 1 %`,
-      },
-    ];
-    if (likelyUpTo.length > 0) {
-      series.push({
-        name: "likely up to",
-        color: "var(--muted)",
-        dash: true,
-        dots: false,
-        points: likelyUpTo,
-        tip: (time, value) =>
-          `likely up to | ${shortDate(new Date(time))}: ${tokens(value)} ${modelText} tokens per 1 %`,
+    let expEl;
+    if (!cell.money) {
+      expEl = env.amount(null, { reason: cellMissing });
+    } else if (win.running) {
+      expEl = h("span", { class: "stats-sub-muted", text: "open" });
+    } else if (!isLastInCell) {
+      expEl = h("span", {
+        class: "stats-sub-muted",
+        text: "–",
+        title: "expired money is counted on the week's last window",
       });
+    } else if (cell.money.expired > 0) {
+      expEl = h("span", { class: "stats-sub-exp-val" }, [
+        env.amount(cell.money.expired, { bare: true }),
+      ]);
+    } else {
+      expEl = h("span", { class: "stats-sub-muted" }, [env.amount(0, { bare: true })]);
     }
-    series.push({
-      name: "likely from",
-      color: "var(--muted)",
-      dash: true,
-      dots: false,
-      points: likelyFrom,
-      tip: (time, value) =>
-        `likely from | ${shortDate(new Date(time))}: ${tokens(value)} ${modelText} tokens per 1 %`,
-    });
-    const marks =
-      change === null
-        ? []
-        : [
-            {
-              at: requireTime(change.since, "change.since"),
-              label: `${percentText(Math.abs(requireNumber(change.percent, "change.percent")))} ${
-                requireNumber(change.percent, "change.percent") < 0 ? "fewer" : "more"
-              }`,
-            },
-          ];
-    panel.appendChild(
-      lines({
-        series,
-        marks,
-        yFormat: (value) => tokens(value),
-      })
-    );
-  }
 
-  nowLines(entry, limit, env, panel);
-  return panel;
-}
-
-function groupPerPercent(perPercent) {
-  const rows = requireArray(perPercent, "perPercent");
-  const groups = [];
-  const byId = new Map();
-  for (const entry of rows) {
-    requireObject(entry, "a per-percent entry");
-    const id = requireString(entry.id, "a per-percent entry's id");
-    const limit = requireString(entry.limit, "a per-percent entry's limit");
-    limitInfo(limit);
-    requireString(entry.model, "a per-percent entry's model");
-    requireArray(entry.points, "a per-percent entry's points");
-    requireArray(entry.now, "a per-percent entry's now");
-    let group = byId.get(id);
-    if (group === undefined) {
-      group = { id, entries: [] };
-      byId.set(id, group);
-      groups.push(group);
-    }
-    if (group.entries.some((candidate) => candidate.limit === limit)) {
-      throw new Error(`a per-percent entry repeats the ${limit} limit of ${id}`);
-    }
-    group.entries.push(entry);
-  }
-  return groups;
-}
-
-function onePercentCard(perPercent, env) {
-  const card = h("div", { class: "hcard stats-sub-onepct-card" });
-  const groups = groupPerPercent(perPercent);
-  const tabs = h("div", { class: "stats-sub-acc-tabs", role: "tablist" });
-  card.appendChild(
-    h("div", { class: "ch" }, [
-      h("span", { class: "t", text: "What 1 % of a limit buys, over the weeks" }),
-      h("span", { class: "sp" }),
-      tabs,
-    ])
-  );
-  const body = h("div", { class: "stats-sub-onepct-body" });
-  card.appendChild(body);
-
-  if (groups.length === 0) {
-    body.appendChild(emptyLine("no subscription in this range"));
-    return card;
-  }
-
-  // The mock-up opens on the subscription whose percentage changed: that is
-  // the one line of the card that needs explaining. With no change anywhere,
-  // the first subscription in the JSON is the natural first tab.
-  const changed = groups.find((group) =>
-    group.entries.some((entry) => entry.change !== null && entry.change !== undefined)
-  );
-  const state = { id: (changed || groups[0]).id, limits: new Map() };
-  const tabNodes = new Map();
-
-  function updateTabs() {
-    for (const [id, node] of tabNodes) {
-      const on = id === state.id;
-      node.classList.toggle("stats-sub-acc-tab-on", on);
-      node.setAttribute("aria-selected", on ? "true" : "false");
-    }
-  }
-
-  function renderBody() {
-    clear(body);
-    const group = groups.find((candidate) => candidate.id === state.id);
-    if (group === undefined) throw new Error(`unknown per-percent subscription ${state.id}`);
-    const wanted = state.limits.get(group.id);
-    const limit = wanted === undefined ? group.entries[0].limit : wanted;
-    const current =
-      group.entries.find((candidate) => candidate.limit === limit) || group.entries[0];
-
-    const panel = h("div", { class: "stats-sub-onepct" });
-    const top = h("div", { class: "stats-sub-onepct-top" });
-    const limitTabs = h("div", { class: "stats-tabs", role: "tablist" });
-    for (const entry of group.entries) {
-      const info = limitInfo(entry.limit);
-      const button = h("button", {
-        type: "button",
-        role: "tab",
-        class: `stats-tab${entry.limit === current.limit ? " stats-tab-on" : ""}`,
-        text: info.tab,
-        "aria-selected": entry.limit === current.limit ? "true" : "false",
-        onclick: () => {
-          state.limits.set(group.id, entry.limit);
-          renderBody();
-        },
-      });
-      limitTabs.appendChild(button);
-    }
-    top.appendChild(limitTabs);
-    top.appendChild(h("span", { class: "sp" }));
-    top.appendChild(
+    const rowEl = h("div", { class: "stats-sub-win" }, [
+      h("span", { class: "stats-sub-win-end" }, endChildren),
+      h("span", { class: "stats-sub-num", text: `${Math.round(win.used)} %` }),
+      h("span", { class: "stats-sub-num" }, [expEl]),
       h("span", {
-        class: "stats-sub-models",
-        text: `${modelName(requireString(current.model, "a per-percent entry's model"))} tokens per 1 % · dashed: likely range`,
-      })
-    );
-    panel.appendChild(top);
-
-    const panels = h("div", { class: "stats-sub-onepct-panels" });
-    for (const entry of group.entries) {
-      const limitPanelNode = limitPanel(entry, env);
-      limitPanelNode.hidden = entry.limit !== current.limit;
-      panels.appendChild(limitPanelNode);
-    }
-    panel.appendChild(panels);
-    body.appendChild(panel);
+        class: "stats-sub-win-note",
+        text: notes.join(" · "),
+        title: notes.join(" · "),
+      }),
+    ]);
+    list.appendChild(rowEl);
   }
-
-  for (const group of groups) {
-    const button = h(
-      "button",
-      {
-        type: "button",
-        role: "tab",
-        class: "stats-sub-acc-tab",
-        onclick: () => {
-          state.id = group.id;
-          updateTabs();
-          renderBody();
-        },
-      },
-      [accountName(env.accounts, group.id)]
-    );
-    tabNodes.set(group.id, button);
-    tabs.appendChild(button);
-  }
-  updateTabs();
-  renderBody();
-  return card;
+  return list;
 }
 
-// ---------------------------------------------------------------------------
-// card 4: tokens a week, per subscription and model
-// ---------------------------------------------------------------------------
+function buildDetail(row, env) {
+  const view = accountView(env.accounts, row.id);
+  const titleName = view && view.label ? view.label : accountNameText(env.accounts, row.id);
+  const planSub = planPriceNode(row, env, { withPeriod: true });
 
-function parseTokenCell(cell, model, index) {
-  requireObject(cell, "a tokens-week cell");
-  const has = (field) => Object.prototype.hasOwnProperty.call(cell, field);
-  const figureFields = ["tokens", "low", "high", "estimated", "thin", "measured"];
-  if (has("missing")) {
-    if (figureFields.some(has)) {
-      throw new Error(
-        `a tokens-week cell is both a figure and missing: ${JSON.stringify(cell)}`
-      );
+  const headLeft = h("span", { class: "stats-sub-dhead-l" }, [
+    accountName(env.accounts, row.id),
+    h("span", { class: "t", text: titleName }),
+  ]);
+
+  const m = row.money;
+  const reason = rowMissingReason(row);
+  const zeroReason = m === null ? reason : "nothing paid in this range";
+  const kpis = h("div", { class: "stats-sub-dkpis" }, [
+    kpi("Paid", m ? env.amount(m.paid) : env.amount(null, { reason }), ""),
+    kpi(
+      "Used",
+      m ? env.amount(m.used) : env.amount(null, { reason }),
+      m ? percentNode(m.used, m.paid, "of paid", zeroReason) : ""
+    ),
+    kpi(
+      "Expired",
+      m ? env.amount(m.expired) : env.amount(null, { reason }),
+      m ? percentNode(m.expired, m.paid, "of paid", zeroReason) : ""
+    ),
+  ]);
+
+  const expiredHead = hasCurrency(env.currency) ? `Expired ${env.currency}` : "Expired";
+  const winHead = h("div", { class: "stats-sub-win-head" }, [
+    h("span", { text: "Ended" }),
+    h("span", { class: "stats-sub-num", text: "Used" }),
+    h("span", { class: "stats-sub-num", text: expiredHead }),
+    h("span", { text: "Note" }),
+  ]);
+
+  let nowText;
+  if (row.now !== null) {
+    nowText = `${Math.round(row.now.usedPercent)} % used · resets ${dateTimeText(row.now.resetsAt)}`;
+  } else if (row.notReadSince !== null) {
+    nowText = `not read since ${shortDate(row.notReadSince)}`;
+  } else if (hasAnyGridCell(row.grid) || firstMonthEntry(row.grid) !== null) {
+    nowText = "no running window";
+  } else {
+    nowText = "not read yet";
+  }
+
+  let extraVal;
+  if (m === null) {
+    extraVal = h("span", { class: "stats-sub-muted", text: "—", title: reason });
+  } else if (m.extra > 0) {
+    extraVal = h("span", { class: "stats-sub-extra-text" }, [extraAmount(m.extra, env)]);
+  } else {
+    extraVal = h("span", { class: "stats-sub-muted", text: "–", title: "no extra use in this range" });
+  }
+
+  let apiVal;
+  if (row.api === null) {
+    apiVal = h("span", {
+      class: "stats-sub-muted",
+      text: "not recorded",
+      title: "seatswap does not record this provider's work",
+    });
+  } else {
+    const t = formatTimes(row.timesPaid);
+    const nodes = [valueNode(row.api, "api")];
+    if (t !== null) {
+      nodes.push(h("span", { class: "stats-sub-muted", text: ` · ${t} paid` }));
     }
-    return { missing: requireString(cell.missing, "a tokens-week cell's missing reason") };
+    apiVal = h("span", {}, nodes);
   }
-  if (!has("tokens")) {
-    throw new Error(
-      `a tokens-week cell must be a figure or { missing }: ${JSON.stringify(cell)}`
-    );
+
+  const fullPeriodLabel =
+    row.company === "ollama" ? "One full month gives" : "One full week gives";
+  let fullWeekEl;
+  if (row.fullWeek !== null) {
+    fullWeekEl = h("p", {
+      class: "stats-sub-fw",
+      text: `${tokens(row.fullWeek.tokens)} tokens, all kinds, cache reads included · measured over ${hoursText(row.fullWeek.basisHours, { upTo: "h" })} with agent work`,
+    });
+  } else {
+    fullWeekEl = h("p", {
+      class: "stats-sub-fw stats-sub-muted",
+      text: row.fullWeekMissing,
+    });
   }
-  const value = requireNumber(cell.tokens, "a tokens-week cell's tokens");
-  const low = requireNumber(cell.low, "a tokens-week cell's low");
-  const high = optionalNumber(cell.high, "a tokens-week cell's high");
-  const estimated = requireBoolean(cell.estimated, "a tokens-week cell's estimated");
-  const thin = requireBoolean(cell.thin, "a tokens-week cell's thin");
-  const measured = requireBoolean(cell.measured, "a tokens-week cell's measured");
-  if (value < 0 || low < 0) throw new Error("a tokens-week cell has a negative token count");
-  if (high !== null && high < low) {
-    throw new Error(`a tokens-week cell's high ${high} is below its low ${low}`);
-  }
-  if (typeof model.model !== "string") {
-    throw new Error(`a tokens-week model at ${index} has no id`);
-  }
-  return { value, low, high, estimated, thin, measured };
+
+  const bodyItems = [
+    ...(row.planNote
+      ? [h("p", { class: "stats-sub-plan-note", text: `Plan history: ${row.planNote}` })]
+      : []),
+    kpis,
+    h("div", { class: "stats-sub-section-lab", text: "Its limit windows" }),
+    ...(hasAnyGridCell(row.grid) ? [winHead] : []),
+    buildWindowRows(row, env),
+    h("div", { class: "stats-sub-dfoot" }, [
+      h("div", { class: "stats-sub-dfrow" }, [
+        h("span", { class: "stats-sub-dflab", text: "Running now" }),
+        h("span", { class: "stats-sub-dfval", text: nowText }),
+      ]),
+      h("div", { class: "stats-sub-dfrow" }, [
+        h("span", { class: "stats-sub-dflab", text: "Extra" }),
+        h("span", { class: "stats-sub-dfval" }, [extraVal]),
+      ]),
+      h("div", { class: "stats-sub-dfrow" }, [
+        h("span", { class: "stats-sub-dflab", text: "API value" }),
+        h("span", { class: "stats-sub-dfval" }, [apiVal]),
+      ]),
+    ]),
+    h("div", { class: "stats-sub-section-lab", text: fullPeriodLabel }),
+    fullWeekEl,
+  ];
+
+  return [
+    h("div", { class: "ch stats-sub-dhead" }, [headLeft, h("span", { class: "s" }, [planSub])]),
+    h("div", { class: "stats-sub-dbody" }, bodyItems),
+  ];
 }
 
-function tokenCell(parsed, model, max, color, env, id) {
-  if (parsed.missing !== undefined) {
+function gridCellTooltip(cell, env) {
+  const parts = [];
+  if (cell.windows.length > 0) {
+    const lastEnd = cell.windows[cell.windows.length - 1].end;
+    parts.push(`${cell.state === "running" ? "resets" : "ended"} ${shortDate(lastEnd)}`);
+  }
+  parts.push(`${Math.round(cell.usedPercent)} % of its limit`);
+  if (cell.extraPercent > 0) {
+    parts.push(`+${Math.round(cell.extraPercent)} % extra`);
+  }
+  if (cell.money) {
+    parts.push(`${env.amount(cell.money.paid).textContent} paid`);
+    if (cell.money.expired > 0) {
+      parts.push(`${env.amount(cell.money.expired).textContent} expired`);
+    }
+  } else if (cell.moneyMissing) {
+    parts.push(cell.moneyMissing);
+  }
+  return parts.join(" · ");
+}
+
+function buildGridCellNode(entry, env) {
+  if (entry === "none") {
     return h("span", {
-      class: "mf stats-sub-token-null",
-      text: "—",
-      title: parsed.missing,
+      class: "stats-sub-gcell stats-sub-muted",
+      text: "–",
+      title: "no limit window in this week",
     });
   }
-  const cell = h("span", { class: "stats-sub-token-cell" });
-  const width = max > 0 ? (parsed.value / max) * 100 : 0;
-  cell.appendChild(barNode(width, color, null, parsed.estimated));
-  const text = h("span", { class: "stats-sub-token-text" });
-  text.appendChild(document.createTextNode(tokens(parsed.value)));
-  const modelText = modelName(requireString(model.model, "a tokens-week model id"));
-  let title = `${accountNameText(env.accounts, id)} · ${modelText} | ${tokens(
-    parsed.value
-  )} tokens a full weekly limit`;
-  // One mark after the figure, the first that applies. A factor that leans on
-  // its plan's size comes first: its range says nothing measured (with no pair
-  // it is the prior itself and would read `± 0`). "assumed" is the Forecast's
-  // word for the same factor ("measured or assumed from its plan").
-  const mark = (cls, markText) => {
-    text.appendChild(document.createTextNode(" "));
-    text.appendChild(h("span", { class: cls, text: markText }));
-  };
-  if (!parsed.measured) {
-    mark("stats-plan", "assumed");
-    title += " | assumed from the plan's size: too little work measured yet";
-  } else if (parsed.estimated) {
-    mark("stats-plan", "est.");
-  } else if (parsed.thin) {
-    mark("stats-warn", "thin");
-    title += " | thin: measured on only a little work in the range";
-  } else if (parsed.high !== null) {
-    const range = tokens((parsed.high - parsed.low) / 2);
-    mark("stats-plan", `± ${range}`);
-    title += ` ± ${range} (range)`;
-  }
-  if (parsed.estimated) {
-    title += ` | estimated: priced at ${companyText(
-      model.company
-    )}'s main token mix, not measured`;
-  }
-  cell.appendChild(text);
-  cell.title = title;
-  return cell;
-}
-
-function tokensWeekCard(tokensWeek, plans, env) {
-  requireObject(tokensWeek, "tokensWeek");
-  const models = requireArray(tokensWeek.models, "tokensWeek.models");
-  const rows = requireArray(tokensWeek.rows, "tokensWeek.rows");
-  const plansById = new Map();
-  for (const plan of requireArray(plans, "plans")) {
-    if (plan && typeof plan.id === "string") plansById.set(plan.id, plan.plan);
-  }
-
-  const card = h("div", { class: "hcard stats-sub-tokens" });
-  card.appendChild(
-    cardHead(
-      "Tokens a week, per subscription and model",
-      "a full limit · bars compare within a model"
-    )
-  );
-
-  for (const model of models) {
-    requireObject(model, "a tokensWeek model");
-    requireString(model.model, "a tokensWeek model's id");
-    companyText(model.company);
-  }
-
-  const parsedRows = rows.map((row) => {
-    requireObject(row, "a tokensWeek row");
-    const id = requireString(row.id, "a tokensWeek row's id");
-    const cells = requireArray(row.cells, "a tokensWeek row's cells");
-    if (cells.length !== models.length) {
-      throw new Error(
-        `the tokensWeek row ${id} has ${cells.length} cells for ${models.length} models`
-      );
-    }
-    return {
-      id,
-      cells: cells.map((cell, index) => parseTokenCell(cell, models[index], index)),
-      missing: optionalString(row.missing, "a tokensWeek row's missing reason"),
-    };
-  });
-
-  const maxes = models.map((_, index) => {
-    let max = 0;
-    for (const row of parsedRows) {
-      if (row.missing !== null) continue;
-      const cell = row.cells[index];
-      if (cell.missing === undefined && cell.value > max) max = cell.value;
-    }
-    return max;
-  });
-
-  const estimatedColumns = models.map((_, index) => {
-    let any = false;
-    let allEstimated = true;
-    for (const row of parsedRows) {
-      if (row.missing !== null) continue;
-      const cell = row.cells[index];
-      if (cell.missing !== undefined) continue;
-      any = true;
-      if (!cell.estimated) allEstimated = false;
-    }
-    return any && allEstimated;
-  });
-
-  const columns = `118px repeat(${models.length}, minmax(0, 1fr))`;
-  const body = h("div", { class: "stats-sub-tokens-body" });
-  const head = h("div", { class: "lr hd stats-sub-model-row stats-sub-model-head" });
-  head.style.gridTemplateColumns = columns;
-  head.appendChild(h("span", { text: "Subscription" }));
-  for (const [index, model] of models.entries()) {
-    head.appendChild(
+  if (Object.prototype.hasOwnProperty.call(entry, "month")) {
+    return h("span", { class: "stats-sub-gcell" }, [
       h("span", {
-        text: `${modelName(model.model)}${estimatedColumns[index] ? ", estimated" : ""}`,
-        title: estimatedColumns[index]
-          ? "this model is not measured: priced at the company's main token mix"
-          : "a full weekly limit's tokens",
+        class: "stats-sub-tag stats-sub-tag-month",
+        text: "month",
+        title: `monthly limit: counted in the week it ends, ${shortDate(entry.month.ends)}`,
+      }),
+    ]);
+  }
+  const cell = entry.cell;
+  if (cell.state === "notRead") {
+    const tip = cell.money
+      ? `not read · ${env.amount(cell.money.paid).textContent} paid`
+      : `not read${cell.moneyMissing ? ` · ${cell.moneyMissing}` : ""}`;
+    return h("span", { class: "stats-sub-gcell" }, [
+      h("span", { class: "stats-sub-tag stats-sub-tag-warn", text: "not read", title: tip }),
+    ]);
+  }
+  const parts = [h("span", { text: `${Math.round(cell.usedPercent)} %` })];
+  if (cell.extraPercent > 0) {
+    parts.push(
+      h("span", {
+        class: "stats-sub-extra-pill",
+        text: `+${Math.round(cell.extraPercent)}`,
       })
     );
   }
-  body.appendChild(head);
-
-  for (const row of parsedRows) {
-    const line = h("div", { class: "lr stats-sub-model-row stats-sub-token-row" });
-    line.style.gridTemplateColumns = columns;
-    const label = h("span", { class: "stats-sub-account" });
-    label.appendChild(accountName(env.accounts, row.id));
-    const plan = plansById.get(row.id);
-    label.appendChild(
-      typeof plan === "string" && plan !== ""
-        ? h("span", { class: "stats-plan", text: plan })
-        : accountPlan(env.accounts, row.id)
-    );
-    line.appendChild(label);
-    const color = colorOf(env, row.id);
-    for (const [index, model] of models.entries()) {
-      line.appendChild(
-        row.missing !== null
-          ? h("span", {
-              class: "mf stats-sub-token-null",
-              text: "—",
-              title: row.missing,
-            })
-          : tokenCell(row.cells[index], model, maxes[index], color, env, row.id)
-      );
-    }
-    body.appendChild(line);
+  if (cell.state === "running") {
+    parts.push(h("span", { class: "stats-sub-tag stats-sub-tag-open", text: "open" }));
   }
-
-  body.appendChild(
-    h("p", {
-      class: "stats-sub-token-note",
-      text: "Fitted from all work up to now each time the page opens; the range is how far a figure may still be off.",
-    })
+  return h(
+    "span",
+    { class: "stats-sub-gcell stats-sub-gcell-val", title: gridCellTooltip(cell, env) },
+    parts
   );
-  card.appendChild(body);
-  return card;
 }
-
-// ---------------------------------------------------------------------------
-// the page
-// ---------------------------------------------------------------------------
 
 export async function show(container, env) {
   const data = await env.call("stats_subscriptions");
-  requireObject(data, "stats_subscriptions");
-  if (
-    data.currency !== null &&
-    data.currency !== undefined &&
-    typeof data.currency !== "string"
-  ) {
-    throw new Error(`the page's currency must be a string, not ${JSON.stringify(data.currency)}`);
-  }
-  const currency =
-    typeof data.currency === "string" ? data.currency : env.currency;
+  validateSubscriptions(data);
+  env.notes(data.notes);
 
-  const root = h("div", { class: "g stats-subscriptions" });
-  const totalCount = requireWholeNumber(data.totals.count, "totals.count");
-  requireObject(data.usageTotal, "usageTotal");
-  // A total over nothing always says why.
-  const totalMissing =
-    totalCount === 0
-      ? requireString(data.usageTotal.missing, "usageTotal.missing")
-      : null;
-  root.appendChild(totalsCard(data.totals, totalMissing, currency, env));
-  const weeks = requireWholeNumber(data.totals.weeks, "totals.weeks");
-  root.appendChild(plansCard(data.plans, data.sizes, env));
-  root.appendChild(usageCard(data.usage, data.usageTotal, totalMissing, totalCount, weeks, currency, env));
-  root.appendChild(onePercentCard(data.perPercent, env));
-  root.appendChild(tokensWeekCard(data.tokensWeek, data.plans, env));
+  const page = h("div", { class: "stats-subs" });
+  const left = h("div", { class: "stats-sub-left" });
+  const rightCard = h("div", { class: "hcard stats-sub-detail" });
+
+  let selected = data.rows.length > 0 ? 0 : -1;
+  const scale = maxExtraScale(data.rows, data.total.money);
+  const currencyNote = hasCurrency(env.currency)
+    ? `money in ${env.currency} for ${env.rangeWords} · click one`
+    : `${env.rangeWords} · click one`;
+
+  // 1. Each subscription card
+  const listCard = h("div", { class: "hcard stats-sub-list-card" });
+  listCard.appendChild(
+    h("div", { class: "ch" }, [
+      h("span", { class: "t", text: "Each subscription" }),
+      h("span", { class: "s", text: currencyNote }),
+    ])
+  );
+
+  const listRowEls = [];
+  const gridRowEls = [];
+
+  function paintSelection() {
+    listRowEls.forEach((el, idx) => {
+      const isSel = idx === selected;
+      el.classList.toggle("is-selected", isSel);
+      el.setAttribute("aria-pressed", isSel ? "true" : "false");
+    });
+    gridRowEls.forEach((el, idx) => {
+      const isSel = idx === selected;
+      el.classList.toggle("is-selected", isSel);
+      el.setAttribute("aria-pressed", isSel ? "true" : "false");
+    });
+    clear(rightCard);
+    if (selected >= 0 && selected < data.rows.length) {
+      for (const child of buildDetail(data.rows[selected], env)) {
+        rightCard.appendChild(child);
+      }
+    } else {
+      rightCard.appendChild(emptyLine("no subscriptions in this range"));
+    }
+  }
+
+  if (data.rows.length === 0) {
+    listCard.appendChild(emptyLine("no subscriptions in this range"));
+  } else {
+    listCard.appendChild(
+      h("div", { class: "stats-sub-row stats-sub-head" }, [
+        h("span"),
+        h("span", { text: "Plan · a month" }),
+        h("span", { class: "stats-sub-num", text: "Paid" }),
+        h("span", { text: "Of paid" }),
+        h("span", { class: "stats-sub-num", text: "Used" }),
+        h("span", { class: "stats-sub-num", text: "Expired" }),
+        h("span", { class: "stats-sub-num", text: "Extra" }),
+        h("span", { class: "stats-sub-num", text: "API value" }),
+        h("span", { class: "stats-sub-num", text: "× paid" }),
+      ])
+    );
+
+    data.rows.forEach((row, idx) => {
+      const m = row.money;
+      const reason = rowMissingReason(row);
+
+      const paidEl = m ? env.amount(m.paid, { bare: true }) : env.amount(null, { reason });
+      const barEl = m
+        ? env.moneyBar(m, { extraScale: scale })
+        : h("span", { class: "stats-sub-muted", text: "—", title: reason });
+      const usedEl = m
+        ? percentNode(m.used, m.paid, "", "nothing paid in this range")
+        : h("span", { class: "stats-sub-muted", text: "—", title: reason });
+      const expEl = m
+        ? env.amount(m.expired, { bare: true })
+        : h("span", { class: "stats-sub-muted", text: "—", title: reason });
+      let extraEl;
+      if (m === null) {
+        extraEl = h("span", { class: "stats-sub-muted", text: "—", title: reason });
+      } else if (m.extra > 0) {
+        extraEl = h("span", { class: "stats-sub-extra-text" }, [
+          extraAmount(m.extra, env, { bare: true }),
+        ]);
+      } else {
+        extraEl = h("span", {
+          class: "stats-sub-muted",
+          text: "–",
+          title: "no extra use in this range",
+        });
+      }
+
+      const apiEl =
+        row.api === null
+          ? h("span", {
+              class: "stats-sub-muted",
+              text: "not recorded",
+              title: "seatswap does not record this provider's work",
+            })
+          : valueNode(row.api, "api", env.currency);
+
+      const selectRow = () => {
+        selected = idx;
+        paintSelection();
+      };
+      const rowBtn = h(
+        "div",
+        {
+          role: "button",
+          tabindex: "0",
+          class: "stats-sub-row stats-sub-row-btn",
+          onclick: selectRow,
+          onkeydown: (event) => {
+            if (event.target && event.target.closest("a")) return;
+            if (event.key === "Enter" || event.key === " ") {
+              event.preventDefault();
+              selectRow();
+            }
+          },
+        },
+        [
+          accountName(env.accounts, row.id),
+          planPriceNode(row, env),
+          h("span", { class: "stats-sub-num" }, [paidEl]),
+          h("span", { class: "stats-sub-bar-cell" }, [barEl]),
+          h("span", { class: "stats-sub-num" }, [usedEl]),
+          h("span", { class: "stats-sub-num" }, [expEl]),
+          h("span", { class: "stats-sub-num" }, [extraEl]),
+          h("span", { class: "stats-sub-num" }, [apiEl]),
+          h("span", { class: "stats-sub-num" }, [
+            timesNode(row.timesPaid, rowTimesReason(row, env.currency)),
+          ]),
+        ]
+      );
+      listRowEls.push(rowBtn);
+      listCard.appendChild(rowBtn);
+    });
+
+    // Account not known row (R6, R13 Subscriptions)
+    if (
+      data.unknown !== null &&
+      ((typeof data.unknown.api === "number" && data.unknown.api > 0) || data.unknown.apiPartial)
+    ) {
+      const naTip = "not tied to a subscription";
+      listCard.appendChild(
+        h("div", { class: "stats-sub-row stats-sub-unknown" }, [
+          h("span", {
+            class: "stats-acc stats-sub-acc-un",
+            text: "?",
+            title:
+              "Account not known: the tokens were written while seatswap knew no active account",
+          }),
+          h("span", { class: "stats-sub-muted", text: "account not known" }),
+          h("span", { class: "stats-sub-num stats-sub-muted", text: "–", title: naTip }),
+          h("span", { class: "stats-sub-muted", text: "–", title: naTip }),
+          h("span", { class: "stats-sub-num stats-sub-muted", text: "–", title: naTip }),
+          h("span", { class: "stats-sub-num stats-sub-muted", text: "–", title: naTip }),
+          h("span", { class: "stats-sub-num stats-sub-muted", text: "–", title: naTip }),
+          h("span", { class: "stats-sub-num" }, [valueNode(data.unknown, "api", env.currency)]),
+          h("span", { class: "stats-sub-num stats-sub-muted", text: "–", title: naTip }),
+        ])
+      );
+    }
+
+    // Total row
+    const tm = data.total.money;
+    const totalExtra =
+      tm.extra > 0
+        ? h("span", { class: "stats-sub-extra-text" }, [
+            extraAmount(tm.extra, env, { bare: true }),
+          ])
+        : h("span", {
+            class: "stats-sub-muted",
+            text: "–",
+            title: "no extra use in this range",
+          });
+    const totalMonthEl =
+      data.total.priceMonth > 0
+        ? h("span", { class: "stats-sub-plan" }, [
+            h("span", { class: "stats-sub-plan-name", text: "Total" }),
+            h("span", { class: "stats-sub-muted stats-sub-plan-price" }, [
+              document.createTextNode("· "),
+              env.amount(data.total.priceMonth),
+            ]),
+          ])
+        : h("span", { text: "Total" });
+
+    listCard.appendChild(
+      h("div", { class: "stats-sub-row stats-sub-total" }, [
+        h("span"),
+        totalMonthEl,
+        h("span", { class: "stats-sub-num" }, [env.amount(tm.paid, { bare: true })]),
+        h("span", { class: "stats-sub-bar-cell" }, [env.moneyBar(tm, { extraScale: scale })]),
+        h("span", { class: "stats-sub-num" }, [
+          percentNode(tm.used, tm.paid, "", "nothing paid in this range"),
+        ]),
+        h("span", { class: "stats-sub-num" }, [env.amount(tm.expired, { bare: true })]),
+        h("span", { class: "stats-sub-num" }, [totalExtra]),
+        h("span", { class: "stats-sub-num" }, [valueNode(data.total.api, "api", env.currency)]),
+        h("span", { class: "stats-sub-num" }, [
+          timesNode(data.total.timesPaid, totalTimesReason(data.total, env.currency)),
+        ]),
+      ])
+    );
+  }
+
+  // 2. Week by week grid card
+  const gridCard = h("div", { class: "hcard stats-sub-grid-card" });
+  gridCard.appendChild(
+    h("div", { class: "ch" }, [
+      h("span", { class: "t", text: "Week by week" }),
+      h("span", {
+        class: "s",
+        text: `${data.weeks.length} ${data.weeks.length === 1 ? "week" : "weeks"} · oldest first`,
+      }),
+    ])
+  );
+
+  let scrollHost = null;
+  if (data.rows.length === 0 || data.weeks.length === 0) {
+    gridCard.appendChild(emptyLine("no weeks in this range"));
+  } else {
+    const colTemplate = `44px repeat(${data.weeks.length}, minmax(88px, 1fr))`;
+    const gridTable = h("div", { class: "stats-sub-grid" });
+
+    const headRow = h("div", { class: "stats-sub-grow stats-sub-ghead" }, [
+      h("span", { class: "stats-sub-gsticky" }),
+      ...data.weeks.map((week) =>
+        h(
+          "span",
+          {
+            class: `stats-sub-ghead-col${week === data.runningWeek ? " is-running" : ""}`,
+          },
+          [
+            document.createTextNode(shortDate(week)),
+            ...(week === data.runningWeek
+              ? [h("span", { class: "stats-sub-ghead-run", text: "running" })]
+              : []),
+          ]
+        )
+      ),
+    ]);
+    headRow.style.gridTemplateColumns = colTemplate;
+    gridTable.appendChild(headRow);
+
+    data.rows.forEach((row, idx) => {
+      const grow = h(
+        "button",
+        {
+          type: "button",
+          class: "stats-sub-grow stats-sub-grow-btn",
+          onclick: () => {
+            selected = idx;
+            paintSelection();
+          },
+        },
+        [
+          h("span", { class: "stats-sub-gsticky" }, [accountName(env.accounts, row.id)]),
+          ...row.grid.map((entry) => buildGridCellNode(entry, env)),
+        ]
+      );
+      grow.style.gridTemplateColumns = colTemplate;
+      gridRowEls.push(grow);
+      gridTable.appendChild(grow);
+    });
+
+    scrollHost = h("div", { class: "stats-sub-gscroll" }, [gridTable]);
+    gridCard.appendChild(scrollHost);
+  }
+
+  left.appendChild(listCard);
+  left.appendChild(gridCard);
+  page.appendChild(left);
+  page.appendChild(rightCard);
+
+  paintSelection();
+
   clear(container);
-  container.appendChild(root);
+  container.appendChild(page);
+
+  if (scrollHost) {
+    requestAnimationFrame(() => {
+      scrollHost.scrollLeft = scrollHost.scrollWidth;
+    });
+  }
 }
