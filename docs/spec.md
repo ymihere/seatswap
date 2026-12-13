@@ -581,7 +581,8 @@ no modes and no tuning settings: every threshold is a constant in the code (see 
 While early switching is on, the pop-up's next line, `burn-next.json`, the status line's
 auto-burn segment and `status --json`'s `next` follow the plan auto-burn follows — the eager plan —
 and otherwise the lazy plan, which leaves an account before 100 % only for one at risk of losing
-quota. That is the same plan the Forecast shows. The suggestion's "Staying on …" sentence is the
+quota. That is the same plan shown under Settings → Auto-burn ("The plan for the next 7 days",
+§11.4). The suggestion's "Staying on …" sentence is the
 plan that switches only when the account is full ("only when full": blocked, or its 5h window at
 95 % with another window that has room), not the followed plan.
 
@@ -1202,12 +1203,11 @@ they were then, whatever has ended since; a bucket of another id has no known wi
 recorded. A limit nobody has used is recorded without a reset: it has no window that could end unused,
 like a Claude limit without one. Before limits named their model group, the history held only the
 Gemini pair, written as the session and the week of every model; such a Google record, also one that a
-host of an older version still writes, is read as Gemini's 5h session and Gemini's week (§5). A Google
-subscription's week, the one its use and money are valued by (the Subscriptions page, the This-week
-card), is its Gemini week. seatswap does
-not record the work `agy` does: what a Google week was worth is unknown with that reason, never 0, and a
-figure that sets recorded work against what was paid (the Subscriptions totals and total row, the
-This-week card's paid sum and its share) leaves Google out.
+host of an older version still writes, is read as Gemini's 5h session and Gemini's week (§5). A Google subscription's week, the one its use and money are valued by (Overview, Subscriptions and
+Projects), is its Gemini week. seatswap does not record the work `agy` does: Google's paid period
+counts in Paid, Used and Expired like any other subscription, while its API value is shown as
+`not recorded` (and `× paid` as `—`), and its Used money appears on Projects as a `notRecorded`
+line outside the tree so projects + lines outside still equal Used.
 
 **What the card shows.** One card per switched-on provider, Codex first. A Codex card has the
 account card's rings and bars, the plan and a row per limit with its reset and its own name; a
@@ -1488,7 +1488,7 @@ The target is somewhere between the macOS Control Centre and Raycast: one floati
 - **Motion:** after a switch, the cards trade places with a 250 ms spring animation. The ticking reset countdowns ("1h 12min") update every minute without flicker. All animation is off when the system asks for reduced motion.
 - **Keyboard:** ↑/↓ moves between accounts, Enter switches, 1–9 switch directly, `,` opens the settings in the large window, Esc closes. The cursor (a blue ring) appears only with the first ↑/↓, starting from the account in use, and is gone again each time the pop-up opens; until then Enter does nothing. Clicking a card does not move it.
 
-**Sessions line.** In the footer next to "+ Add account" the pop-up reads `9 sessions · 2 busy · see the plan` (the mock-up shows it shorter: `3 sessions · 1 busy`), and while someone waits ` · 1 waiting for you` in the warning colour before the plan link. With `readSessions` off there is no line. When the session files cannot be read, their reason stands there muted instead; a newer Claude Code adds a small ⚠ whose tooltip is the warning text. The numbers do not depend on the pop-up being open. `9 sessions` opens the Sessions area; `1 waiting for you` opens Sessions at that session (`sessions?<id>`), and a waiting id the window cannot parse is refused with an error; `see the plan` opens Statistics at Forecast; it shows only while auto-burn has a plan. With no stored account the auto-burn line is `Save an account to start.`
+**Sessions line.** In the footer next to "+ Add account" the pop-up reads `9 sessions · 2 busy · see the plan` (the mock-up shows it shorter: `3 sessions · 1 busy`), and while someone waits ` · 1 waiting for you` in the warning colour before the plan link. With `readSessions` off there is no line. When the session files cannot be read, their reason stands there muted instead; a newer Claude Code adds a small ⚠ whose tooltip is the warning text. The numbers do not depend on the pop-up being open. `9 sessions` opens the Sessions area; `1 waiting for you` opens Sessions at that session (`sessions?<id>`), and a waiting id the window cannot parse is refused with an error; `see the plan` opens Settings → Auto-burn (`settings/auto-burn`); it shows only while auto-burn has a plan. With no stored account the auto-burn line is `Save an account to start.`
 
 **The auto-burn line.** The line under the cards names every account it mentions as a chip in the account's colour, so a sentence like `On AC until its 5h window is full, about 1h 30min. Then LB.` shows `AC` and `LB` as chips. Where plain text is needed — the tray menu, a notification, the CLI — the same line is printed with each account's abbreviation and no chips.
 
@@ -1543,7 +1543,7 @@ the app's `snapshot`. Its content keeps a 24 px margin on every side.
 
 A target is an area, optionally followed by `/<sub>` and, for the sessions area only, optionally by
 `?<item>`: `settings`, `settings/accounts`, `settings/accounts?<account id>`, `sessions?<session id>`,
-`statistics/forecast`. The areas are `sessions`, `statistics`, `statusline` and `settings`; a
+`statistics/projects`. The areas are `sessions`, `statistics`, `statusline` and `settings`; a
 sub-area and an item may hold only `a-z`, `0-9` and `-`, and there is at most one `/`. An item after
 `?` without a `/` is refused for every area except sessions. Anything else is refused with the
 reason, which `seatswap window` prints as a usage error. A newly created window loads `window.html#<target>`; an
@@ -1552,8 +1552,8 @@ already open one is shown, un-minimized, focused and sent `open-area`. The pop-u
 
 **The areas.** Four tabs at the top left, in this order: Sessions · Statistics · Status line ·
 Settings. An empty address opens Sessions. Each area has a page; the Status line area is the
-builder below. Under `statistics` the sub-area is one of the seven page
-names (`statistics/forecast`); without one the area keeps the page last chosen. The area's title and
+builder below. Under `statistics` the sub-area is one of the four page
+names (`statistics/overview`, `statistics/subscriptions`, `statistics/projects`, `statistics/activity`); without one the area keeps the page last chosen. The area's title and
 its subtitle stand above the card, and the snapshot's error is a banner above both. The theme
 follows the `theme` setting and the system, as in the pop-up.
 
@@ -1610,6 +1610,26 @@ a snapshot ticks.
 - **Auto-burn.** The switch, "Suggest switches", and the read-only lines of the auto-burn view: how
   early it switches, what was measured, what it would do now, what a switch by you costs, and
   whether a session would lose its thinking. There is nothing to tune here.
+  Below it stands a second card, **The plan for the next 7 days**, covering every account and every
+  host from the latest plan kept by the auto-burn runtime (refused when the oldest reading it was
+  built from is older than 20 minutes, with `the forecast needs a reading of every account first` —
+  and while auto-burn waits for a first reading of some accounts, `: AC has none yet; it comes with
+  the next usage poll` / `AC, PR have none yet; they come …`). It states how many weeks of history
+  the plan reads, then shows:
+  - **Four figures**: `Expected to expire this week` (with auto-burn's plan as set now: eager when
+    early switching pays, else lazy), `With “only when full”`, `Hours with no usable account`, and
+    `Switches planned` (`about N a day · N with “only when full”`), followed by one sentence for all
+    accounts together (`{abbrs}'s rates are not known yet.` / `{abbrs}'s rates are assumed from its
+    plan.` where applicable, then `Enough for the week.` or `All accounts full from {weekday HH:MM}
+    until {abbr} resets / is usable again {weekday HH:MM}.`).
+  - **This week, per account**: each account's weekly percent now, the percent expected at its reset
+    (`100 − unused`), the low of its last 8 finished windows (this week's percent now plus the
+    second-lowest gain of the last 8 finished windows, capped at 100, or `—` with fewer than 4
+    valid gains), when the plan first has it full, its next reset, and what switching only when full
+    would leave unused in percent and money (`money::split`).
+  - **Burn plan, next 7 days**: one lane per account with its planned stretches and weekly reset
+    marks, and `none usable` always last, in local time.
+  The pop-up's `see the plan` link opens this group (`settings/auto-burn`).
 - **Notifications.** "A session is waiting for you" and whether this host's or all hosts' waiting
   sessions notify; "An account is usable again"; "All accounts are full" (always on); "Every
   automatic switch"; "A switch by an agent" (always on); a link to the suggested switches under
@@ -1835,480 +1855,232 @@ never copies the file and a host folder's size leaves it out (§5).
 
 ### The Statistics area
 
-The second area: seven pages over the history. Every number is computed from what the history
-holds — usage readings, finished weekly windows, switches and blocks, token and session records,
-waits — together with the accounts and settings, the prices and dollar rate of §11.5 and the
-project log of §11.6. **The statistics only read:** no function of `core::stats` writes a file. The
-history records they count hold only time, folder, model, block kinds, token counts, ids and a
-session's title; no message text is read or kept for them.
+The second area: four pages over the history — **Overview · Subscriptions · Projects · Activity** —
+showing six figures that are each defined once. Every number is computed from what the history holds
+— usage readings, finished limit windows, switches and blocks, token and session records, `up` lines
+— together with the accounts and settings, the prices and dollar rate of §11.5 and the project log
+of §11.6. **The statistics only read:** no function of `core::stats` writes a file, and nothing new
+is written to the history. Inside `core::stats`, only `book.rs` (plus `frame` and `first_record`)
+reads the history, loading each record kind once per page; `first_record` finds each kind's earliest
+record without scanning the whole history. The history records counted hold only time, folder,
+model, block kinds, token counts, ids and a session's title; no message text is read or kept for
+them.
 
 **The frame.** Above the controls stands one line: `{n} subscriptions · {n} hosts`, and `since {date} ·
 now` when the history has a first reading or switch. `since` is the earliest usage reading or switch
-of any host — an OpenAI or Ollama reading counts too — while token and session records, which go back
-further, do not set it; `now` marks the line's right end. Below the controls, the row of seven tabs
-ends with the history's size (`history: 4.6 MB`, one decimal, 1 MB = 1 048 576 bytes) and an Export
-button that opens Settings → History and hosts. The tabs are Overview · Weeks · Projects ·
-Subscriptions · Forecast · Rhythm · Activity. Under them:
+of any host — an OpenAI, Ollama or Google reading counts too — while token and session records,
+which can go back further, do not set it; `now` marks the line's right end. Below the controls, the
+row of four tabs (**Overview · Subscriptions · Projects · Activity**) ends with the history's size
+and the page's load time (`history: 4.6 MB · page in 1.2 s`, one decimal, 1 MB = 1 048 576 bytes,
+measured from the page's first call to its last answer) and an Export button that opens Settings →
+History and hosts. Directly under the tab row stands one shared **notes** block, the same on every
+page, drawn from the answer's `notes` (subscriptions without a price, stored subscriptions never
+read, models without an API price) and any page warnings.
 
-- **The range**: This week · Last week · 30d · 90d · 12 mo · All. Every range starts at Monday
-  00:00 local time. *This week* runs from this week's Monday to now, *Last week* is the week before,
-  and *30d* / *90d* / *12 mo* start at the Monday of the week that holds now − 30 / 90 / 365 days.
-  *All* starts at the Monday of the week that holds the first record, so every page's first
-  calendar week holds all its windows; a history with no record uses this week's Monday.
+- **The range**: `This week · Last week · 5 weeks · 13 weeks · 52 weeks · All`. Every range starts
+  at Monday 00:00 local time. *This week* runs from this week's Monday to now; *Last week* is the
+  week before; *5 weeks*, *13 weeks* and *52 weeks* run from the Monday 00:00 local `N − 1` weeks
+  before the running week to now, so *5 weeks* is always five calendar weeks on every weekday (also
+  across daylight-saving transitions). *All* starts at the Monday of the week that holds the first
+  record (or this week's Monday when the history is empty). The default range is `5 weeks`; a stored
+  choice with an unknown id is dropped with a console warning and falls back to `5 weeks`. Page
+  texts name the range in words (`this week`, `last week`, `the 5 weeks`, `the 31 weeks` for All).
 - **The subscriptions**, as chips in their colours: the Claude accounts and the stored provider
-  subscriptions. A click takes one out of every page; at least
-  one stays chosen. While no chip is taken out the query names no subscription, which means every
-  one the history knows, including one no longer stored. As soon as a chip is taken out the
-  query names the remaining stored subscriptions, so ones no longer stored fall out too. An
-  OpenAI or Ollama token record belongs to its provider subscription (§11.5), so a chip chooses it
-  like an account's; a provider record whose subscription cannot be named falls out with the first
-  taken-out chip. Work of another company never takes a Claude account out (§11.5).
-- **The host**, when the history holds more than one: All hosts, or one. Every page except Forecast
-  follows it. A missing host list is a banner, and the pages still show every host.
+  subscriptions. A click takes one out of every page; at least one stays chosen. While no chip is
+  taken out the query names no subscription, which means every one the history knows, including one
+  no longer stored. As soon as a chip is taken out the query names the remaining stored
+  subscriptions, so ones no longer stored fall out too. An OpenAI or Ollama token record belongs to
+  its provider subscription (§11.5), so a chip chooses it like an account's; a provider record whose
+  subscription cannot be named falls out with the first taken-out chip. Work of another company
+  never takes a Claude account out (§11.5).
+- **The host**, when the history holds more than one: All hosts, or one. Every page follows it;
+  the ledger's subscription money (Paid, Used, Expired, still open, not read, Extra) does not change
+  with the host choice, while Projects moves other hosts' Used money into an `otherHosts` line
+  outside the tree. A missing host list is a banner, and the pages still show every host.
 
 The range, the excluded chips, the host and the tab are remembered. The address names a page
-(`statistics/forecast`); without a page name the area keeps the last one chosen.
+(`statistics/projects`); without one, or with an unknown tab name (logged as a console warning), the
+area keeps the tab last chosen.
 
 **An empty range.** A page whose range holds no record at all shows no chart of zeros. It says
 `Nothing recorded yet.` or, when the history has any record, `Nothing recorded yet. seatswap has
 been recording since {date}.` with the date as `Mon 9 Nov`. This is one marker from `stats::empty`,
-the same on every page except Forecast. The Forecast is a plan for every account and host, not a
-range; without a reading of every account it says `the forecast needs a reading of every account
-first` instead, and while auto-burn waits for the first reading of some accounts it goes on `: AC has
-none yet; it comes with the next usage poll` (`AC, PR have none yet; they come …`).
+the same on every page.
 
 **A new install.** While the history holds no reading and no switch yet, the area shows one note
-instead of any page: `No statistics yet`, then `Save your first account in
-the pop-up. Statistics start with its first usage reading.` (with accounts: `Statistics start with
-the first usage reading, which comes with the next usage poll.`) and `Then Activity and Rhythm fill
-in as you work, the weekly numbers once a first weekly window has ended.` It ends by itself with the
-first reading. A history whose accounts were all removed since stays on show.
+instead of any page: `No statistics yet`, then `Save your first account in the pop-up. Statistics
+start with its first usage reading.` (with accounts: `Statistics start with the first usage reading,
+which comes with the next usage poll.`) and `Then Activity fills in as you work, the money once a
+first limit window is read.` It ends by itself with the first reading. A history whose accounts were
+all removed since stays on show.
+
+**The six figures, each defined once.**
+
+| Figure | What it is |
+|---|---|
+| **Paid** | One week's price (`monthly × 12 / 52`) for every chosen subscription with a price and every calendar week of the range it has a cell in. For a monthly limit (Ollama's credits): the month's price, in the calendar week the month ends. |
+| **Used** | The part of Paid that was used: `min(p, 100) / 100 × price` for a cell whose windows summed to `p %` of its limit. |
+| **Expired** | The part of Paid of a finished cell that was not used (`price − used`). |
+| **API value** | What the range's token records cost at API prices in the settings' currency (models without an API price are left out of the sum and named once in the notes). |
+| **Output tokens** | The output tokens of the range's token records. "Tokens" alone on a page always means output tokens. |
+| **Blocked** | The time in which the Claude account in use on a machine was at a limit, in the hours of the week with agent work in the four-week rhythm. |
+
+Beside them stand three money pieces: **still open** (the unused part of a cell whose last window
+still runs), **not read** (the price of a cell without a reading) and **Extra** (the use above
+100 % of a cell, `max(p − 100, 0) / 100 × price`, standing outside Paid). **`Paid = Used + Expired +
+still open + not read`** holds for every cell, every week, every subscription and the range total,
+to the cent.
 
 **Definitions every page uses.**
 
-- **Local time.** Every clock hour, day, week, weekday and curve point is in this computer's local
-  time zone: the zone's offset at that instant, not one offset for the whole range, so a record on
-  the other side of a daylight-saving change keeps its own hour and week. This holds for records
-  from another host too. The Activity lanes and the Rhythm heat map take the hours of the week in
-  this host's local time for every host.
-- **A calendar week** is Monday 00:00 local to the next Monday 00:00 local. A page shows every
-  calendar week its range touches; a partial week counts as one.
-- **Every window of a week.** A finished `weekly_all` window belongs to the calendar week of its
-  midpoint, `start + (end − start) / 2` (a window without a recorded start uses seven days before its
-  end), and a range chooses the windows whose midpoints fall inside it. Two hosts' records are one
-  window when they name the same account, kind and model and either end within 60 seconds of each
-  other (two ordinary windows), their spans `(last reading, end]` overlap (two resets), or one is a
-  reset whose start + 7 days is within 60 seconds of the ordinary window's end while the ordinary
-  window began before the reset's end. The reset record wins; of two ordinary records the one with
-  the latest last reading is kept. One window seen by two hosts is counted once. A week can hold more than one window — an
-  early reset splits one, and two ordinary windows can share a week — and each is placed by its own
-  midpoint. Every statistics page reads this one shared list.
-- **A running window.** Each account's weekly window that runs now is the one of its newest weekly
-  reading whose reset still lies ahead. It starts seven days before that reset, or where a window an
-  early reset cut short inside those seven days ended (a plan extended mid-week sets the week back
-  to 0 % and keeps the reset time: the work before the reset stays in the finished window and is not
-  counted again in the running one); its use so far is
-  the newest reading minus `from`, the reading a reset began it at. It is placed by its midpoint
-  like a finished window, so it never moves to another week when it ends; that midpoint can lie in
-  last week or next week. A page counts it where it shows the range's windows: it offers one week's
-  price like any window, it has expired nothing yet, and its week is marked "so far". The Expired
-  share, the expired finding and the expired part of auto-burn's averages use finished windows only;
-  the This-week card and the other findings count the running ones.
-- **The price of a window** is the account's monthly price at the window's midpoint: the last
-  `PriceChanged` at or before it, or the first change when the midpoint lies before all of them, or
-  the stored price when there is no change. It counts only in the currency it was entered in, as in
-  §11.5.
-- **Used, paid and expired money.** One percent of a week is worth `pv(price) = price × 12 / 52 /
-  100` in the display currency. The money paid for a week is `100 × pv`, one week's share of the
-  monthly price; the money the week offered is one week's price per window, so a week a reset split
-  offers two. What expired is the sum of every window's `lost` (each `max(0, 100 − final) × pv`);
-  a window above 100 % contributes 0, and a reset window's absent `lost` counts as 0. A window's use
-  is `final − from` (`from` absent = 0), and a week's used money is the sum of its windows' use at
-  one week's price. A window above 100 % therefore expired nothing; in a week with a reset, used and
-  expired money together can be more than one week's price, because the reset gave a fresh window.
-  The Used and Expired shares divide by the offered money, never by the one-week paid money: the
-  Used share by the offered money of every window counted (on Weeks a running one too), the Expired
-  share by the finished windows' offered money only, so it does not shrink while a window runs. A week
-  without a price is left out of every money sum — the account's other, priced weeks still count —
-  and the Overview and Subscriptions pages name that account under "No price for …".
-- **Blocked hours.** A block is counted only while its account was the account in use on that host,
-  and only in the working hours of the rhythm of the four weeks before the range's end: an hour of
-  the week whose learned work is above zero. A block that is still open at the range's end counts
-  up to it. Blocks of every limit kind count (weekly, session and per-model). Two hosts blocked at
-  the same time each have their own span, so each machine's blocked time is shown.
-- **Avoidable hours.** The part of the blocked hours in which another stored account with its
-  auto-burn switch on was not blocked on that host and had a finished weekly window running that
-  ended with something expired. The rest of the blocked hours is not avoidable: no other
-  auto-burn account had expired quota running then, or it was blocked on that host too.
-- **Switches** are the `Switch` events of the range and host, by who made them: *you* (the tray or
-  the pop-up), *cli* (`seatswap use`), *auto* (auto-burn), *agent* (a call by an agent), and
-  *external* (a change seatswap noticed but did not make).
+- **Local time.** Every clock hour, day, week and weekday is in this computer's local time zone: the
+  zone's offset at that instant, not one offset for the whole range, so a record on the other side
+  of a daylight-saving change keeps its own hour and week. This holds for records from another host
+  too.
+- **A calendar week** is Monday 00:00 local to the next Monday 00:00 local.
+- **Paid periods and cells.** A subscription's weekly window (the limit `money::valued_kind` names
+  its week: `weekly_all` for Claude and OpenAI, Gemini's weekly limit for Google) is booked to the
+  calendar week of its midpoint, `start + (end − start) / 2` (a window without a recorded start uses
+  seven days before its end). A monthly window (Ollama's `monthly_credits`) is booked to the
+  calendar week that holds its end. A running window is booked the same way (its start is seven days
+  before its reset — or where a cut-short early-reset window inside those seven days ended — and one
+  calendar month before its reset for Ollama). Two hosts' records are deduplicated into one window
+  by `HistoryDir::finished_windows`'s rule (reset wins; else latest `lastSample`). A **paid period**
+  is one subscription and one calendar week with at least one booked window; it can hold more than
+  one (an early reset, two short windows). Its use is the sum of its windows' use (`final − from`,
+  with a window ending below its start adding 0 and named in the warnings). Its price is the
+  subscription's monthly price at the midpoint of its last window, times `12 / 52` for a week and
+  unchanged for a month. The `lost` field of a window record is no longer read for money.
+- **The one money rule (`money::split`).** Given a period's price and use:
+  - `Finished(p)` and `Running(p)`: `used = min(p, 100) / 100 × price`, `extra = max(p − 100, 0) /
+    100 × price`, `rest = price − used`; `rest` goes to `expired` for a finished period and to
+    `open` for a running one.
+  - `NotRead`: `not_read = price`, every other piece 0.
+  - `paid = price` always. A non-finite or negative price or percent is an error, never clamped.
+  - A period whose last window still runs is `Running`; every other period with a window is
+    `Finished`, whether an early reset ended its window early or not. A reset window alone in its
+    week therefore counts its unused part as expired (the week was paid and that part was not used).
+- **Weeks without a reading; subscriptions without a reading or a price.** From the calendar week of
+  a subscription's first booked window (anywhere in the history) to the calendar week that holds
+  now, every calendar week has a cell while the subscription is stored. A week with no booked window
+  is **not read**, never `0 % used` and never left out; its price is the subscription's price in the
+  middle of that calendar week (Monday 00:00 local + 84 hours). A subscription no longer stored has
+  its last cell in the week of its last window. For monthly limits (Ollama): between two month
+  windows A and B (B finished or running), every `k ≥ 1` with `A.end + (k + 1) months ≤ B.end` is a
+  not-read month booked to the week of `A.end + k months`; after the last finished month L with no
+  running one, every `k ≥ 1` with `L.end + k months ≤ now`. A stored subscription with a price and
+  no window at all is **never read**: it has no cell and is named in the shared notes
+  (`{AB} has a price and no usage reading yet: it is not in Paid.`). A cell without a price has no
+  money; its subscription is named in the notes (`No price for {AB}: it is not in the money.`) and
+  left out of every money sum.
+- **A record's money and what lies outside the projects.** A token record belongs to the paid period
+  that holds its window; its money is its share by API value in USD of **its period's Used**:
+  `usd / Σ usd of the period's priced records × period.used`. A record whose model has no API price
+  takes no share and does not block the other records of its period; it is left out of `Values::sum`
+  and named once in the shared notes (`No API price for {model} ({n} tokens): not in API value.`).
+  On Projects, money counts records whose period's cell lies in the range, while tokens, API value,
+  sessions and hours count records whose own time lies in the range. Used money that no shown
+  project record carries is listed **outside** the tree, one line per subscription and reason:
+  `notRecorded` (the company's work is not recorded: Google), `noRecord` (a cell with use and no
+  priced record in it), and `otherHosts` (when one host is chosen, the work of the other hosts).
+  Records with money + lines outside = Used.
+- **Work with no known account** counts in every total of output tokens and API value. Subscriptions
+  shows it as its own row `account not known`; bars split by subscription show it grey and striped.
+- **Blocked hours.** A block counts only while its Claude account was the account in use on that
+  host, and only in the hours of the week in which the rhythm of the four weeks before the range's
+  end has work; a block still open at the range's end counts up to it; blocks of every limit kind
+  count; two hosts blocked at the same time each count. A chosen host shows its own blocked time.
+  Provider blocks, avoidable hours and blocked hours before an account was added are not counted.
+- **Hours with agent work.** A local clock hour of one host that holds a chosen token record with
+  output tokens (an hour with only cache-read records does not count). Counted per host; Activity's
+  tile names the busiest host and the whole hours of the range up to now.
+- **Sessions.** Counted once per `(host, session id)` when the session has a chosen token record in
+  the span (the range, or one week). Projects and Activity use the same rule.
 
-**Overview.** On top stands the card **This week · so far** ("each subscription's current window").
-It ignores the range: it always shows the weekly windows running now, so a new install sees its use
-from the first reading on. It shows also when the range holds nothing: then "Nothing recorded yet."
-stands below it instead of the rest of the page. The card has three totals over everything it counts:
+**Overview.**
 
-- **Tokens**: the output tokens, with the project count below.
-- **Used**: the subscription value used, with `27 % of 14.20 EUR paid for this week` below it. The
-  paid sum is one week's price for each running Claude week, one week's price for each running
-  OpenAI week, and `month price × 12 / 52` for an Ollama month (documented rule). A running window
-  without a price adds nothing, the sum is drawn `≥` with the reason (R3), and the percent is `—`
-  while the used value or the paid sum is partial. Google's running week is not
-  in the sum; the line then ends with `, without GO`.
-- **At API prices**: what the same work would cost without a subscription.
+- **Six tiles**: Paid (`{n} subscriptions · {range words}`), Used (`{p} % of paid`, plus `· +{x}
+  <CUR> extra` when there is any), Expired (`{p} % of paid · most on {A} and {B}`), API value
+  (`{n} × what you paid`), Output tokens (`{n} a week`), Blocked (`{h} of it in the week of {date}`
+  when there is any; tooltip: `the time the Claude account in use on a machine was at a limit, in
+  the hours of the week you usually have agent work`).
+- **One bar for the range**: Used, Expired, still open and not read inside the width of Paid, with
+  Extra drawn dashed beyond Paid's right end, and a legend listing each piece's amount.
+- **Each week**: one row per calendar week, oldest first: Week of · Paid · the money bar · Used
+  (% of paid) · Expired · Extra · Output · API value · Blocked. The running week is marked
+  `running`; a total row sums the range. Clicking a week selects it on the right; more than 13 rows
+  scroll inside the card. The range *This week* shows this same page with one row.
+- **What stands out**: at most five sentences, built in Rust, each shown only while its condition
+  holds:
+  1. Expired above 0: `Of {x} expired, {a} was {AB}'s and {b} {AC}'s.`
+  2. Any Claude subscription with money: `The {n} Claude subscriptions were used to {p} %: {x} expired.`
+  3. Blocked above 3 minutes: `Blocked {h}. {h2} of it in the week of {date}.`
+  4. Extra above 0: `{n} weeks above 100 % gave {x} of extra use: {AB} in the week of {date}, …`
+  5. Not read above 0: `{OA}'s usage was not read in {n} weeks: {x} is neither used nor expired.`
+- **The selected week** (right, defaulting to the newest finished week, or the running week when
+  none has finished): Paid, Used, Expired; **By subscription** (chip, bar, `% of its limit` with
+  `+N` for extra, paid, expired or `open`; `not read` with its price; a monthly limit covering this
+  week without ending in it: `monthly limit: counted in the week it ends, {date}`); **Where the
+  work went** (top three projects by API value that week with their shares, plus `other` for the
+  rest); API value (`… · {n} × paid`), Output tokens, and Blocked.
 
-Below them, one row per project the card counts, sorted by the known part of its subscription value,
-largest first, ties by tokens then name: the project's name; a bar as long as that known part, split
-by subscription in each subscription's colour (work without a known account grey and striped, R2);
-its tokens; its subscription value and API value. The top eight rows show; the rest stand behind
-`Show all N projects ▾` (`Show fewer ▴` closes them), and the open list scrolls inside the card at
-the height of those eight rows. A total row `all N` repeats the same figures. The first eight rows
-keep their place when the list is opened.
+**Subscriptions.**
 
-Beside the list stands **Subscriptions this week**, one line per subscription with a running window:
-the chip and plan, the use so far and its money (`27 % · 14.20 EUR`; `—` with the reason without a
-price), and `resets Thu 10:00`; a provider row without a price shows its use and `no price`. Its
-note says `Percent of each subscription's weekly limit; its window resets at the time shown.` The
-account rows stand in the stored accounts' order, then the provider subscriptions in the chips'
-order. A Claude account's row counts its token records of its running window from its start to now,
-and work without a known account from the start of the calendar week; the host filter applies. A
-provider row counts its records from its running window's start to now — OpenAI: its `weekly_all`
-week; Ollama: the start of the calendar week, like Claude work without a known account, so its work
-and its paid share cover the same week. Its line under **Subscriptions this week** keeps its
-month's percent and money. Its subscription's chip chooses it like an account's.
-Before the first usage reading the card says `No usage reading
-yet: this card fills in with the next usage poll.`
+- **Each subscription**: chip · plan and monthly price (with plan-change note when a plan changed
+  inside the range) · Paid · the money bar · Used (% of paid) · Expired · Extra · API value ·
+  `× paid` (`API value / Paid`); a row `account not known` with its API value when any unknown-account
+  work exists; and a total row whose money equals Overview's total. A subscription whose work is not
+  recorded (Google) shows `not recorded` for API value; one without a price shows `no price yet ·
+  set it` (linking to `#settings/accounts?<id>` where its price field is focused).
+- **Week by week**: one row per subscription, one column per calendar week, oldest first: `{p} %`
+  (with `+{e}` for extra and `open` for a running cell where they apply), `not read`, `month` (a
+  week a monthly limit covers without ending in it), or `–` (no cell). More than 13 columns scroll
+  sideways with the newest weeks in view.
+- **The selected subscription** (right): Paid, Used, Expired; **Its limit windows** (chronological,
+  oldest first: ended · used · expired · note — `reset early`, `second window: extra`, `one month`,
+  `plan changed to {plan}`, and a not-read week as its own line); **Running now** (`{p} % used ·
+  resets {date}`, or `not read since {date}`); Extra; API value; and **One full week gives**
+  (labelled **One full month gives** for Ollama: `{n} tokens, all kinds, cache reads included ·
+  measured over {h} with agent work`, from the rate estimator, or the explicit reason there is no
+  measured estimate).
 
-The weekly chart below marks a running week `so far`. The card keeps its eight rows, so the whole
-Overview scrolls inside the window under the tabs when the card is tall; the weekly charts keep
-300 px.
+**Projects.**
 
-Everything below counts the range's **weekly windows, the running ones included where a point says
-so**: five numbers for the range,
+- **Where the work went**: the tree of organization → project → folder (or *Plain folder tree*
+  without organization rows; folds persist while the window is open) with the columns Organization ·
+  project · Output · Share (of the priced API value) · Used `<CUR>` · API value · By subscription ·
+  Sess. Every project is listed. Under the tree stand the **lines outside** (`notRecorded`,
+  `noRecord`, `otherHosts`) and the total row `All work`, whose Used equals Overview's Used while
+  all hosts are chosen (`as on Overview`). A line below notes the USD rate in effect.
+- **The selected project** (right): Output tokens (with its sessions), Used, API value; **By
+  subscription** (chip, bar, percent of API value, Used money; `–` for account not known); **Largest
+  sessions** (up to four: title, hours with agent work, output, API value); **Folders** (up to three
+  by output tokens, omitted for single-folder projects).
+- **Organization × subscription** stays below: Used money per organization and subscription in the
+  chips' order, with row/column totals and the account-organization ownership sentences for Claude
+  accounts linked to an organization.
 
-- **Used**: the money used of the priced account weeks, the running ones included, with the money
-  paid for them below it; its
-  percent is the used money over the money the windows offered, one week's price per window, so a
-  reset week offers two and a running window offers one. The figures row counts weekly windows alone:
-  Claude accounts' and OpenAI subscriptions' `weekly_all` weeks. A priced week adds its money; a week
-  without a price is left out, and a stored Claude account with such a week is named under "No price
-  for …". An Ollama month is not a weekly window and is not counted there (documented rule).
-- **Expired unused**: the money that expired and its percent of the finished windows' offered money,
-  split per
-  account, largest first. A window above 100 % counts all its use, so Used and Expired together can
-  pass 100 %; nothing is cut.
-- **Blocked**: one line per company — Anthropic, OpenAI, Ollama — with the working hours in which a
-  subscription of that company was blocked inside that company's own working hours. Anthropic's
-  hours count only while its account was the account in use; a company's blocked time counts in its
-  own working hours only, never summed across companies. When some hours began
-  before an account was added, the line below names that account by its short name, also when the
-  account chips leave it out.
-- **Avoidable**: the part of those hours in which another account's quota expired.
-- **Switches**: the total, by you, cli, auto-burn, agents and external, and what one switch costs
-  this host's account in use at the range's end as a percent of its 5h window (the measured cost of
-  §2.13); `—` when the cost or the rates are missing.
+**Activity.**
 
-Below them, every calendar week of the range carries two stacked bars in money: one stacked in the
-subscriptions' colours with the expired part hatched on top, and one splitting the projects'
-subscription value among the projects (the three largest, the rest as *other*). The hours blocked
-stand under each week, and the marks say when an account was added and when auto-burn was switched
-on or off. Beside them, "Share that expired, per week" is one line: the expired money over the money
-the week's finished windows offered, by the same rule as the Expired share; a week without a priced
-finished window has no point. When the range holds no weekly window at all, the chart card says
-`No weekly window in this range yet.` instead of a chart; the numbers stay. A range whose only weekly
-windows still run has its chart, because the chart counts the running ones (R5). A subscription has
-the same colour on the card, in the project rows and in the matrix. "What the numbers say"
-holds at most four sentences, in this order, each only when it has data:
+- **Six tiles**: Output tokens (`{n} a week`), Sessions (`{n} a week`), Hours with agent work
+  (`{p} %` · `{h} of {H} h on {busiest host}`), Busiest hour (`output tokens in one hour`, date in
+  tooltip), Blocked (`most on {Sat} and {Sun}` when there is any), API value (`{n} a week`). The
+  money/token/blocked figures match Overview's total.
+- **When the agents ran**: the 7 × 24 weekday × hour heat map (each cell is the output tokens of
+  that hour of the week divided by how often that hour has begun inside the range), with a right-hand
+  **Blocked** column per weekday (blocked time on that weekday divided by how often that weekday has
+  begun inside the range, `—` when it has not begun yet), its legend, and one line: `no hour of the
+  week is empty` or `{n} of 168 hours of the week are empty`.
+- **Hosts / Models** tabbed card: **Hosts** lists host · hours with agent work · Output · API value,
+  and *The last 7 days, hours* (one 168-hour strip per host split into work, on/idle, off, not
+  known, from token and `up` records); **Models** lists model · bar · share of output tokens ·
+  Output (five rows, then `{n} others`).
+- **Largest sessions**: up to ten rows by output tokens (session · project · host · hours with agent
+  work · Output · API value · agents).
 
-1. `{abbr} is where most money expired: {amount} in {n} weeks.` — the account with the largest
-   expired money, if above zero; only with a currency.
-2. `You were blocked {h} in {n} weeks; {a} of them while other quota expired.`
-3. `Since auto-burn ({date}): {h} blocked a week, {e} expired. Before: {h0}, {e0}.` — from the latest
-   `AutoBurnSet { on: true }` in the range that stayed on, with a full week before and after it.
-4. `{abbr} was full in {n} of {m} weeks.` — the account with the most weeks at 100 %.
-
-The findings count every weekly window of the range, the running ones included, except the expired
-finding; it and the Expired share use finished windows only, because a running window has expired
-nothing. The Used figure, its paid line and the weekly chart count the running ones too.
-
-**Weeks.** Every window as a grid under the heading "Every weekly window": one row per account, one
-column per calendar week, the weeks' dates above, and the chosen week's detail in the card on the
-right. The week blocks are built as the mock-up's. A cell draws the week's used part as a bar and its
-expired share as a hatched band from the top; a week before the account existed is empty, not zero.
-A cell holds one part per window of that account week, so a week with a reset has two parts and its
-total may pass 100 %. A dashed line marks 100 %, a `now` mark stands at the grid's right, and next
-to the rows stands the account's percent now from its newest reading; a row below the grid holds the
-hours blocked per week. A click on a part opens that window's detail, also when it shares its week
-with another part. One curve per stored account shows its weekly percent over the last 14 days; a
-reset is a drop to 0 at the earlier window's reset when that lies between two readings, else at the
-later reading, and the curve carries a `now` mark and, when the history starts after its first point,
-`history from 16 Nov · no subscription value before`. The page opens on the summary of the newest
-finished week of the range, or the running week's when no week has finished.
-
-The running week: the grid's `now` column holds each account's newest percent; a click on it opens
-the summary of the week its running window counts in (the week of its midpoint, which may be last
-week or next week). That summary counts the running window's use so far, is tagged `so far` and
-names its first number `Used so far`; its change against the week before is `—` while the window
-runs. The summary of the week that holds now, when no window counts in it, says in which week the
-running windows count: `The running weekly windows of AC and LB count in last week, the week that
-holds their middle.` (`AC's running weekly window counts in …` for one).
-
-- **The summary of a week** (a click on a week's date): used as a percent of the money the week
-  offered (one week's price per window) and in money (a reset week's use can push the percent past
-  100 %), expired in money, the hours blocked,
-  the switches by who made them, the money used per
-  account, the three projects with the largest share of the week's API value (then *other*), the
-  week's tokens and API value, and the change of the used money against the week before (`—` when
-  either week has no priced account week). Its conclusion has at most three sentences:
-  `No hour blocked.` or `{h} blocked.`; then the account week with the largest expired share — `{abbr}
-  came closest to expiring unused: {n} left at its reset.` under 10 %, else `{n} of {abbr}'s week
-  expired, {money}.` when a currency is set; then `Auto-burn held back {n} planned
-  {switch|switches}, {m} {minute|minutes} in total.` when switches of the week carry a waited time.
-- **The detail of a window** (a click on a part): its head names the window's plan and its weekly
-  price (`X a week`); then used and expired in percent and money; how many of the account's 5h
-  windows fit in its usual working hours and how many were used — `{n} used, more than the about {m}
-  your usual working hours hold` when the use passes that count, else `{n} used of about {m} possible
-  in your working hours`; the first weekly block of that account inside the window (`reached 100 %`)
-  and the working hours blocked after it; how many switches went into or out of the account and how
-  many of them were auto-burn's; the age of the last reading before the reset; whether the window is
-  marked uncertain (seatswap was off at the reset); a note when a reset ended the window early or the
-  last reading was uncertain; and the week's curve, built from the account's weekly readings inside
-  the window that name its reset.
-
-**Projects and organizations.** A tree table with three levels: organization → project → folder.
-An organization's row comes first, with its source in words — `from the owner of the repositories
-on GitHub`, `from an account's login` or `made here` — its tokens in and out and its distinct
-sessions over all time,
-and its project count; an organization with no project and no account is dimmed. An owner
-organization is never removed and stays as a row (R1), marked empty when it has no account either. Its projects follow by API value, and a project's folders
-appear under it when it has more than one. A folder is the first path part below the project's root
-on that host (the common parent of the project's folders), or the top folder. The second view is the
-plain folder tree without organization rows; either view opens and closes its rows, a project's
-folders start folded, and the fold lasts while the window is open, as on Sessions (R7). Every row
-shows its tokens, its share of the
-page's API value, its subscription value and API value, a bar split by subscription in each
-subscription's colour, and its distinct sessions. A part whose work has no known account (a Claude
-record without an account, a provider record without a named subscription) is grey and striped at
-the end of the bar; its tooltip names it `unknown account`. An OpenAI or Ollama part is the colour
-of its subscription, like a Claude account's; a row's name carries no company tag. The page's note
-says `No price for {subscriptions}: their tokens add no value; shares count priced work only.` when a
-model has no price.
-
-A share whose API value or whose page total has no priced part is `—` with the reason, never `0 %`.
-A share of an API value counts the priced work only (V-2): it divides a part's known API value by
-the whole's known API value, so a part without a price is left out and the others keep their shares.
-The row's share of the page's API value and the split by subscription both use this rule; the other
-ratios on the page, `× paid` and the Used share, use full halves only (R3). A project's detail gives
-its share of all use
-(`21.9 % of all use · 18 sessions`), lists its subscriptions with their shares, and gives the line
-`API values at 1 USD = 0.9048 EUR (13 Nov)`, or
-`API values at each day's rate; latest …` when the rates of the range differed.
-
-- **Organization × subscription** is the subscription value per organization and subscription, in
-  the chips' order: the Claude accounts in the stored accounts' order, then the provider
-  subscriptions. Every subscription has its own column and its own colour. Each cell is the
-  subscription value of that organization's records on that subscription; a cell without one is
-  `—` with the reason, and a measured `0` stays `0`. Each row and column total is the `Values` sum
-  of its cells, so a missing cell leaves the known part and the total is drawn as partial, never
-  unknown (R3). The `Used` footer repeats the column totals, each the sum of the cells above it.
-  For an organization linked to its own Claude account it carries the sentence
-  `{abbr} is {org}'s subscription. It covered {n} of the work for {org}.`; below 100 % it adds
-  ` The rest ran on {others}: {amount} of their value.` when another account carried some, and, when
-  that account's subscription also carried work for other organizations,
-  `The other way round: {abbr} carried {amount} of work for {orgs}.` The sentences name the Claude
-  accounts only.
-- **A project's detail** (a click on a project row): its tokens, the share of answers that came from
-  agents, each host's share of its API value, its subscription value, each of its subscriptions with
-  its share, its API value, its output tokens per
-  calendar week and model, and its distinct sessions. A folder key belongs to one host: with All
-  hosts chosen, the detail of that key counts every host's folder of that name; with one host chosen,
-  only that host's.
-- **Tokens per percent** of each account is its output tokens of its finished weeks over the sum of
-  those weeks' use (each week's windows summed). A fall means use that left no transcript, such as
-  claude.ai, the phone, Claude Desktop or a host without the shared history. The page says that such
-  use is in the percent but in no project, and how many tokens of Claude models have no known
-  account at all; the note `{tokens} tokens: account taken from the usage readings.` names the work
-  booked from the usage readings (G-1).
-- The page also names the models whose API value is missing because they have no price, and the
-  tokens that have no subscription value with the reasons. It does not merge two projects with the
-  same name: their keys differ.
-
-**Subscriptions.** The page fits every stored subscription alike, whatever chips it shows: one
-factor per subscription and limit from the one estimator in §7.4.1 over the page's range, with the
-provider subscriptions' own pairs. An OpenAI pair counts only when every OpenAI record inside it
-belongs to that subscription and at least one record in it does belong to it; an Ollama pair
-likewise. A pair that no record of the subscription touches says nothing about its plan, and a
-record of another company never counts (documented rules).
-A Claude account's factors are the ones auto-burn uses. A subscription with no factor at all says
-`not measured yet: no pair with priced work in this range`, a Google one
-`seatswap does not record the work agy does`; one whose factor leans on its prior still
-shows its hours, but its size against the reference says `not measured` and only the size by name is
-shown.
-
-Above the cards stands one totals line. **All {n} subscriptions, a month** counts only subscriptions
-with a finished week (or Ollama month) in the range, without Google's (§7.9), and says
-`No totals: {reason}.` when none counts; then their monthly cost, their worth at API prices with `× paid`,
-their tokens used a month and `from the last {w} weeks`. Each subscription counts with its average
-week over its own finished weeks in the range × 52 / 12; Ollama counts its average month. A monthly
-total with a missing part has no figure, never 0, and a sum over nothing has no figure either; the
-subscription sums on the other pages follow the `Values` rule of §11.5. A removed
-account's periods in the range keep their money and tokens. A price typed at most 15 minutes before a
-plan change belongs to the new plan's period (documented rule), so it makes no minutes-long period of
-the old plan at the new price; a price typed after adding an account or changing its plan counts from
-that plan's start.
-
-The four cards:
-
-- **What does each plan give me?** For each subscription, what a full limit (Ollama: a month's)
-  holds of the owner's actual work: **hours of work** and **tokens**, `100 / factor` API dollars
-  over the **worked hour** of the subscription's company. The worked hour is the average local clock
-  hour of the last 4 weeks that holds priced work of the company's models, on any host (an hour
-  counts once, however many hosts worked in it): its API dollars and its tokens, all of the
-  company's models mixed as the owner used them. An hour without work counts nowhere, so a model or a
-  weekday used now and then does not thin it out (1.4.1; the per-model hours of 1.3 and 1.4 spread
-  a model's work over all four weeks and showed a model used in one week three to four times too
-  long). The split by model is the **Tokens a week** card's. Without a worked hour the cell is `—`
-  titled `no hour with priced work of this company in the last 4 weeks`. **Over the weeks** says `steady`, or names a change (`gpt-6-astra 24h → 19h since 19 Oct`)
-  when two consecutive finished weeks (one calendar week apart; a week without a point breaks the
-  run) lie on the same side outside the range of the 8 weeks before (documented rule). That rule
-  needs 10 weeks (Ollama: months); with fewer in the range it is `—`, titled `too few weeks to tell a
-  change: 7 of the 10 it needs`: a short line is not steady, it is too short to tell (1.5.3). **Based on** shows the factor's `basis_usd` in worked hours; the figure is
-  marked `thin` when half its range's width is more than 20 % of its value (documented rule). Below
-  it, **Plan sizes, measured**: each plan's week factor against the reference plan — the measured
-  Anthropic plan with the largest `basis_usd`, or no reference when none is measured — as
-  `value_ref / value` with its range, beside the size by name (the capacity ratio) or
-  `not measured`. A factor that leans on its
-  prior is not a measured size and shows no ratio.
-- **Am I using what I pay for?** Grouped by company with a subtotal line, one row per subscription:
-  the price a month (the entered price and currency in the tooltip when converted), the use (its
-  average share of the limit over its finished weeks; Ollama: of the monthly credits over its finished
-  months), the money expired, the value at API
-  prices and `× paid`. A total row sums them. A subscription without a price says
-  `no price yet · set it` in its price cell; `set it` links to that subscription's row in Settings →
-  Accounts, where the price field is focused (Q-1).
-- **What 1 % of a limit buys, over the weeks.** Tabs per subscription, then per limit: Week, 5h, and
-  Month for Ollama. One point per finished week: the tokens per 1 % of the main model (the model
-  with the most work), `1 / (factor_week × usd_per_token(model))`, with the range as two dashed
-  lines. A change is found by the same two-week rule as above; the sentence above the chart says
-  `Since <date>, 1 % of <abbr>'s week buys about N % fewer <model> tokens: A instead of B` and a mark
-  shows the week; otherwise it says `Steady. No week left its usual range.`, or with fewer than 10
-  points `Too few weeks to tell a change: 7 of the 10 it needs.` Under it stand the
-  tokens 1 % buys of each model, then `1 % ≈ N min of your work` (`1 / factor` API dollars over the
-  worked hour); for 5h also how much work a full window holds, in the same worked hours.
-- **Tokens a week, per subscription and model.** Rows are the subscriptions with a week (Ollama has
-  none); columns are the models of those rows' companies seen in the range, priced or not, plus each
-  company's other priced models of the same line-up (Opus, Sonnet, Haiku, Fable for Anthropic). A cell is the tokens a full weekly limit holds: `100 / factor` API
-  dollars divided by the model's dollars per token at the owner's token mix for it. A model the owner
-  never used is priced with the token mix of the same company's most used model and marked
-  `estimated` (a striped bar); the main model needs a token mix, not a price of its own. A figure
-  whose factor still leans on its plan-size prior says `assumed` instead of a range. Bars
-  compare within a column. An empty cell is `—` titled with its reason: `not offered by {company}`,
-  `no price for {model}`, or why the estimate could not be made. The note reads `Fitted from all work up to now each time the page opens; the range is how
-  far a figure may still be off.` (The fit runs on every load of the page; an open page does not reload
-  by itself.)
-
-The what-if replay is gone: no page replays a week without a subscription, and there is no
-`stats_what_if` command.
-
-**Forecast.** The latest plan of every account and every host, so it follows neither the range, the
-account chips nor the host choice. Each time the page loads it uses the plan reading kept from the
-auto-burn runtime; when the oldest reading that plan was built from is older than 20 minutes the
-page refuses it and says `the forecast needs a reading of every account first`. It says how many
-weeks of history that plan reads. Below it:
-
-- **Four numbers**: `Expected to expire this week`, the money expected to expire with auto-burn's plan
-  as it is set now (eager when early switching pays, else lazy); `With “only when full”`, the same
-  when switching only when an account is full; `Hours with no usable account`, the
-  hours of this plan with no usable account; and `Switches planned`, the switches planned with
-  `about N a day · N with “only when full”` below it. One sentence for all accounts together follows
-  them.
-- **Per account**: the weekly percent now; the percent the plan expects at its reset (`100 − the
-  plan's unused percent`); the low of its last 8 finished windows; when the plan first has it full;
-  its next reset; and what switching only when full would leave unused, in percent and money.
-- **The low** is this week's percent now plus the second-lowest gain of its last 8 finished windows,
-  at most 100. A window's gain is its final percent minus the percent of the newest weekly reading
-  at or before `end − d` that names the window's reset, where `d` is the time from now to the reset
-  the plan plays the account to. A reset window names its reset by its start + 7 days, because it
-  ends at the reading that showed the drop; an ordinary window names it by its end. A week with a
-  reset holds several windows and every one counts. A window without such a reading is left out, and
-  so is a negative gain (a drop after a model reset is not use); with fewer than four gains there is
-  no low.
-- **The sentence**: while an account auto-burn may use has no week factor it starts
-  `{abbrs}'s rates are not known yet. ` and while one's factor leans on its prior
-  `{abbrs}'s rates are assumed from its plan. ` (`their plans` for more than one). Then either
-  `Enough for the week.`, or
-  `All accounts full from {weekday HH:MM} to the end of the forecast.`, or
-  `All accounts full from {weekday HH:MM} until {abbr} resets {weekday HH:MM}.` when the gap ends at
-  that account's reset, else `All accounts full from {weekday HH:MM} until {abbr} is usable again
-  {weekday HH:MM}.` A reopened 5h window is not a reset.
-- **The lanes** are the next 7 days, one row per account: the stretches the plan plays it, its
-  weekly reset as a mark, and the stretches where no account is usable. The `none usable` row is
-  always last. Times are local.
-
-**Rhythm.** A heat map of 7 weekdays × 24 clock hours: the output tokens of each hour of the week,
-averaged over the range's calendar weeks (a partial week counts as one), all chosen hosts and
-companies together. Below it, per weekday: the working hours on that weekday of the range's whole
-local days — the distinct local hours with Anthropic tokens, added up over those days and divided by
-their number — and the blocked working hours of
-Anthropic accounts in the same whole days, divided by the same number. A weekday with no whole local
-day inside the range has not ended there and shows `—`, never 0. A local day on the night the clocks
-go back has 25 distinct hours; the bars' axis then grows to 25h, with its labels still at 0, 6, 12,
-18 and 24h, and a value above 25 is an error. Both charts write each bar's value above it
-(`6h 30min`); its tooltip reads `Mon · 6h 30min on an average Monday`. Auto-burn and the Forecast
-plan with
-the rhythm of the last 4 weeks before now, not with the range's picture; an hour that usually has
-work counts as a working hour.
-
-**Activity.** Every chosen host gets a lane over the last 168 local hours, ending with the hour that
-holds the range's end. Each hour is one of four states, decided in this order:
-
-| State | Rule |
-|---|---|
-| Work | the hour holds token records of that host |
-| Idle | no tokens, but an `up` record in that hour |
-| Off | no tokens and no `up`, but the hour lies at or after the host's first `up` record: seatswap was not running, the machine was off or asleep |
-| Unknown | before the host's first `up` record, or without one |
-
-An hour's tooltip holds its output tokens per model, its sessions and the project that used most;
-the strip below each lane is a heatmap of how many sessions worked in that hour: each cell fills the
-strip's height, coloured by that number over the largest in any lane, and an hour without a session
-leaves the bare track. It uses the one heat colour rule Rhythm's cells use. On top stands one
-**Last 7 days** box for the page's span, `{h} working` summed over the hosts with each host's share
-in the tooltip, then `on but idle {h} · off {h}` and `not known {h}` when any is not known; then
-**Tokens**, the range's output tokens summed over the hosts with each
-host's below it; **Their
-value**, the subscription value and the API value summed over the hosts; **Per working hour**, with
-the highest hour. Then **What it shows**: a sentence about the last 7 days — `2 nights with
-work on atlas.` for the first host with work before 05:00, and each other host's evenings and
-weekend use; with none of those, `No night work, evening or weekend use stands out in the last 7
-days.`; with no hour of work at all, `No work recorded in the last 7 days.` The Per week table lists
-no row when the range holds no token record; it says `no work recorded in the range`. The lanes carry no agent data, so it never claims an agent ran. Per host the page also counts
-hours working, on but idle, off and not known, and its tokens and two values. A switch picks what
-the hour bars measure: tokens (per model) · subscription value · API value (the two values exist per
-hour only); in the subscription view the chart marks `history from 16 Nov · no subscription value
-before`. The chart is as tall as the mock-up's, its host names wrap instead of being cut, and it has
-no row labels. The chart tracks what seatswap sees: one lane per host, and Ollama's account total
-is never a lane of its own. When Ollama counted more than the known sessions, one muted line under the
-lanes, inside the chart's card, says so: `Ollama counted {tokens} more tokens in this range than the
-sessions seatswap saw (other machines, apps or Ollama's website).` The number sums, over the UTC hours
-whose start is inside the range, Ollama's input + output of the hour (its largest line across hosts,
-never a sum) minus the input + output of the known sessions on Ollama models (`…:cloud`) in that same
-UTC hour, counted over every host whatever the host filter; an hour where the sessions used more than
-Ollama reported adds nothing, never a negative. With 0, or no Ollama line, there is no note. Below the lanes:
-output tokens per day for the last 14 days, one bar per host. The card below has two tabs, *Per week*
-and *Largest sessions*, and its switch sits inside the card's frame, which lines up with the card
-above. *Per week*: one row per calendar week with its working hours per host, tokens and their two
-values, sessions, and the project and folder that used most, the current week tagged `running`.
-*Largest sessions*: at most 20, by output tokens, each named as the Sessions area names a session (its
-title, else its label, from its newest session record), with project, host, model, hours worked, tokens and
-their two values, and the agents it started once the session has ended (a running session has none
-yet). The minutes sessions waited for you per local day come from the `Waited` events; they follow
-the host choice but no account chip, because a wait names no account.
-
-**What is not built here.** Of the proposals of §3.10, "Tokens per percent, over time" and "Time
-sessions waited for you" are on these pages (Subscriptions and Activity). "What auto-burn did" and
-"Where tokens are lost" are not built and stay proposals.
+The Forecast card has moved to **Settings → Auto-burn** ("The plan for the next 7 days", above).
+The Weeks and Rhythm pages, the This-week card, avoidable hours, per-company blocked hours, and the
+per-percent / tokens-a-week trend charts are removed.
 
 ### The Status line area
 
@@ -2549,21 +2321,19 @@ the account has no price, or when the week's used part or its API value is unkno
 **A partly valued sum.** A sum of `Values` keeps the known part of a half whose other parts are
 missing: the amount is the known part, it is drawn `≥ known part` with the first missing part's
 reason in its tooltip, and the half is marked partial. A half with no known part at all is `—` with
-its reason, never 0; a sum over nothing is a known 0. A `Values` sum is what the project rows, the
-Organization × subscription table and the This-week card add.
+its reason, never 0; a sum over nothing is a known 0. On the Statistics pages, a record whose model
+has no API price is left out of `Values::sum` (instead of turning the sum into `≥`) and each such
+model is named once with its token count in the shared notes block; an API sum stays `≥` only for
+remaining reasons (no dollar rate for a day, mixed currencies).
 
 A share, ratio or percent comes only from full halves: a partial half is a lower bound, and a
 quotient of a lower bound is no figure. It is `—` with the half's reason, never a guessed percent.
 There is one exception, the one the owner decided on 18 Nov (V-2): **a share of an API value counts
 the priced work only**. It divides a part's known API value by the whole's known API value
 (`stats::priced_api`), so one model without a price no longer empties every share; a row with no
-priced API value has no share (`—`). The project tree's shares, the host shares, the This-week card's
-and Projects' split by subscription all use this rule, and Statistics → Projects says "shares count
-priced work only" when a model has no price. Other ratios — times paid, used of paid, the Expired
-share — keep full halves.
-
-The monthly totals over subscriptions on the Subscriptions page are one sum per figure: a
-subscription in it without a price or a finished week leaves that figure `—`, never 0.
+priced API value has no share (`—`). The project tree's shares, the week detail's top projects and
+Projects' split by subscription all use this rule. Other ratios — `× paid`, Used of paid, Expired
+of paid — keep full halves.
 
 **The account of a record.** A Claude record belongs to the account the history's live and switch
 events name for its host at its time. When they name none, it is booked from the usage readings
@@ -2600,35 +2370,40 @@ still read only the live account.
   record with four zero token counts has the known subscription value 0. Auto-burn's work in API
   dollars (the rhythm, the rates and the cost of a switch, §2.3) counts Anthropic records only; so
   does the Forecast.
-- The value of a subscription for a week: the week's used money, split among the account's token
-  records of that week in proportion to their API value. A record's subscription value is `its API
-  USD / the week's API USD × used money`. A record of another company never enters a Claude
-  account's week: it adds no API money to the split, takes its own subscription's value instead, and
-  never makes the Claude week's subscription value unknown. A finished window's use is `final −
-  from` (`from` absent = 0), and a week's used percent is the sum of
-  its windows' use, so a reset week's may pass 100 %; a running window's use is its latest reading's
-  percent − `from`. A window above 100 % expired nothing, and a reset window expired nothing either.
-  The paid and expired money are the Statistics area's "Used, paid and expired money":
-  `paid = 100 × percent_value(price)`, `offered = paid × the number of windows` and `expired` is the
-  sum of every window's `lost` at `percent_value(price)`, while `used` is the windows' summed use at
-  one week's price.
-- No record belongs to Google: seatswap has none of the work `agy` does (§7.9).
-- A provider subscription's value is the same share of its own window: OpenAI's `weekly_all` week
-  and Ollama's `monthly_credits` month. The value is `its API USD / the window's API USD × the
-  window's used money`. For OpenAI the used money is the week's use at one week's price
-  (`monthly price × 12 / 52 / 100`); for Ollama it is the share of the monthly credits used
-  (`monthly price × used percent / 100`), and the month starts one calendar month before its reset.
-  A window whose prices are missing, or which holds an OpenAI or Ollama model without a price, leaves
-  the value out with the reason; it is never valued as 0. A provider subscription without a price has
-  no subscription value, while its API value stays.
-- The price used is the Statistics area's "The price of a window": the account's or provider
-  subscription's monthly price at
-  the window's midpoint, `start + (end − start) / 2`; the last `priceChanged` at or before the
-  midpoint, the first change when the midpoint lies before all of them, or, when it has no
-  such event, the price stored in `accounts.json` with its `priceCurrency`. A price entered in another
-  currency than the current `currency` is not used, and the value is left out; a price without a
-  currency does not count either. So is a record whose week has no reading, or whose account's
-  records in that week have no API value to split.
+- **Paid periods and `money::split` (R2, R3).** Every weekly window (Claude's and OpenAI's
+  `weekly_all`, Google's Gemini week) is booked to the calendar week of its midpoint; every monthly
+  window (Ollama's `monthly_credits`, starting one calendar month before its reset) is booked to the
+  calendar week holding its end. One subscription and one calendar week with at least one booked
+  window form one **paid period** whose use is the sum of its windows' use (`final − from`, `from`
+  absent = 0) and whose price is the subscription's monthly price at the midpoint of its last window
+  (`× 12 / 52` for a week, unchanged for a month). One rule (`money::split`) turns that price and
+  use into money: `used = min(p, 100) / 100 × price`, `extra = max(p − 100, 0) / 100 × price`, and
+  `rest = price − used` goes to `open` when the period's last window still runs and to `expired`
+  otherwise (a reset window alone in its week therefore counts its unused part as expired). For a
+  not-read cell, `not_read = price` and every other piece is 0. `paid = price` always, so
+  `paid = used + expired + open + not_read` holds to the cent, while `extra` stands outside `paid`.
+  A non-finite or negative price or percent is an error, never clamped. The `lost` field of a window
+  record is no longer read for money.
+- **A token record's subscription value (R5).** A record belongs to the paid period that holds its
+  window. Its money is its share by API value in USD of **its period's Used**:
+  `its API USD / Σ API USD of the period's priced records × period.used`. Because `period.used` is
+  capped at the period's price, a week above 100 % distributes `used` (never `used + extra`) across
+  its records. A record whose model has no API price takes no share (`Missing::NoPrice`) and no
+  longer blocks the other records of its period from receiving their subscription value. A record of
+  another company never enters a Claude account's period. The Sessions area and the pop-up read the
+  same valuer, so their subscription values follow this rule too.
+- No record belongs to Google: seatswap has none of the work `agy` does (§7.9); Google's Used money
+  appears in Projects as a `notRecorded` line outside the tree.
+- A provider subscription without a price has no subscription value while its API value stays; a
+  record whose period has no reading or whose account's records in that period have no priced API
+  value has no subscription value with the reason (`NoWeekReading`, `NoMonthReading`,
+  `NoMonthlyAllowance`).
+- The price used is the account's or provider subscription's monthly price at the midpoint of the
+  period's last window (or at Monday 00:00 local + 84 hours for a not-read week): the last
+  `priceChanged` at or before that instant, the first change when it lies before all of them, or,
+  when it has no such event, the price stored in `accounts.json` with its `priceCurrency`. A price
+  entered in another currency than the current `currency` is not used, and a price without a
+  currency does not count either.
 
 `priceChanged` is written to the history when an account's or provider subscription's price changes;
 it carries the new

@@ -25,15 +25,15 @@ Code's status line.
 </p>
 
 <p>
-  <img src="docs/images/window-overview.png" alt="Statistics, Overview page over 30 days: the This-week card with tokens, money used of what was paid and the API value, each project's bar split by subscription, and each subscription's running window; below it what was used, expired, blocked and switched, and the weekly chart" width="760">
+  <img src="docs/images/window-overview.png" alt="Statistics, Overview page over 5 weeks: the six tiles (Paid, Used, Expired, API value, Output tokens, Blocked), the range money bar showing used, expired, still open, not read and extra, the Each week table, What stands out findings, and the selected week detail card on the right" width="760">
 </p>
 
 <p>
-  <img src="docs/images/window-projects.png" alt="Statistics, Projects page over 30 days: organizations with their projects, each row's share and bar split by subscription, the organization × subscription table, and a project's detail with its share per subscription and per host" width="760">
+  <img src="docs/images/window-projects.png" alt="Statistics, Projects page over 5 weeks: organizations with their projects, output tokens, share of API value, Used money, API value, split by subscription and sessions, the lines outside the tree and All work total, the Organization × subscription table, and a project's detail with subscriptions, largest sessions and folders" width="760">
 </p>
 
 <p>
-  <img src="docs/images/window-subscriptions.png" alt="Statistics, Subscriptions page over 90 days: what a full limit of each plan holds in hours of your actual work and in tokens, the plan sizes measured against Max, what is used of what is paid per company, what 1 % of a limit buys over the weeks with a note that it fell by 20 % since 19 Oct, and the tokens a week per subscription and model" width="760">
+  <img src="docs/images/window-subscriptions.png" alt="Statistics, Subscriptions page over 5 weeks: Each subscription with plan, Paid, money bar, Used, Expired, Extra, API value and × paid, the Week by week grid with extra, open, not read and month badges, and the selected subscription detail with its limit windows, Running now and One full week gives" width="760">
 </p>
 
 <p>
@@ -85,16 +85,19 @@ a running Claude Code session follows has not been tried on a Mac.
   sessions. It updates by itself
   (at most twice a second) and needs *Read Claude Code's session files* (on by default); turning it
   on takes effect after a restart.
-- **The Statistics area.** Seven pages over the recorded history, for a range from this week to
-  all of it, with account chips and a host choice: Overview (what was used, expired, blocked and
-  switched, this week's totals and projects split by subscription), Weeks (a grid of every account's
-  week, with a summary per week and the detail of one window), Projects and organizations (where the
-  subscriptions went, split by subscription), Subscriptions (what each plan
-  gives, what is used of what is paid, what 1 % of a limit buys over the weeks, and the tokens a week
-  per subscription and model), Forecast (the latest plan for the next 7 days), Rhythm (when your week
-  is worked) and Activity (when each host worked, idled or was off). Claude accounts and OpenAI and
-  Ollama subscriptions are shown together; blocked hours are shown per company. A sum keeps the part
-  it knows and says `≥`; a share counts only priced work.
+- **The Statistics area.** Four pages over the recorded history (**Overview · Subscriptions ·
+  Projects · Activity**), over calendar-week ranges (`This week · Last week · 5 weeks · 13 weeks ·
+  52 weeks · All`), with subscription chips and a host choice. Six figures are each defined once:
+  **Paid**, **Used**, **Expired**, **API value**, **Output tokens** and **Blocked**, with
+  `Paid = Used + Expired + still open + not read` in every row of every page and use above 100 %
+  shown as **Extra** outside Paid. Overview shows the six tiles, the range bar, every calendar
+  week with a selected-week breakdown and findings; Subscriptions shows every subscription's money,
+  a week-by-week grid and each subscription's limit windows and measured weekly capacity; Projects
+  shows organizations, projects and folders with lines outside the tree so projects + outside = Used
+  and an organization × subscription table; Activity shows the weekday × hour heat map with blocked
+  time per weekday, hosts and models, and the ten largest sessions. Claude, OpenAI, Ollama and
+  Google subscriptions are shown together; a model without an API price is named once in the shared
+  notes instead of blocking other work.
 - **Money.** seatswap shows what tokens and subscriptions are worth: API prices from
   [models.dev](https://models.dev) and the dollar rate from the European Central Bank via
   [Frankfurter](https://frankfurter.dev), each kept with its dates and fetched time, so past days
@@ -145,7 +148,9 @@ a running Claude Code session follows has not been tried on a Mac.
   risk of losing quota at its weekly reset (8 working hours of slack or less), and switches before
   an account is full for any other reason only when the measured gain is worth the switch. Switched off, it suggests the same switch instead. It measures work in API dollars:
   each account learns how many percent of a limit one dollar of work at API prices uses, starting
-  from a figure assumed from its plan.
+  from a figure assumed from its plan. *Settings → Auto-burn* also shows **The plan for the next 7
+  days** (expected expiry, per-account weekly outlook and 7-day lanes), opened directly by the
+  pop-up's *see the plan* link.
 - **Status line for Claude Code.** `seatswap statusline` prints the live account and its limits in
   Claude Code's status line, and hands the live numbers back to the tray app without an extra
   request. The large window's Status line area builds the line, previews it at three terminal

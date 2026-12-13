@@ -6,6 +6,44 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **Statistics counted one way:** the Statistics area now shows six figures each defined once
+  (**Paid**, **Used**, **Expired**, **API value**, **Output tokens**, **Blocked**) across four
+  pages (**Overview · Subscriptions · Projects · Activity**).
+- **Used no longer counts the use above 100 %.** When an early reset gives more than 100 % in a
+  calendar week, Used stops at 100 % of the period's price, the share above 100 % is shown as
+  **Extra** (outside Paid), and project money splits only Used across the period's priced records.
+- **Paid now holds every subscription** in the ledger: weekly limits for Claude, OpenAI and Google,
+  monthly limits for Ollama in the calendar week they end, and calendar weeks without a reading
+  since a subscription's first reading marked **not read** (never 0 % used and never left out).
+  `Paid = Used + Expired + still open + not read` holds to the cent in every cell, week,
+  subscription and range total. A stored subscription with a price and no reading yet is named in
+  the shared notes block instead of being counted in Paid.
+- **Models without an API price** no longer block other records in the same week from receiving
+  subscription money or turn API totals into `≥`; each unpriced model is named once with its token
+  count in the shared notes block.
+- **Ranges are calendar weeks:** `This week · Last week · 5 weeks · 13 weeks · 52 weeks · All`
+  (default `5 weeks`), always exact calendar weeks across weekdays and daylight-saving transitions.
+- **The Forecast moved to Settings → Auto-burn** as the card *The plan for the next 7 days*
+  (command `burn_forecast`), and the pop-up's *see the plan* link now opens `settings/auto-burn`.
+- **Single history load per page:** `stats/book.rs` reads each needed record kind once per page and
+  finds the earliest record without scanning the whole history; the Statistics tab row shows the
+  page load time (`history: … MB · page in … s`).
+- **Activity** now combines the weekday × hour output-token heat map with a per-weekday Blocked
+  column, a tabbed *Hosts / Models* card (with 7-day host strips) and the 10 largest sessions,
+  counting *hours with agent work* (local clock hours with output tokens) and distinct `(host,
+  session)` sessions.
+- **Projects** lists Used money not carried by shown project records directly under the tree
+  (`notRecorded`, `noRecord`, `otherHosts`) so projects + outside = Used (`as on Overview`).
+
+### Removed
+
+- Removed the Statistics **Weeks** and **Rhythm** tabs, Overview's **This week · so far** card,
+  **avoidable hours**, per-company blocked hours, and the Subscriptions per-percent / tokens-a-week
+  / plan-comparison charts (and their Tauri commands `stats_this_week`, `stats_weeks`,
+  `stats_week_summary`, `stats_window_detail`, `stats_rhythm`, `stats_forecast`).
+
 ## [1.7.3] - 2026-12-12
 
 ### Changed

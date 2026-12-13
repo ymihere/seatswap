@@ -1373,7 +1373,7 @@ argument is refused in both entries; the icon path is escaped.
 One embedded icon constant (`APP_ICON_PNG`) serves the tray, the notifications and the entry. The
 whole module returns no effect on Windows.
 
-**Panel UI** (`ui/`, plain HTML/CSS/JS, no build step, `window.__TAURI__` with `app.withGlobalTauri: true`): §11.1–11.2. Views `main` and `add` (the §6.1 steps; shows the unknown live login with a label field and "Save" when there is one); a `settings` request now opens the large window at Settings (step C1), because the pop-up has no settings view. The main view's footer carries the sessions line of §11.1 from `snapshot.sessions`; the line's "N sessions" opens Sessions, "N waiting for you" opens that session's `sessions?<id>` (Sessions itself when no id is there), and "see the plan" opens `statistics/forecast`. A waiting id the window's `parse_target` refuses is shown as the banner's error, never dropped. Every time on the page (reset countdowns, the header's poll age, a card's "usage 5min ago") is an element with `data-time` + `data-time-style` whose text comes from the command `time_texts([{at, style}]) → [text]` (`countdown` → `format_reset_at`, `clock` → `format_reset_clock`, `age` → `format_age`, `day`, `date`, `dayClock`, `dayYear` → `format::day`, `format::date`, `format::day_clock`, `format::day_year`, and `left` → `format::time_left`, the card header's time left until the weekly reset), asked after each render and every second, so the page has no copy of these rules. Without `window.__TAURI__` it runs on a built-in fixture snapshot so it can be opened in a browser; there `time_texts` answers with stand-ins (the plain clock time, "a moment ago").
+**Panel UI** (`ui/`, plain HTML/CSS/JS, no build step, `window.__TAURI__` with `app.withGlobalTauri: true`): §11.1–11.2. Views `main` and `add` (the §6.1 steps; shows the unknown live login with a label field and "Save" when there is one); a `settings` request now opens the large window at Settings (step C1), because the pop-up has no settings view. The main view's footer carries the sessions line of §11.1 from `snapshot.sessions`; the line's "N sessions" opens Sessions, "N waiting for you" opens that session's `sessions?<id>` (Sessions itself when no id is there), and "see the plan" opens `settings/auto-burn`. A waiting id the window's `parse_target` refuses is shown as the banner's error, never dropped. Every time on the page (reset countdowns, the header's poll age, a card's "usage 5min ago") is an element with `data-time` + `data-time-style` whose text comes from the command `time_texts([{at, style}]) → [text]` (`countdown` → `format_reset_at`, `clock` → `format_reset_clock`, `age` → `format_age`, `day`, `date`, `dayClock`, `dayYear` → `format::day`, `format::date`, `format::day_clock`, `format::day_year`, and `left` → `format::time_left`, the card header's time left until the weekly reset), asked after each render and every second, so the page has no copy of these rules. Without `window.__TAURI__` it runs on a built-in fixture snapshot so it can be opened in a browser; there `time_texts` answers with stand-ins (the plain clock time, "a moment ago").
 
 ## app: sessions thread (`gui/sessions_rt.rs`) — step A
 
@@ -2611,6 +2611,8 @@ const MONEY_VERSION: u32 = 1;
 
 pub enum MoneyError { Io { path, source }, Json { path, source }, UnsupportedVersion { path, version },
     ModelsDev(String), Api(ApiError), Lock(LockError), BadRate { currency: String, rate: f64 },
+    BadPrice { price: f64 }, BadPercent { percent: f64 },
+    RangeTooWide { from: DateTime<Utc>, to: DateTime<Utc> },
     MonthStart { end: DateTime<Utc> }, History(HistoryError) }
 
 /// USD per million tokens.
@@ -2626,9 +2628,9 @@ pub struct ModelsDevList { pub prices: BTreeMap<String, ModelPrice>, pub left_ou
 /// Why a value is missing; Display is the text a page shows.
 pub enum Missing { NoCurrency, NoPrice { model: String }, NoAccount, NoAccountPrice,
     PriceInOtherCurrency { currency: String }, PriceWithoutCurrency, NoReading,
-    UnpricedInWeek { model: String }, NoMonthlyAllowance, NoWeekReading, NoMonthReading }
+    NoMonthlyAllowance, NoWeekReading, NoMonthReading, WorkNotRecorded }
 // Display is the page's text: "no monthly allowance in Ollama's reading", "no reading of this
-// week's usage", "no reading of this month's usage".
+// week's usage", "no reading of this month's usage", "work is not recorded".
 
 pub struct Prices { pub version: u32, pub checked_at: Option<DateTime<Utc>>,
     pub etag: Option<String>, pub last_change: Option<PriceChange>,
@@ -2705,8 +2707,9 @@ pub fn price_key(provider: &str, model_id: &str) -> String; // "<provider>/<mode
 /// `is_plan_model` both follow it (one private decision, `priced_as`, gives the company and its id
 /// in the company's models.dev list). `name()` is "Anthropic", "OpenAI", "Ollama" or "Google"; `price_list()`
 /// is `anthropic`, `openai`, `ollama-cloud` or `google` (not read). `work_recorded()` is false for
-/// Google alone: no model id is Google's, its work's worth is `Missing::WorkNotRecorded`, and
-/// `UsageEntry::counted` and the This-week `paid` leave it out (`paid_without` names the rows).
+/// Google alone: no model id is Google's, its API value on Subscriptions is `None` (`not recorded`),
+/// `plans::full_weeks` reports that its work is not recorded, and Projects lists its Used money
+/// outside the tree as `OutsideKind::NotRecorded`.
 #[derive(Serialize)] #[serde(rename_all = "lowercase")]
 pub enum Company { Anthropic, OpenAI, Ollama, Google }
 impl Company { pub const ALL: [Company; 4]; pub fn work_recorded(&self) -> bool;
@@ -2725,63 +2728,80 @@ pub fn work_usd(model: &str, input: u64, output: u64, cache_write: u64, cache_re
                 prices: &Prices, at: DateTime<Utc>) -> Option<f64>;
 /// [`work_usd`] of a token record at its own time.
 pub fn api_usd(record: &TokenRecord, prices: &Prices) -> Option<f64>;
-pub fn percent_value(monthly_price: f64) -> f64; // monthly × 12 / 52 / 100
-pub(crate) fn month_money(price: f64, percent: f64) -> WindowMoney; // used = percent / 100 × price
+pub fn week_price(monthly: f64) -> f64;     // monthly × 12 / 52
+pub fn percent_value(monthly_price: f64) -> f64; // week_price / 100
 
-/// One weekly window's money in the display currency.
-pub(crate) struct WindowMoney { pub(crate) used: f64, pub(crate) paid: f64, pub(crate) expired: f64 }
-/// The money of a weekly window from its price and the percent it used (a finished window's final
-/// percent, or a running window's latest percent − `from`): paid = 100 × pv, expired = max(0, 100 −
-/// percent) × pv, used = paid − expired.
-pub(crate) fn window_money(price: f64, percent: f64) -> WindowMoney;
+/// The six money pieces of a paid period or a sum of periods (R1, R3):
+/// `paid = used + expired + open + not_read` always; `extra` stands outside `paid`.
+#[derive(Default, Serialize)] #[serde(rename_all = "camelCase")]
+pub struct Split { pub paid: f64, pub used: f64, pub expired: f64, pub open: f64,
+    pub not_read: f64, pub extra: f64 }
+/// How much of a period's limit was used, in percent summed over its windows (R3).
+pub enum Use { NotRead, Finished(f64), Running(f64) }
+/// The one money rule (R3): turn a period's price and use into its money pieces.
+/// A non-finite or negative price or percent is `MoneyError`, never clamped.
+/// Enforced by test `one_function_turns_a_percent_into_money`: no source under `stats/` calls
+/// `percent_value` directly, and `window_money`/`month_money` are gone.
+pub fn split(period_price: f64, used: Use) -> Result<Split, MoneyError>;
+
+/// One window inside a [`PaidPeriod`] (R2).
+pub struct PeriodWindow { pub start: DateTime<Utc>, pub end: DateTime<Utc>, pub used: f64,
+    pub running: bool, pub reset: bool, pub plan: Option<String> }
+/// One subscription and one calendar week with at least one booked window (R2).
+pub struct PaidPeriod { pub account: AccountRef, pub week: DateTime<Utc>, pub kind: LimitKind,
+    pub windows: Vec<PeriodWindow>, pub running: bool, pub used: f64,
+    pub price: Result<f64, Missing>, pub uncertain: bool }
+/// The four history reads [`Valuer::build`] makes, so `stats::book` can read once and hand them
+/// directly to [`Valuer::from_reads`] (R15).
+pub struct ValuerReads { pub windows: Vec<Hosted<WindowRecord>>, pub samples: Vec<Hosted<Sample>>,
+    pub events: Vec<Hosted<Event>>, pub tokens: Vec<Hosted<TokenRecord>> }
 
 /// `account` is the Claude account live on the record's host at its time, else the one account the
 /// usage readings name around the record's span (`claude_account`, G-1: both readings within
 /// `READING_REACH_MINUTES` of the span, same weekly reset, a rise, and no other stored Anthropic
-/// account risen around it), or the record's provider
-/// subscription (an OpenAI record by `openai_subscription_at`, every Ollama record by
-/// `ollama_subscription`); `company` is `Company::of_model`. A record whose OpenAI subscription
-/// cannot be named has `account: None`. `account_from_readings` says the account came from the
-/// readings rather than the live timeline.
+/// account risen around it), or the record's provider subscription (OpenAI by
+/// `openai_subscription_at`, Ollama by `ollama_subscription`); `company` is `Company::of_model`;
+/// `week` is the calendar week of the record's paid period (R5).
 pub struct Valued { pub api: Option<f64>, pub subscription: Option<f64>,
     pub account: Option<AccountRef>, pub company: Company, pub api_currency: Option<String>,
-    pub api_missing: Option<Missing>, pub subscription_missing: Option<Missing> }
+    pub api_missing: Option<Missing>, pub subscription_missing: Option<Missing>,
+    pub account_from_readings: bool, pub week: Option<DateTime<Utc>> }
 pub(crate) fn openai_subscription_at(timelines: &HashMap<String, Timeline>,
     stored: &BTreeSet<AccountRef>, host: &str, t: DateTime<Utc>)
     -> Result<AccountRef, Missing>;
 pub(crate) fn ollama_subscription() -> AccountRef;   // acc and org both "ollama"
 /// The kind a limit is valued under, or None: WeeklyAll without a model, Google's Gemini
 /// WeeklyScoped (filed as WeeklyAll: Google has no week of every model), Ollama's month. Every
-/// reading and window of the Valuer, and the weeks of the Subscriptions page, pass it.
+/// reading and window of the Valuer passes it.
 pub(crate) fn valued_kind(account: &AccountRef, kind: &LimitKind, model: Option<&str>)
     -> Option<LimitKind>;
 
 pub struct Valuer { … }
 impl Valuer {
-    /// Reads samples, windows and tokens of the range widened by 7 days, and every event over all
-    /// history (a Claude record's account is the last Live/Switch at or before it, an OpenAI
-    /// record's subscription the last providerSwitch; a window's price is the last PriceChanged at
-    /// or before its midpoint). It also takes the stored provider subscriptions.
-    pub fn build(history: &HistoryDir, range: &Range, prices: &Prices, fx: &Fx,
+    /// Reads samples, windows and tokens of the range widened by `LONGEST_WINDOW_DAYS` (31 days),
+    /// and every event over all history, then calls `from_reads`. Used by Sessions and the pop-up;
+    /// Statistics uses `from_reads` directly via `Book::load`.
+    pub fn build<Tz: TimeZone + Copy>(history: &HistoryDir, range: &Range, prices: &Prices, fx: &Fx,
                  settings: &Settings, accounts: &[Account],
                  provider_subscriptions: &[ProviderSubscription],
-                 warnings: &RefCell<Vec<String>>) -> Result<Valuer, MoneyError>;
-    /// The price of the window from `start` to `end`: the account's price at its midpoint
-    /// `start + (end − start) / 2`, through price_at. A window a reset shortened or began is
-    /// never assumed to be seven days long.
-    pub(crate) fn window_price(&self, account: &AccountRef, start: DateTime<Utc>,
-        end: DateTime<Utc>) -> Result<f64, Missing>;
+                 warnings: &RefCell<Vec<String>>, zone: &Tz) -> Result<Valuer, MoneyError>;
+    /// Build a [`Valuer`] from history reads a caller already holds (R15). Groups every window
+    /// into [`PaidPeriod`]s by calendar week in `zone` (midpoint for weekly windows, end for
+    /// monthly windows, R2), prices each period at the midpoint of its last window, values it
+    /// through [`split`] (R3), and splits each period's `used` money across its priced token
+    /// records (R5).
+    pub fn from_reads<Tz: TimeZone + Copy>(reads: &ValuerReads, range: &Range, prices: &Prices,
+                 fx: &Fx, settings: &Settings, accounts: &[Account],
+                 provider_subscriptions: &[ProviderSubscription],
+                 warnings: &RefCell<Vec<String>>, zone: &Tz) -> Result<Valuer, MoneyError>;
+    /// Every paid period with a window among the reads, sorted by week then account.
+    pub fn periods(&self) -> Vec<PaidPeriod>;
     pub fn price_at(&self, account: &AccountRef, at: DateTime<Utc>) -> Result<f64, Missing>;
     /// api = work_usd × rate of the record's day (USD, labelled, when there is no rate; None with
     /// its reason when the model has no price or no currency is set);
-    /// subscription = usd / the window's api_sum × the window's used money (at most what was paid)
-    /// at the window's price. A Claude record uses its weekly window; an OpenAI record its
-    /// subscription's `weekly_all` week; an Ollama record its `monthly_credits` month, whose used
-    /// money is `month_money(price, used)`. A record whose window has no reading, no price, an
-    /// unpriced model or no API value gives None with the reason (`NoWeekReading`,
-    /// `NoMonthReading`, `NoMonthlyAllowance`); a provider subscription without a price has no
-    /// subscription value while its API value stays. A running window's use is its latest reading's
-    /// percent − `from` (`from` 0 when absent), never the latest percent alone.
+    /// subscription = usd / Σ usd of the period's priced records × period.used (R5). A record whose
+    /// model has no API price takes no share (`Missing::NoPrice`) and never blocks other records in
+    /// its period. A record with four zero counts costs 0. `week` names the period's calendar week.
     pub fn value(&self, host: &str, record: &TokenRecord) -> Valued;
 }
 ```
@@ -3520,556 +3540,222 @@ client call on `tauri::async_runtime::spawn_blocking`. The large window's `Destr
   `tokens-YYYY-MM.jsonl`, `sessions-YYYY-MM.jsonl` and wait event lines; step C2 adds no file kind
   there.
 
-## `stats` (step C3)
+## `stats` (step C3, rebuilt in 1.8)
 
-`crates/core/src/stats/` holds everything the statistics pages show (spec §3.1–§3.6, §3.9),
-computed from the history, the prices and the project log. **Statistics only read:** no function of
-this module opens a file for writing. `stats` is public from `lib.rs`; `fixture` is compiled only
-for tests or the core feature `fixtures`.
+`crates/core/src/stats/` holds everything the four Statistics pages (Overview, Subscriptions,
+Projects, Activity) and the auto-burn forecast show, computed from the history, prices, FX rates
+and project log. **Statistics only read:** no function of this module opens a file for writing.
+Inside `stats/`, only `book.rs` (plus `frame` and `first_record` in `mod.rs`) reads the history
+(enforced by `only_the_book_reads_the_history`, which checks `ledger.rs`, `blocked.rs`,
+`overview.rs`, `subscriptions.rs`, `projects.rs` and `activity.rs`). `stats` is public from
+`lib.rs`; `fixture` is compiled only for tests or the core feature `fixtures`.
 
 ```rust
+// stats/mod.rs
 pub enum StatsError { History(HistoryError), Money(MoneyError), Message(String) }
-pub enum RangeKey { ThisWeek, LastWeek, Days30, Days90, Months12, All }
+#[derive(Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
+pub enum RangeKey { ThisWeek, LastWeek, Weeks5, Weeks13, Weeks52, All }
 pub struct Query { pub range: RangeKey, pub accounts: Vec<String>, pub host: Option<String> }
-// Every function below that takes a `Ctx` declares `Tz: TimeZone + Copy`; the listings
-// write the short `ctx: &Ctx<Tz>` for space. `Ctx`'s zone defaults to `FixedOffset` for
-// the fixture; the app passes `chrono::Local`.
 pub struct Ctx<'a, Tz: TimeZone + Copy = FixedOffset> { pub history: &'a HistoryDir,
     pub accounts: &'a [Account], pub provider_subscriptions: &'a [ProviderSubscription],
-    pub settings: &'a Settings, pub prices: &'a Prices,
-    pub fx: &'a Fx, pub projects: &'a Projects,
-    pub warnings: &'a RefCell<Vec<String>>, pub now: DateTime<Utc>, pub zone: Tz }
-// The provider subscriptions come from `accounts.json` and are inputs of every page: the
-// subscriptions page, This week's provider rows, the blocked hours and the Sessions values.
+    pub settings: &'a Settings, pub prices: &'a Prices, pub fx: &'a Fx,
+    pub projects: &'a Projects, pub warnings: &'a RefCell<Vec<String>>,
+    pub now: DateTime<Utc>, pub zone: Tz }
 
-/// ThisWeek: this week's Monday .. now. LastWeek: the Monday before .. this Monday.
-/// Days30/Days90/Months12: the Monday of the week holding now − 30/90/365 days .. now.
-/// All: the Monday of the week holding the first record .. now; this week's Monday when
-/// the history is empty.
-pub fn range_of<Tz: TimeZone + Copy>(key: RangeKey, ctx: &Ctx<Tz>)
-    -> Result<Range, StatsError>;
+/// ThisWeek: this week's Monday .. now. LastWeek: previous Monday .. this Monday.
+/// Weeks5/Weeks13/Weeks52: Monday 00:00 local N − 1 weeks before the running week .. now (R11).
+/// All: Monday 00:00 local of the week holding the first record .. now (or this week's Monday).
+pub fn range_of<Tz: TimeZone + Copy>(key: RangeKey, ctx: &Ctx<Tz>) -> Result<Range, StatsError>;
 pub fn week_start<Tz: TimeZone + Copy>(t: DateTime<Utc>, zone: &Tz) -> DateTime<Utc>;
-pub(crate) fn local_hour_start<Tz: TimeZone + Copy>(t: DateTime<Utc>, zone: &Tz)
-    -> DateTime<Utc>;
-pub(crate) fn local_day_start<Tz: TimeZone + Copy>(t: DateTime<Utc>, zone: &Tz)
-    -> DateTime<Utc>;
-pub(crate) fn next_local_day_start<Tz: TimeZone + Copy>(t: DateTime<Utc>, zone: &Tz)
-    -> DateTime<Utc>;
-pub(crate) fn next_week_start<Tz: TimeZone + Copy>(week: DateTime<Utc>, zone: &Tz)
-    -> DateTime<Utc>;
-pub(crate) fn previous_week_start<Tz: TimeZone + Copy>(week: DateTime<Utc>, zone: &Tz)
-    -> DateTime<Utc>;
-
-pub struct AccountWeek { pub week: DateTime<Utc>, pub account: AccountRef,
-    /// Every weekly window of the account whose midpoint falls in this calendar week, oldest end
-    /// first: the finished ones, and with `account_weeks_so_far` the running one last. A week with
-    /// a reset holds both windows.
-    pub windows: Vec<WindowRecord>,
-    /// The last of `windows` still runs (`Valuer::running_windows`): its use is the use so far
-    /// and it has expired nothing yet.
-    pub running: bool,
-    /// The last of `windows`: the one whose end, lost percent and plan the week shows.
-    pub window: WindowRecord,
-    /// The sum of the windows' use, each `final − from` (`from` 0 when absent); it may pass 100.
-    pub used: f64,
-    /// The account's monthly price at the last window's midpoint, in the display currency.
-    pub price: Option<f64>, pub price_missing: Option<Missing> }
-pub fn account_weeks(ctx: &Ctx<Tz>, range: &Range, q: &Query)
-    -> Result<Vec<AccountWeek>, StatsError>;
-pub struct MonthValued { pub start: DateTime<Utc>, pub end: DateTime<Utc>,
-    /// The share of the credits used: the newest reading's percent − the reading the month
-    /// began at.
-    pub used_percent: f64,
-    /// `used_percent / 100 × the month's price`; `None` without a price, never 0.
-    pub money: Option<f64>,
-    /// What the finished month left unused; `Some(0.0)` while it runs; `None` without a price.
-    pub expired: Option<f64> }
-/// The finished and running months of the Ollama subscription `account` overlapping `range`,
-/// oldest end first.
-pub fn subscription_months(ctx: &Ctx<Tz>, range: &Range, account: &AccountRef)
-    -> Result<Vec<MonthValued>, StatsError>;
-/// The working rhythm of one company in the range, learned from that company's records alone.
-pub(crate) fn working_rhythm(ctx: &Ctx<Tz>, range: &Range, company: Company)
-    -> Result<Rhythm, StatsError>;
-/// The spans one company was blocked in the range, inside that company's own working hours.
-pub fn blocked_spans(ctx: &Ctx<Tz>, range: &Range, q: &Query, company: Company)
-    -> Result<Vec<BlockedSpan>, StatsError>;
-
-pub(crate) fn account_weeks_valued(ctx: &Ctx<Tz>, range: &Range, q: &Query, valuer: &Valuer)
-    -> Result<Vec<AccountWeek>, StatsError>;
-/// `account_weeks_valued` with the windows running at `ctx.now`, each placed by its midpoint.
-pub(crate) fn account_weeks_so_far(ctx: &Ctx<Tz>, range: &Range, q: &Query, valuer: &Valuer)
-    -> Result<Vec<AccountWeek>, StatsError>;
-/// Only the chosen accounts' running windows, one account week each, wherever their midpoint lies.
-pub(crate) fn running_account_weeks(ctx: &Ctx<Tz>, q: &Query, valuer: &Valuer) -> Vec<AccountWeek>;
-/// For a range that holds now: one sentence per week outside the range that a running window
-/// counts in, e.g. `The running weekly windows of AC and LB count in last week, the week that holds
-/// their middle.`; empty otherwise.
-pub(crate) fn running_elsewhere(ctx: &Ctx<Tz>, range: &Range, q: &Query, valuer: &Valuer)
-    -> Vec<String>;
-
-/// The statistics frame: every host, when the history's subscription values begin and its size.
 pub struct StatsFrame { pub hosts: Vec<String>, pub history_start: Option<DateTime<Utc>>,
     pub history_bytes: u64 }
-/// The earliest usage reading or switch of any host; token and session records are older and do not
-/// set it. `None` for a history with neither. Codex's and Ollama's readings are usage readings, so
-/// they set it too. `history_bytes` is every host folder's size, as Settings → History counts it.
 pub fn frame(history: &HistoryDir) -> Result<StatsFrame, StatsError>;
-
-pub struct BlockedSpan { pub host: String, pub account: AccountRef,
-    pub from: DateTime<Utc>, pub to: DateTime<Utc>, pub hours: f64, pub avoidable_hours: f64 }
-pub fn blocked_spans(ctx: &Ctx<Tz>, range: &Range, q: &Query)
-    -> Result<Vec<BlockedSpan>, StatsError>;
 pub struct Empty { pub recording_since: Option<DateTime<Utc>> }
-pub fn empty(ctx: &Ctx<Tz>, range: &Range) -> Result<Option<Empty>, StatsError>;
+pub fn empty<Tz: TimeZone + Copy>(ctx: &Ctx<Tz>, range: &Range) -> Result<Option<Empty>, StatsError>;
+pub struct BlockedSpan { pub host: String, pub account: AccountRef,
+    pub from: DateTime<Utc>, pub to: DateTime<Utc>, pub hours: f64 }
 ```
 
-- `range_of` starts every range at a local Monday (spec §3.1's ranges); `All` uses the week of the
-  first record, not the record's instant. A range whose start and end coincide is `Range::between`'s
-  error, not an empty page.
-- `account_weeks` is the one shared weeks list every statistics page reads. It reads every finished
-  `weekly_all` window, puts it in the calendar week of its midpoint, keeps the window whose midpoint
-  lies in `range`, filters with `account_chosen`, and prices the week with
-  `Valuer::window_price(account, weekly_start, end)`, the price at the week's last window's
-  midpoint. One entry per account and calendar week keeps **every** window of that week in
-  `windows`; `used` sums their use; `window` is the last. A reset week therefore offers two windows
-  and its `used` can pass 100 (spec §1.4). The cross-host rule (same account and end: the latest
-  `lastSample`) is `HistoryDir::finished_windows`'s. A window whose end is below its start has no
-  use: it adds 0 and is named once in the read's warnings.
-- `account_weeks_so_far` adds `Valuer::running_windows(ctx.now)` to the finished windows. A running
-  window goes into the week of its midpoint like a finished one (its start is seven days before its
-  reset), so it never moves when it ends; its week is `running`, it offers one week's price and it
-  expires nothing (`week_lost_percent` leaves the running window out). The Weeks page's summary,
-  Overview's figures and weekly chart, and the full-weeks finding use it; the Expired share and the
-  expired finding leave the running windows out. `running_account_weeks` builds the account weeks of
-  the running windows alone, over every week (Overview's This-week card). `running_elsewhere` names
-  the running windows whose midpoint lies in last or next week when the range holds now and does not
-  show that week.
-- `blocked_spans` reads all events, builds each host's blocked intervals for every limit kind and
-  each host's account timeline (the last `Live` or `Switch`), and cuts every interval at the range,
-  at every change of the account in use and at an `Unblocked`. Only a piece with
-  `timeline.at(from) == account` becomes a span. `hours` counts only the rhythm's working hours;
-  `avoidable_hours` is the part in which an account with `auto_burn` other than the blocked one is
-  not blocked on that host and has a finished weekly window running (`start ≤ t < end`) whose final
-  percent left something unused.
-- `empty` asks whether any of the seven record kinds (sample, window, event, token, session, up,
-  project log) has a record in the range. `recording_since` is the earliest record of any kind in
-  the whole history, or `None` for a history with nothing.
-- `working_rhythm(ctx, range)` is `burn::rates::rhythm` over this host's token records of the four
-  weeks before `range.to`: the weighted work of each clock hour of the week. `working_hours` counts
-  the seconds of an interval in hours whose rhythm value is above 0.
+- `first_record` finds each record kind's earliest timestamp via `HistoryDir::first_where` without
+  reading every month file in the history (R15).
+- `empty` checks whether any of the seven record kinds has a record in `range`, and sets
+  `recording_since` via `first_record`.
 
-The shared helpers, used by more than one page:
+### `stats/ledger.rs` (R2, R3, R4)
 
-| Helper | Job |
-|---|---|
-| `accounts_without_price` | the account ids with at least one account week that has no price: stored accounts in `Ctx::accounts` order, then removed accounts by id |
-| `money_of` | the week's money: `paid = 100 × pv` for one week, `expired = the sum of every window's lost × pv`, `used = the week's summed use × pv`; `None` without a price. `offered_money` is `paid × the number of windows`, `offered_finished_money` the same without a running window (the Expired share's denominator), and `percent_of_offered` is the one Used/Expired share rule |
-| `full_half` | `pub(crate) fn full_half(value: Option<f64>, partial: bool, missing: Option<&str>) -> (Option<f64>, Option<String>)`: a half's value when it is full, else `None` with the half's reason. A share, ratio or percent uses only full halves (R3); an amount alone may stay partial and is drawn `≥` |
-| `priced_api` | `pub(crate) fn priced_api(values: &Values) -> Option<f64>`: the value's known API part, partial or not. A share of an API value divides a part's `priced_api` by the whole's, so priced work keeps its share when other work has no price (V-2); `None` when there is no priced part, and a whole whose priced part is `None` or 0 gives no shares |
-| `api_shares` | `pub(crate) fn api_shares(by_project: BTreeMap<String, Values>, total: &Values) -> Vec<(String, f64)>`: each project's share of a total's priced API value in percent, through `top_three`; empty when the total's priced API value is unknown or 0. The Weeks summary's top projects use it |
-| `subscription_shares` | `pub(crate) fn subscription_shares<'a, Tz>(ctx: &Ctx<Tz>, total: &Values, parts: impl IntoIterator<Item = (Option<String>, &'a Values)>) -> Vec<(Option<String>, f64)>`: each subscription's share of the priced API value of `total`, in percent, largest first, ties in the chips' order (`account_position`). A part without a priced API value is left out. The one split rule of the This-week card's project bars and `Node::by_subscription` / `ProjectDetail::by_subscription` |
-| `lost_percent` | the window's `lost`; a reset window's absent `lost` is 0, and any other window without it is an error, because seatswap always writes it |
-| `SwitchCounts`, `switch_counts` | `Switch` events of a range and host by `By::{User, Cli, Auto, Agent, External}` |
-| `week_columns` | Monday 00:00 local of the week holding `range.from`, then each following Monday 00:00 local while the start is before `range.to` |
-| `blocked_by_week`, `blocked_by_weekday` | spans split at every week start or local midnight; each part counts its working hours |
-| `week_of_record`, `output_by_account_week` | the account week whose window holds an instant; output tokens per `(account, calendar week)` for the records inside those windows |
-| `account_chosen` | empty `q.accounts` = every account and provider subscription; otherwise only a named one; a Claude record without a known account is never chosen by a filter |
-| `stored_account`, `account_id`, `account_abbr`, `account_position` | the stored account behind a reference or its id/abbr when it is no longer stored; the store's order, removed accounts last |
-| `top_three` | the three largest `(name, value)` by value, ties by name, then `("other", rest)` only when a rest is left |
-| `money_text`, `hours_text`, `percent_text`, `thousands`, `join_names`, `date_text` | the pages' exact formats; `money_text` matches `ui/common.js`'s `money` |
+```rust
+pub enum CellSpan { Week, Month }
+pub enum CellState { Finished, Running, NotRead }
+pub struct CellWindow { pub end: DateTime<Utc>, pub used: f64, pub running: bool,
+    pub reset: bool, pub plan: Option<String> }
+pub struct Cell { pub subscription: String, pub week: DateTime<Utc>, pub span: CellSpan,
+    pub state: CellState, pub used_percent: Option<f64>, pub extra_percent: f64,
+    pub money: Option<Split>, pub money_missing: Option<String>, pub price_month: Option<f64>,
+    pub windows: Vec<CellWindow>, pub uncertain: bool }
+pub struct MonthWeek { pub subscription: String, pub week: DateTime<Utc>, pub ends: DateTime<Utc> }
+pub struct UnpricedModel { pub model: String, pub tokens: u64 }
+pub struct Notes { pub currency: String, pub without_price: Vec<String>,
+    pub never_read: Vec<String>, pub unpriced_models: Vec<UnpricedModel> }
+pub struct Ledger { pub cells: Vec<Cell>, pub month_weeks: Vec<MonthWeek>,
+    pub without_price: Vec<String>, pub never_read: Vec<String>, … }
+impl Ledger {
+    pub fn total(&self) -> Split;
+    pub fn of_week(&self, week: DateTime<Utc>) -> Split;
+    pub fn of_subscription(&self, id: &str) -> Split;
+    pub fn cell(&self, id: &str, week: DateTime<Utc>) -> Option<&Cell>;
+    pub fn subscriptions(&self) -> Vec<String>;
+}
+```
 
-Every page module has a public entry point taking the `Query` (the forecast takes the burn inputs
-and regime; `window_detail` takes the account and end) and most also have a `pub(crate) ..._in`
-taking a `Range` for their tests; each produces one serde camelCase struct:
+`Ledger::build` turns `Valuer::periods()` into calendar-week `Cell`s for `weeks` (chips' order),
+synthesises `NotRead` weekly cells (priced at Monday 00:00 local + 84 h) and `NotRead` monthly
+cells + `MonthWeek` entries for Ollama (R4), names stored priced subscriptions with no window at
+all in `never_read`, and names unpriced subscriptions in `without_price`. Every cell's money comes
+strictly from `money::split` (R3), so `paid = used + expired + open + not_read` holds in every
+cell, week, subscription and total.
+
+### `stats/book.rs` and `stats/blocked.rs` (R8, R15)
+
+```rust
+// stats/book.rs
+pub(crate) struct Needs { pub sessions: bool, pub ups: bool }
+pub(crate) struct Booked { pub host: String, pub record: TokenRecord, pub valued: Valued,
+    pub in_range: bool, pub cell_in_range: bool }
+pub struct Figures { pub money: Split, pub api: Values, pub tokens_out: u64,
+    pub blocked_hours: f64 }
+pub(crate) struct Book<'a, Tz: TimeZone + Copy> { pub(crate) ctx: Ctx<'a, Tz>, pub(crate) query: Query,
+    pub(crate) range: Range, pub(crate) weeks: Vec<DateTime<Utc>>, pub(crate) valuer: Valuer,
+    pub(crate) ledger: Ledger, pub(crate) records: Vec<Booked>,
+    pub(crate) events: Vec<Hosted<Event>>, pub(crate) sessions: Vec<Hosted<SessionRecord>>,
+    pub(crate) ups: Vec<Hosted<UpRecord>>, … }
+impl<'a, Tz: TimeZone + Copy> Book<'a, Tz> {
+    pub(crate) fn load(ctx: &Ctx<'a, Tz>, q: &Query, needs: Needs) -> Result<Book<'a, Tz>, StatsError>;
+    #[cfg(test)] pub(crate) fn range_words(&self) -> String;
+    pub(crate) fn week_of(&self, t: DateTime<Utc>) -> Option<DateTime<Utc>>;
+    pub(crate) fn blocked(&self) -> &[BlockedSpan];
+    pub(crate) fn figures(&self, week: Option<DateTime<Utc>>) -> Figures;
+    pub(crate) fn notes(&self) -> Notes;
+}
+
+// stats/blocked.rs
+pub(crate) fn claude_spans_from<Tz: TimeZone + Copy>(ctx: &Ctx<Tz>, range: &Range, q: &Query,
+    events: &[Hosted<Event>], rhythm: &Rhythm) -> Result<Vec<BlockedSpan>, StatsError>;
+#[cfg(test)]
+pub(crate) fn blocked_spans<Tz: TimeZone + Copy>(book: &Book<'_, Tz>) -> Result<Vec<BlockedSpan>, StatsError>;
+pub(crate) fn blocked_by_week<Tz: TimeZone + Copy>(spans: &[BlockedSpan], rhythm: &Rhythm,
+    zone: &Tz) -> BTreeMap<DateTime<Utc>, f64>;
+pub(crate) fn blocked_by_weekday<Tz: TimeZone + Copy>(spans: &[BlockedSpan], rhythm: &Rhythm,
+    zone: &Tz) -> [f64; 7];
+```
+
+`Book::load` reads each needed history kind **once**: windows and events for all time (needed for
+each subscription's first window and timelines), samples and tokens for the range widened by
+`WIDEN_DAYS` (31 days, covering the Valuer's longest monthly window and the 4-week rhythm), plus
+sessions and `up` records only when `Needs` requests them. It hands `ValuerReads` straight to
+`Valuer::from_reads`, builds `Ledger::build`, computes `claude_spans_from` once, and caches `Booked`
+records with both `in_range` (record's own time) and `cell_in_range` (its paid period's week is in
+`weeks`, R5). `Book::figures` sums `Ledger` money, `in_range` output tokens, `in_range` API values
+(skipping `Missing::NoPrice` records per R6 and listing them once in `Book::notes().unpriced_models`),
+and `blocked` hours. `blocked.rs` keeps the exact 1.7.3 Claude blocked-time rule (active account on
+that host, within the four-week rhythm's worked hours, open blocks clipped at `range.to`; avoidable
+hours and per-company blocks are gone).
+
+### The four page answers and Forecast
 
 ```rust
 // overview.rs
-/// `kpis`, `weeks`, `marks`, the weekly chart and the full-weeks finding count every weekly window
-/// of the range, the running ones included (`account_weeks_so_far`); the Expired share and the
-/// expired finding use finished windows only. The card on top is `this_week_card`.
-pub struct Overview { pub without_price: Vec<String>,
-    pub kpis: Kpis, pub weeks: Vec<OverviewWeek>, pub marks: Vec<Mark>, pub findings: Vec<String> }
-/// The three totals over every record the card counts, one row per project in the counted
-/// records, and one row per running subscription window.
-#[derive(Debug, Clone, PartialEq, Serialize)] #[serde(rename_all = "camelCase")]
-pub struct ThisWeek { pub accounts: Vec<ThisWeekAccount>, pub providers: Vec<ThisWeekProvider>,
-    pub totals: ThisWeekTotals, pub projects: Vec<ThisWeekProject> }
-#[derive(Debug, Clone, PartialEq, Serialize)] #[serde(rename_all = "camelCase")]
-pub struct ThisWeekTotals {
-    /// The output tokens of every record the card counts.
-    pub tokens_out: u64,
-    /// The number of entries in `ThisWeek::projects`.
-    pub projects: u32,
-    /// The two values of every counted record, summed with `Values::sum`.
-    pub used: Values,
-    /// What the running windows' weeks cost: a Claude account's running week at its week price
-    /// (`money_of`'s `paid`), an OpenAI subscription's running week at its week price, and an
-    /// Ollama month as `price_month × 12 / 52` (documented rule). A window without a price adds
-    /// nothing; `None` while no listed window has a price.
-    pub paid: Option<f64>,
-    /// A listed running window has no price, so `paid` holds only the others' sum (R3).
-    pub paid_partial: bool,
-    /// The rows with a running window that `paid` leaves out: their work is in no record.
-    pub paid_without: Vec<String>,
-    /// `used.subscription / paid × 100`; `None` while either is unknown, `paid` is 0, or either
-    /// is partial ([`full_half`], R3).
-    pub used_of_paid: Option<f64> }
-/// One project row: name after the project log's joins, key, output tokens, both `values`, and
-/// each subscription's share of its priced API value (`subscription_shares`, V-2), largest first;
-/// `None` is work without a known account or named subscription. Empty when the project has no
-/// priced API value or it is 0. Sorted by the known subscription part, then tokens, then name; the
-/// page shows the first eight and folds the rest.
-#[derive(Debug, Clone, PartialEq, Serialize)] #[serde(rename_all = "camelCase")]
-pub struct ThisWeekProject { pub name: String, pub key: Option<ProjectKey>,
-    pub tokens_out: u64, pub values: Values,
-    pub by_subscription: Vec<(Option<String>, f64)> }
-/// One entry per chosen account with a running weekly window, stored accounts' order then others
-/// by id; one per stored provider subscription and one per unnamed company with records this week,
-/// `Company` order then stored order. A provider row without a running window has `used: None` and
-/// the page does not draw it.
-/// A provider subscription's row: its records from its running window's start to now — OpenAI:
-/// its `weekly_all` week; Ollama: `week_start(now)`, the calendar week's start, like Claude work
-/// without a known account — host filter applied, account chips ignored, summed with `Values::of`
-/// / `Values::sum`. `used` is its running window's use (`None` with `resets_at` absent for a
-/// finished month); an Ollama row's percent and `money` are its current month's, so its work and
-/// its paid share cover the same week. `money_missing` is the reason when it has no price.
-/// `name` is the subscription's abbr.
-pub struct ThisWeekProvider { pub name: String, pub company: Company,
-    pub used: Option<f64>,
-    pub money: Option<f64>, pub money_missing: Option<String>,
-    pub resets_at: Option<DateTime<Utc>> }
-pub struct ThisWeekAccount { pub id: String,
-    /// Use so far, `final − from` (`window_used`); `now` is the newest reading's percent.
-    pub used: f64, pub now: f64,
-    /// `money_of` of the running account week: `used × pv` at the window's price; `None` with
-    /// the price's `Missing` text in `money_missing`.
-    pub money: Option<f64>, pub money_missing: Option<String>,
-    pub started_at: DateTime<Utc>, pub resets_at: DateTime<Utc> }
-pub struct Kpis { pub used: f64, pub paid: f64, pub expired: f64,
-    /// The used part of the offered weeks, in percent: every weekly window of the range — the
-    /// running ones included — offers one week of its account's price, so a week that a reset
-    /// split offers each of its windows. `used + expired + still open` make 100 % of them, except
-    /// that a window whose use passed 100 % counts its whole use, so the two shares can then pass
-    /// 100 % together (nothing is cut). `None` when no account week has a price.
-    pub used_percent: Option<f64>,
-    /// The expired part of the finished weeks, in percent: every finished window's `lost`, over
-    /// the money those finished windows offered (a running window has expired nothing yet, so it
-    /// is not in the denominator). `None` when no finished account week has a price.
-    pub expired_percent: Option<f64>,
-    pub expired_by_account: Vec<(String, f64)>,
-    /// One entry per company with working hours in the range, Anthropic first: a provider's
-    /// blocked hours are not Anthropic's and are never added into them.
-    pub blocked_by_company: Vec<BlockedByCompany>,
-    pub blocked_before_added: Option<BlockedBefore>,
-    pub avoidable_hours: f64, pub switches: SwitchCounts, pub switches_total: u32,
-    pub switch_cost_percent_of_window: Option<f64>, pub weeks: u32 }
-pub struct BlockedBefore { pub name: String, pub hours: f64 }
-pub struct BlockedByCompany { pub company: Company, pub hours: f64 }
-pub struct OverviewWeek { pub week: DateTime<Utc>, pub accounts: Vec<WeekAccount>,
-    pub projects: Vec<(String, f64)>, pub blocked_hours: f64, pub expired_share: Option<f64> }
-pub struct WeekAccount { pub id: String, pub used_percent: f64, pub used: Option<f64>,
-    pub expired_percent: f64, pub expired: Option<f64>, pub uncertain: bool }
-pub struct Mark { pub at: DateTime<Utc>, pub label: String }
-pub fn overview(ctx: &Ctx<Tz>, q: &Query) -> Result<Overview, StatsError>;
-/// The This-week card on top of the Overview: ignores `q.range`, keeps its accounts and host.
-pub fn this_week_card(ctx: &Ctx<Tz>, q: &Query) -> Result<ThisWeek, StatsError>;
+pub struct Overview { pub total: Figures, pub subscriptions: u32, pub weeks: Vec<WeekRow>,
+    pub findings: Vec<String>, pub expired_most: Vec<String>,
+    pub blocked_most: Option<(DateTime<Utc>, f64)>, pub notes: Notes }
+pub struct WeekRow { pub week: DateTime<Utc>, pub end: DateTime<Utc>, pub running: bool,
+    pub figures: Figures, pub cells: Vec<Cell>, pub month_weeks: Vec<MonthWeek>,
+    pub projects: Vec<(String, f64)> }
+pub fn overview<Tz: TimeZone + Copy>(ctx: &Ctx<Tz>, q: &Query) -> Result<Overview, StatsError>;
 
-// weeks.rs
-pub struct WeeksPage { pub week_starts: Vec<DateTime<Utc>>, pub running: Vec<bool>,
-    pub rows: Vec<WeeksRow>, pub blocked: Vec<f64>, pub recent: Vec<Curve>,
-    pub now: DateTime<Utc> }
-pub struct WeeksRow { pub id: String, pub plan: Option<String>, pub cells: Vec<Option<WeekCell>>,
-    /// The running window's newest percent, and the calendar week it counts in (its midpoint's
-    /// week, maybe last or next week): the row's "now" cell opens that week's summary.
-    pub now_percent: Option<f64>, pub now_week: Option<DateTime<Utc>> }
-pub struct WeekCell { pub end: DateTime<Utc>, pub used: f64,
-    /// One part per window of the account week, oldest first; their sum is `used`, and the page
-    /// draws one stack per part (a reset week has two). A part that ended below its start is 0.
-    pub parts: Vec<f64>,
-    /// The end of each window of `parts`, in the same order: a click on a part opens that
-    /// window's detail, also when the part shares its week.
-    pub window_ends: Vec<DateTime<Utc>>, pub expired: f64,
-    pub expired_money: Option<f64>, pub full: bool, pub uncertain: bool }
-pub struct Curve { pub id: String, pub points: Vec<(DateTime<Utc>, f64)> }
-pub struct WeekSummary { pub week: DateTime<Utc>,
-    /// `used / offered × 100`, where the week offered one week's price per window (so a reset
-    /// week offers two); never divided by the one-week `paid`.
-    pub used_percent_of_paid: Option<f64>, pub used: Option<f64>, pub expired: Option<f64>,
-    /// For the week that holds now without a window: the `running_elsewhere` sentences.
-    pub money_missing: Option<String>,
-    /// A window of the week still runs (`account_weeks_so_far`): its use is so far, and
-    /// `used_change_percent` is `None`.
-    pub running: bool,
-    pub blocked_hours: f64, pub switches: SwitchCounts,
-    pub switches_total: u64, pub per_account_percent: Vec<(String, f64)>,
-    /// `expired / offered × 100` over the finished windows' offer only (`offered_finished_money`).
-    pub expired_percent_of_paid: Option<f64>,
-    pub top_projects: Vec<(String, f64)>, pub tokens: Tokens, pub values: Values,
-    pub used_change_percent: Option<f64>, pub conclusion: Vec<String> }
-pub struct WindowDetail { pub id: String, pub start: DateTime<Utc>, pub end: DateTime<Utc>,
-    pub plan: Option<String>, pub weekly_price: Option<f64>, pub used: f64,
-    pub used_money: Option<f64>, pub expired: f64, pub expired_money: Option<f64>,
-    pub reached_100_at: Option<DateTime<Utc>>, pub blocked_hours_after: f64,
-    pub session_windows_used: Option<u32>, pub possible_session_windows: Option<u32>,
-    pub used_more_than_possible: bool, pub note: Option<String>,
-    pub switches_in_out: u32, pub switches_auto: u32,
-    pub last_sample_before_end_secs: i64, pub uncertain: bool,
-    pub curve: Vec<(DateTime<Utc>, f64)> }
-pub fn weeks(ctx: &Ctx<Tz>, q: &Query) -> Result<WeeksPage, StatsError>;
-pub fn week_summary(ctx: &Ctx<Tz>, q: &Query, week: DateTime<Utc>)
-    -> Result<WeekSummary, StatsError>;
-pub fn window_detail(ctx: &Ctx<Tz>, account_id: &str, end: DateTime<Utc>)
-    -> Result<WindowDetail, StatsError>;
-
-// projects.rs
-pub enum NodeKind { Org, Project, Folder }
-pub struct Node { pub kind: NodeKind, pub level: u8, pub name: String,
-    pub key: Option<ProjectKey>, pub org_accounts: Vec<String>, pub tokens: Tokens,
-    /// This node's API value as a share of the page's, in %; `None` when the node has no priced
-    /// API value or the page's total has none, or the total is zero.
-    pub share: Option<f64>, pub values: Values,
-    /// Each subscription's share of this node's priced API value in % (`subscription_shares`,
-    /// V-2), largest first, ties in the chips' order; `None` is work without a known account or
-    /// named subscription. Empty without a priced API value or at 0.
-    pub by_subscription: Vec<(Option<String>, f64)>,
-    pub sessions: u32 }
-pub struct ProjectsPage { pub nodes: Vec<Node>, pub matrix: Matrix,
-    pub tokens_per_percent: Vec<(String, f64)>, pub unknown_account_tokens: Tokens,
-    pub without_price: Vec<String>, pub notes: Vec<String>, pub usd_rate: Option<UsdRate> }
-pub struct UsdRate { pub value: f64, pub date: Option<NaiveDate>, pub currency: String,
-    pub varies: bool }
-pub struct Matrix { pub orgs: Vec<String>,
-    /// The chosen Claude accounts in `Ctx::accounts` order, then the chosen provider
-    /// subscriptions in the chips' order; the ids `Node::by_subscription` writes.
-    pub subscriptions: Vec<String>,
-    /// Subscription value per organization and subscription; `None` when a record there has no
-    /// subscription value, `Some(0.0)` when it has no record there.
-    pub cells: Vec<Vec<Option<f64>>>,
-    /// The cells' `Values::sum` per organization, per subscription, and over everything; a
-    /// missing cell leaves the known part and a partial total (R3), never unknown.
-    pub row_totals: Vec<Values>, pub column_totals: Vec<Values>, pub total: Values,
-    pub sentences: Vec<String> }
-pub struct ProjectDetail { pub name: String, pub tokens: Tokens, pub agent_share: f64,
-    /// Each host's share of the priced API value, largest first.
-    pub hosts: Vec<(String, f64)>, pub values: Values,
-    pub by_subscription: Vec<(Option<String>, f64)>,
-    /// The project's API value as a share of the page's, `None` without priced work.
-    pub share: Option<f64>,
-    pub weekly_by_model: Vec<(DateTime<Utc>, Vec<(String, u64)>)>, pub sessions: u32 }
-pub fn projects_page(ctx: &Ctx<Tz>, q: &Query) -> Result<ProjectsPage, StatsError>;
-pub fn project_detail(ctx: &Ctx<Tz>, q: &Query, key: &ProjectKey)
-    -> Result<ProjectDetail, StatsError>;
-
-// plans.rs (the Subscriptions page, R6 of 1.3)
-pub struct SubscriptionsPage { pub totals: Totals, pub plans: Vec<PlanRow>, pub sizes: Sizes,
-    pub usage: Vec<UsageGroup>, #[serde(rename = "usageTotal")] pub usage_total: UsageRow,
-    #[serde(rename = "perPercent")] pub per_percent: Vec<PerPercent>,
-    #[serde(rename = "tokensWeek")] pub tokens_week: TokensWeek,
-    pub currency: Option<String> }
-/// A sum with a missing part is None, never 0 (M-2 decision 9).
-pub struct Totals { pub count: u32, pub price_month: Option<f64>, pub api_month: Option<f64>,
-    pub times_paid: Option<f64>, pub tokens_used_month: Option<f64>, pub weeks: u32,
-    pub partial: Vec<Partial> }
-pub struct Partial { pub id: String, pub weeks: u32 }
-pub struct PlanRow { pub id: String, pub company: Company, pub plan: Option<String>,
-    /// A full limit (Ollama: a month's) as hours of actual work and as tokens: 100 / factor
-    /// API dollars over the company's WorkedHour (1.4.1). None with `missing`, or without a
-    /// worked hour; both or neither.
-    pub full_hours: Option<f64>, pub full_tokens: Option<f64>,
-    pub trend: Option<Change>,
-    /// too_few_for_change: "too few weeks to tell a change: 7 of the 10 it needs" (Ollama:
-    /// months) while the points are fewer than POINTS_BEFORE_CHANGE + 2; the page shows "—"
-    /// with it instead of "steady". PerPercent carries the same as `change_missing`.
-    pub trend_missing: Option<String>,
-    pub basis_hours: Option<f64>,  // basis_usd in worked hours
-    pub thin: bool,
-    /// Why the row has no figures, no basis and no cells; None when it has them.
-    pub missing: Option<String> }
-/// Against the most measured Anthropic plan; `reference` is None when none is measured.
-pub struct Sizes { pub reference: Option<String>, pub rows: Vec<SizeRow> }
-pub struct SizeRow { pub id: String, pub plan: Option<String>,
-    pub of_reference: Option<f64>, pub low: Option<f64>, pub high: Option<f64>,
-    /// The ratio its name gives; None when either name has no capacity or no reference.
-    pub by_name: Option<f64>, pub measured: bool }
-pub struct UsageGroup { pub company: Company, pub count: u32,
-    pub price_month: Option<f64>, pub rows: Vec<UsageRow> }
-pub struct UsageRow { pub id: String, pub plan: Option<String>, pub since: Option<DateTime<Utc>>,
-    pub price_month: Option<f64>, pub entered: Option<EnteredPrice>,
-    pub used_percent: Option<f64>, pub expired: Option<f64>, pub api: Option<f64>,
-    pub times_paid: Option<f64>, pub missing: Option<String> }
-/// A stored price entered in a currency other than the display currency.
-pub struct EnteredPrice { pub amount: f64, pub currency: Option<String> }
-pub struct PerPercent { pub id: String, pub limit: String, pub model: String,
-    pub points: Vec<Point>, pub change: Option<Change>, pub now: Vec<Now>,
-    /// Minutes of actual work 1 % of the limit holds (1 / factor over the worked hour).
-    pub minutes: Option<f64>,
-    pub window_holds_minutes: Option<f64> }  // 5h only: 100 × minutes
-pub struct Point { pub week: DateTime<Utc>, pub tokens: f64, pub low: f64,
-    pub high: Option<f64> }
-pub struct Now { pub model: String, pub tokens: f64 }  // tokens 1 % buys of the model
-pub struct Change { pub model: String, pub since: DateTime<Utc>, pub percent: f64,
-    pub before: f64, pub after: f64 }
-pub struct TokensWeek { pub models: Vec<TokenModel>, pub rows: Vec<TokensWeekRow> }
-pub struct TokenModel { pub model: String, pub company: Company }
-pub struct TokensWeekRow { pub id: String, pub cells: Vec<TokensWeekCell>,
-    pub missing: Option<String> }
-#[serde(untagged)] // a figure, or {"missing": "<reason>"}: "not offered by {Company}",
-pub enum TokensWeekCell {  // "no price for {model}", or why the estimate failed
-    Figure { tokens: f64, low: f64, high: Option<f64>, estimated: bool, thin: bool,
-        measured: bool },  // measured: the factor's own flag (false: leans on its prior)
-    Missing { missing: String } }
-const THIN_SHARE: f64 = 0.2;          // a thin figure: half its range over 20 % of its value
-const POINTS_BEFORE_CHANGE: usize = 8; // the weeks before a change that set its range
-const NO_FACTOR_REASON: &str = "not measured yet: no pair with priced work in this range";
-const NO_PRICED_MODEL_REASON: &str = "no priced model it ran in this range";
-pub fn subscriptions_page(ctx: &Ctx<Tz>, q: &Query) -> Result<SubscriptionsPage, StatsError>;
-pub(crate) fn subscriptions_in(ctx: &Ctx<Tz>, range: &Range, q: &Query)
+// subscriptions.rs (+ plans.rs::FullWeek)
+pub struct SubscriptionsPage { pub weeks: Vec<DateTime<Utc>>,
+    pub running_week: Option<DateTime<Utc>>, pub rows: Vec<SubscriptionRow>,
+    pub unknown: Values, pub total: SubscriptionTotal, pub notes: Notes }
+pub struct SubscriptionRow { pub id: String, pub company: Company, pub plan: Option<String>,
+    pub price_month: Option<f64>, pub plan_note: Option<String>, pub money: Option<Split>,
+    pub api: Option<Values>, pub times_paid: Option<f64>, pub grid: Vec<GridCell>,
+    pub now: Option<RunningNow>, pub not_read_since: Option<DateTime<Utc>>,
+    pub full_week: Option<FullWeek>, pub full_week_missing: Option<String> }
+pub struct RunningNow { pub used_percent: f64, pub resets_at: DateTime<Utc> }
+pub enum GridCell { None, Month { ends: DateTime<Utc> }, Cell(Cell) }
+pub struct SubscriptionTotal { pub price_month: f64, pub money: Split, pub api: Values,
+    pub times_paid: Option<f64> }
+pub struct FullWeek { pub tokens: u64, pub basis_hours: f64 }  // plans.rs
+pub fn subscriptions_page<Tz: TimeZone + Copy>(ctx: &Ctx<Tz>, q: &Query)
     -> Result<SubscriptionsPage, StatsError>;
 
-/// A stored price typed close to a plan change belongs to the new plan (documented rule).
-pub const PRICE_BEFORE_PLAN_MIN: i64 = 15;
-pub const NO_FINISHED_WEEK: &str = "no finished week yet in this range";
-pub const NO_FINISHED_MONTH: &str = "no finished month yet in this range";
-pub struct Period { pub id: String, pub plan: Option<String>, pub price: Option<f64>,
-    pub from: DateTime<Utc>, pub to: Option<DateTime<Utc>> }
-pub(crate) struct HistoryReads<'a> { pub events: &'a [Hosted<Event>],
-    pub samples: &'a [Hosted<Sample>], pub windows: &'a [Hosted<WindowRecord>] }
-pub(crate) fn periods_for_chosen_from(ctx: &Ctx<Tz>, q: &Query, valuer: &Valuer,
-    reads: HistoryReads<'_>) -> Result<BTreeMap<AccountRef, Vec<Period>>, StatsError>;
-pub(crate) fn removed_periods(ctx: &Ctx<Tz>, range: &Range, q: &Query, valuer: &Valuer,
-    reads: HistoryReads<'_>) -> Result<BTreeMap<AccountRef, Vec<Period>>, StatsError>;
-#[cfg(test)] pub(crate) fn periods_for_chosen(ctx: &Ctx<Tz>, q: &Query, valuer: &Valuer)
-    -> Result<BTreeMap<AccountRef, Vec<Period>>, StatsError>;
-pub(crate) struct UsageInput<'a> { pub id: String, pub plan: Option<String>,
-    pub since: Option<DateTime<Utc>>, pub price: Option<f64>, pub price_missing: Option<String>,
-    pub stored_price: Option<(f64, Option<String>)>, pub currency: Option<&'a str>,
-    pub weeks: &'a [&'a AccountWeek], pub months: &'a [MonthValued], pub values: Values,
-    pub ollama: bool, pub now: DateTime<Utc>, pub finished_periods: u32 }
-pub(crate) fn usage_row(input: UsageInput<'_>)
-    -> Result<(UsageRow, Option<f64>), StatsError>;
+// projects.rs
+pub struct ProjectTotal { pub tokens_out: u64, pub used: f64, pub api: Values, pub sessions: u32 }
+pub enum OutsideKind { NotRecorded, NoRecord, OtherHosts }
+pub struct Outside { pub kind: OutsideKind, pub subscription: String, pub money: f64 }
+pub struct ProjectsPage { pub nodes: Vec<Node>, pub outside: Vec<Outside>,
+    pub total: ProjectTotal, pub matrix: Matrix, pub notes: Notes,
+    pub usd_rate: Option<UsdRate> }
+pub struct ProjectDetail { pub name: String, pub tokens: Tokens, pub agent_share: f64,
+    pub values: Values, pub by_subscription: Vec<(Option<String>, f64)>,
+    pub by_subscription_money: Vec<(Option<String>, Option<f64>)>,
+    pub share: Option<f64>, pub sessions: u32,
+    pub largest: Vec<BigSession>, pub folders: Vec<(String, u64, Values)> }
+pub fn projects_page<Tz: TimeZone + Copy>(ctx: &Ctx<Tz>, q: &Query)
+    -> Result<ProjectsPage, StatsError>;
+pub fn project_detail<Tz: TimeZone + Copy>(ctx: &Ctx<Tz>, q: &Query, key: &ProjectKey)
+    -> Result<ProjectDetail, StatsError>;
 
-// forecast.rs
-// forecast.rs
-pub struct Forecast { pub basis_weeks: u32,
-    /// The accounts auto-burn may use whose week factor exists but is not measured (assumed
-    /// from the plan), and those with no factor yet, in account order.
-    pub assumed: Vec<String>, pub unknown: Vec<String>,
+// activity.rs
+pub struct BigSession { pub label: String, pub title: Option<String>, pub project: String,
+    pub host: String, pub model: Option<String>, pub worked_hours: u32, pub tokens: Tokens,
+    pub values: Values, pub agents: Option<u32> }
+pub struct HostHours { pub host: String, pub hours: u32, pub of: u32 }
+pub struct ActivityTiles { pub figures: Figures, pub sessions: u32,
+    pub busiest_host: Option<HostHours>, pub busiest_hour: Option<(DateTime<Utc>, u64)>,
+    pub blocked_most: Vec<u32> }
+pub struct HostHours7 { pub work: u32, pub on: u32, pub off: u32, pub unknown: u32 }
+pub struct HostRow { pub host: String, pub hours: u32, pub tokens_out: u64, pub api: Values,
+    pub last7: HostHours7 }
+pub struct ModelRow { pub model: String, pub tokens_out: u64, pub share: f64 }
+pub struct ActivityPage { pub tiles: ActivityTiles, pub weeks: u32, pub heat: Vec<f64>,
+    pub empty_hours: u32, pub blocked_by_weekday: Vec<Option<f64>>, pub hosts: Vec<HostRow>,
+    pub models: Vec<ModelRow>, pub largest: Vec<BigSession>, pub notes: Notes }
+pub fn activity<Tz: TimeZone + Copy>(ctx: &Ctx<Tz>, q: &Query) -> Result<ActivityPage, StatsError>;
+
+// forecast.rs (rendered in Settings -> Auto-burn via burn_forecast, R14)
+pub struct Forecast { pub basis_weeks: u32, pub assumed: Vec<String>, pub unknown: Vec<String>,
     pub kpis: ForecastKpis, pub accounts: Vec<ForecastAccount>, pub lanes: Vec<Lane>,
-    pub blocked: Vec<(DateTime<Utc>, DateTime<Utc>)>, pub from: DateTime<Utc>,
-    pub to: DateTime<Utc>, pub sentence: String }
-pub struct ForecastKpis { pub expire_planned: Option<f64>,
-    pub expire_only_when_full: Option<f64>, pub blocked_hours: f64, pub switches: u32,
+    pub lane_order: Vec<Option<String>>, pub blocked: Vec<(DateTime<Utc>, DateTime<Utc>)>,
+    pub from: DateTime<Utc>, pub to: DateTime<Utc>, pub sentence: String }
+pub struct ForecastKpis { pub expire_planned: Option<f64>, pub expire_only_when_full: Option<f64>,
+    pub blocked_hours: Option<f64>, pub blocked_hours_missing: Option<String>, pub switches: u32,
     pub switches_per_day: f64, pub switches_only_when_full: u32 }
 pub struct ForecastAccount { pub id: String, pub now: f64, pub expected: Option<f64>,
     pub low: Option<f64>, pub full_at: Option<DateTime<Utc>>, pub resets_at: DateTime<Utc>,
     pub only_when_full_expected: Option<f64>, pub only_when_full_expires: Option<f64> }
 pub struct Lane { pub id: String, pub blocks: Vec<(DateTime<Utc>, DateTime<Utc>)>,
     pub resets: Vec<DateTime<Utc>> }
-pub fn forecast(ctx: &Ctx<Tz>, inputs: &Inputs, regime: &Regime) -> Result<Forecast, StatsError>;
-
-`ForecastAccount.low` is this week's percent now plus the second-lowest gain of the last 8 finished
-windows, at most 100, or `None` with fewer than four gains. A window's gain is its final percent
-minus the newest weekly reading at or before `end − d` that names its reset (`d` is the time from
-now to the reset the plan plays the account to). A reset window names its reset by its start + 7
-days, an ordinary window by its end. A week with a reset counts every one of its windows; a window
-without such a reading and a negative gain (a model reset's drop is not use) are left out.
-
-// activity.rs
-pub struct RhythmPage { pub heat: Vec<f64>, pub per_day: Vec<DayRow> }
-pub struct DayRow { pub weekday: u8, pub working_hours: f64, pub blocked_hours: f64 }
-pub enum HourState { Off, Idle, Work, Unknown }
-pub struct HourCell { pub t: DateTime<Utc>, pub state: HourState,
-    pub by_model: Vec<(String, u64)>, pub sessions: u32, pub top_project: Option<String>,
-    pub values: Values }
-pub struct HostLane { pub host: String, pub hours: Vec<HourCell>, pub working: u32,
-    pub per_working_hour: Option<f64>, pub idle: u32, pub off: u32, pub unknown: u32,
-    pub tokens: Tokens, pub values: Values }
-pub struct DayTokens { pub date: NaiveDate, pub out: Vec<(String, u64)> }
-pub struct ActivityWeek { pub week: DateTime<Utc>, pub working_hours: Vec<(String, u32)>,
-    pub tokens: Tokens, pub values: Values, pub sessions: u32,
-    pub top: Option<(String, String)> }
-pub struct BigSession { pub label: String, pub title: Option<String>, pub project: String, pub host: String,
-    pub model: Option<String>, pub worked_hours: u32, pub tokens: Tokens,
-    pub values: Values, pub agents: Option<u32> }
-pub struct ActivityPage { pub lanes: Vec<HostLane>, pub days: Vec<DayTokens>,
-    pub weeks: Vec<ActivityWeek>, pub largest: Vec<BigSession>,
-    pub waited: Vec<(NaiveDate, f64)>, pub peak_hour: Tokens,
-    pub total_tokens: Tokens, pub total_values: Values,
-    pub per_working_hour: Option<f64>, pub what_it_shows: String,
-    pub ollama: OllamaUse }
-/// What Ollama counted beyond the known sessions on Ollama models, for the one-line note under
-/// the hour chart; serde `{"otherTokens": 1234567}`.
-pub struct OllamaUse { pub other_tokens: u64 }
-pub fn rhythm(ctx: &Ctx<Tz>, q: &Query) -> Result<RhythmPage, StatsError>;
-pub fn activity(ctx: &Ctx<Tz>, q: &Query) -> Result<ActivityPage, StatsError>;
+pub fn forecast<Tz: TimeZone + Copy>(ctx: &Ctx<Tz>, inputs: &Inputs, regime: &Regime)
+    -> Result<Forecast, StatsError>;
 ```
 
-Page details that are easy to miss:
+- `stats/weeks.rs`, `overview::this_week_card`, `activity::rhythm`, `RhythmPage`, `AccountWeek`,
+  `subscription_months`, `offered_money`, `avoidable_hours` and the per-percent / tokens-a-week
+  sections of `plans.rs` are removed. `forecast.rs` computes expected expired money through
+  `money::split`.
+- `plans::full_weeks` fits the rate estimator from the book's data (requiring `rates.c.measured`
+  so prior-only accounts report `full_week_missing` rather than `basis_hours = 0.0`) to supply
+  Subscriptions' "One full week gives" line.
+- `projects_page` counts `Node.sessions` and `ProjectDetail.sessions` by distinct `(host, session)`
+  (R10), computes Used money from `cell_in_range` records and lists uncarried Used money in
+  `outside` (`NotRecorded`, `NoRecord`, `OtherHosts`, R5) so `level-0 nodes + outside == total.used`.
+- `activity` counts hours with agent work by R9 (distinct local clock hours per host with output
+  tokens > 0), divides each of the 168 heat cells and 7 `blocked_by_weekday` slots by how often
+  that hour / weekday has begun inside the range (`None` when a weekday has not begun), returns
+  every model (the UI keeps 5 + `N others`), and lists the 10 largest sessions.
 
-- `Overview::expired_share` is `Option` (a week without a priced account week has none); the four
-  findings are the only sentences and are built in the fixed order above, each `None` when its data
-  is missing. `Kpis::blocked_before_added` names the added account by its short name, also when the
-  page's account filter leaves that account out. `this_week_card` ignores the range: it builds its
-  own `Valuer` over `[now − 7 d, now]`, which holds the running windows and this calendar week; the
-  Overview's `Valuer` covers only the range. The card's project split reads the token records of `[min(earliest running start, this week's
-  Monday), now]`, keeps the query's host, values each with `Valuer::value` and `Values::of` as the
-  Weeks summary does, and shares them with `subscription_shares`: a Claude record in its account's
-  running window; an OpenAI record in its subscription's running `weekly_all` week; an Ollama record
-  from `week_start(now)` on. Each provider record belongs to its subscription's `ThisWeekProvider`,
-  whose own `used`, `money`, `money_missing` and `resets_at` are the running window's (for Ollama,
-  the current month's). The card's totals `Values::sum` the same records, and its project rows use
-  `subscription_shares` on each project's records.
-- Pages of project work (Projects, project detail, Weeks summary, Activity) choose a record with
-  `stats::record_chosen(ctx, q, &Valued)`: a Claude record by `account_chosen`, a provider record by
-  its subscription. Pages about a subscription's own window (the Subscriptions page, tokens per
-  percent, the matrix, the Overview's weekly project chart) need `Valued.account` and so leave a
-  record whose subscription cannot be named out. `burn::rates::rhythm` and `work_in` (rates, switch
-  cost) count Anthropic records only.
-- `WeeksRow.cells` is one entry per `week_starts`; `None` means no finished window that week.
-  A cell's `used` is the sum of its `parts`, one per window of the account week; a reset week has
-  two parts and the page draws one bar with both. `WeeksPage.running` has one flag per column:
-  `true` for the calendar week `Ctx::now` falls in; the page draws the "now" cell there and needs
-  no browser clock. `now_percent` is the `final` of the account's window in
-  `Valuer::running_windows(ctx.now)`, and `now_week` the week of that window's midpoint. `recent`
-  covers the last 14 days. `session_windows_used` counts finished `session` windows with `final > 0` that ended inside the weekly window. `blocked_hours_after` uses the
-  rhythm of the four weeks before `Ctx::now`, because a single window has no range of its own. The
-  detail card's 5h windows line says "N used, more than the about M your usual working hours hold"
-  when `used_more_than_possible` is true, and "of about M possible" otherwise.
-- `projects_page` only adds folder rows when a project has more than one folder (`total_folders >
-  1`); its `by_subscription` shares divide each subscription's `priced_api` by the node's, and
-  `share` is the node's priced API value over the page's (`priced_api`; V-2). `tokens_per_percent`
-  sums an account's output tokens over all its finished
-  weeks and divides by the sum of those weeks' final percents; an account without a week, or whose
-  weeks total 0 %, is left out. `notes` always carries the "use that leaves no transcript" text and
-  adds the unknown-account and no-subscription-value sentences when they have counts, the
-  `{tokens} tokens: account taken from the usage readings.` note when `Valuer` booked work from the
-  readings (G-1), and `No price for {subscriptions}: their tokens add no value; shares count priced
-  work only.` when the page has an unpriced subscription. `unknown_account_tokens` counts Claude
-  records only. `project_detail` filters by `q.host`, so a folder key's detail counts every host's
-  folder of that name only with all hosts chosen; its `by_subscription` uses the same share rule.
-- `subscriptions`' `since` is the first period of the whole history, not of the range; `plan` and
-  `price` are the latest visible period's.
-- `forecast` uses `regime.early` to choose the planned policy (`Eager`/`Lazy`), always computes the
-  `WhenFull` plan for "only when full", takes `HORIZON_H = 168` hours from `inputs.now`, reads the last eight finished windows
-  and the samples that name their resets, and returns an error if a plan account is not stored.
-  `low` is `state.week_percent + gains[1]` capped at 100, with fewer than four gains → `None`.
-- `rhythm` divides the heat map and both per-day numbers by the range's calendar weeks (a partial
-  week counts as one). `activity` lanes are the 168 hours ending with the hour holding `range.to`,
-  the day chart the 14 local dates ending with the date holding `range.to`, and the largest sessions
-  are the 20 with the most output tokens. `HostLane::per_working_hour` is the lane's own output
-  tokens over its working hours (`None` without one); `BigSession::agents` is `None` while the
-  session has no `SessionRecord`; `BigSession::title` is the newest record's title. The "What it shows" sentence says "night(s) with work on <host>";
-  the hour lanes carry no agent data.
-- `ActivityPage::ollama.other_tokens` sums, over the UTC hours whose start is inside the page's
-  range, Ollama's hourly line (input + output; the largest line of that UTC hour over every host,
-  never a sum) minus the input + output of every known session on an Ollama model (`…:cloud`) in
-  that same UTC hour, over every host whatever the page's host filter, because the Ollama line is
-  the whole account's. An hour where the known sessions used more than Ollama reported adds
-  nothing, never a negative; an hour without an Ollama line adds nothing. The chart has no Ollama
-  lane: the page shows the number only as a muted note under the hour lanes, and none when it is 0.
-
-## `stats_*` commands in `gui/window.rs` (step C3)
+## `stats_*` and `burn_forecast` commands in `gui/window.rs` (step C3, 1.8)
 
 ```rust
 pub(crate) enum Page<T> { Empty(Empty), Data(T) }        // serde: {"empty":{…}} | {"data":{…}}
@@ -4089,77 +3775,37 @@ fn stats_page<T, Tz: TimeZone + Copy>(parts: &StatsParts, history: &HistoryDir,
     -> Result<Page<T>, String>;
 ```
 
-`stats_ctx_parts` loads `accounts.json` (with its provider subscriptions), the prices and the dollar rate through the one
-`load_prices_and_fx` that `sessions_rt::build_pricing` also uses, and the project log. Every history read of a statistics page goes through
-`history::keep_warnings`, which adds the read's warnings to `Ctx::warnings` (`StatsParts` holds the
-`RefCell`, seeded with the projects' warnings); after the command the app prints the new ones
-through the shared `PrintedWarnings` as `seatswap: history: {warning}`. `money::Valuer::build` takes
-the same sink. The error texts are `the accounts cannot be
-read: …`, `the prices cannot be read: …`, `the dollar rate cannot be read: …` and `the projects
-cannot be read: …`. `stats_page` is the one place a page becomes a `Page`: it computes
-`range_of(query.range)` and `stats::empty`; an empty range is `Page::Empty` with the recording date,
-otherwise it calls the page function and wraps `Page::Data`.
+`stats_ctx_parts` loads `accounts.json` (with its provider subscriptions), the prices and the
+dollar rate through `load_prices_and_fx`, and the project log. Every history read goes through
+`history::keep_warnings`, which prints new warnings once through `PrintedWarnings` as
+`seatswap: history: {warning}`. `stats_page` computes `range_of(query.range)` and `stats::empty`,
+returning `Page::Empty` when the range has no record, else `Page::Data`.
 
-Each page has a plain testable function and one async command. Every page command but
-`stats_forecast` takes `query: Query`; the detail commands take the item they open, and
-`stats_frame` is the separate frame (the hosts, the history's start and its size):
+Each page has a plain testable `…_at` function and one async Tauri command registered in
+`gui/mod.rs`:
 
 ```rust
 pub(crate) fn stats_overview_at<Tz: TimeZone + Copy>(parts, history, now, zone, query)
     -> Result<Page<overview::Overview>, String>;
-// The card ignores the range, so it never says "nothing recorded": it does not go through
-// `stats_page` and answers the card itself, empty lists without a running window.
-pub(crate) fn stats_this_week_at<Tz: TimeZone + Copy>(parts, history, now, zone, query)
-    -> Result<overview::ThisWeek, String>;
-pub(crate) fn stats_weeks_at<Tz: TimeZone + Copy>(parts, history, now, zone, query)
-    -> Result<Page<weeks::WeeksPage>, String>;
-pub(crate) fn stats_week_summary_at<Tz: TimeZone + Copy>(parts, history, now, zone, query, week: DateTime<Utc>)
-    -> Result<Page<weeks::WeekSummary>, String>;
-pub(crate) fn stats_window_detail_at<Tz: TimeZone + Copy>(parts, history, now, zone, query,
-    account_id: &str, end: DateTime<Utc>) -> Result<Page<weeks::WindowDetail>, String>;
+pub(crate) fn stats_subscriptions_at<Tz: TimeZone + Copy>(parts, history, now, zone, query)
+    -> Result<Page<subscriptions::SubscriptionsPage>, String>;
 pub(crate) fn stats_projects_at<Tz: TimeZone + Copy>(parts, history, now, zone, query)
     -> Result<Page<stats_projects::ProjectsPage>, String>;
 pub(crate) fn stats_project_detail_at<Tz: TimeZone + Copy>(parts, history, now, zone, query,
     key: &ProjectKey) -> Result<Page<stats_projects::ProjectDetail>, String>;
-pub(crate) fn stats_subscriptions_at<Tz: TimeZone + Copy>(parts, history, now, zone, query)
-    -> Result<Page<plans::SubscriptionsPage>, String>;
-pub(crate) fn stats_forecast_at<Tz: TimeZone + Copy>(parts, history, now, zone,
-    kept: Option<KeptForecast>, no_plan: String) -> Result<Page<forecast::Forecast>, String>;
-// no_plan = no_plan_text(burn, views): NO_PLAN, plus `: {abbrs} has/have none yet; it comes/they
-// come with the next usage poll` while the burn view's `unread` (the accounts auto-burn waits for a
-// first reading of) is not empty. forecast.js shows NO_PLAN, and every error starting `NO_PLAN: `,
-// as a plain line.
-pub(crate) fn stats_rhythm_at<Tz: TimeZone + Copy>(parts, history, now, zone, query)
-    -> Result<Page<activity::RhythmPage>, String>;
 pub(crate) fn stats_activity_at<Tz: TimeZone + Copy>(parts, history, now, zone, query)
     -> Result<Page<activity::ActivityPage>, String>;
 pub(crate) fn stats_frame_at(history: &HistoryDir) -> Result<stats::StatsFrame, String>;
+pub(crate) fn burn_forecast_at<Tz: TimeZone + Copy>(parts, history, now, zone,
+    kept: Option<KeptForecast>, no_plan: String) -> Result<Page<forecast::Forecast>, String>;
 ```
 
-`stats_forecast_at` takes no `Query`: the forecast is the latest plan kept from the auto-burn
-runtime, for every account and host (spec §3.4), and `stats_forecast` asks only the state. It
-returns the one error `the forecast needs a reading of every account first` both when the kept
-inputs are `None` and when the oldest reading they were built from is more than `burn::FRESH_MIN`
-(20 min) before the command's `now`. `stats_frame_at` is `stats::frame`, so a broken prices file
-cannot hide the host list, the history's start or its size; `frame` reads no prices and no rate.
-
-One private helper is the body of every page command (`stats_frame` reads only the frame):
-
-```rust
-async fn stats_command<T, F>(state: State<'_, super::GuiState>, run: F) -> Result<T, String>
-where T: Send + 'static,
-      F: FnOnce(&StatsParts, &HistoryDir, DateTime<Utc>, Local) -> Result<T, String>
-          + Send + 'static;
-```
-
-It clones the app paths and the history handle, and inside `spawn_blocking` loads `StatsParts`,
-takes `Utc::now()` and `Local`, the computer's time zone, and runs the page's function. The files are thus
-read on the blocking thread, not on the async one. The async commands `stats_overview`,
-`stats_this_week`, `stats_weeks`, `stats_week_summary`, `stats_window_detail`, `stats_projects`,
-`stats_project_detail`, `stats_subscriptions`, `stats_forecast`, `stats_rhythm`,
-`stats_activity` and `stats_frame` are registered in `gui/mod.rs`'s handler list; `stats_forecast`
-reads the kept `(Inputs, Regime)` from `GuiState` before it enters the helper; `stats_frame` needs
-only `state.history`.
+The retired commands `stats_this_week`, `stats_weeks`, `stats_week_summary`, `stats_window_detail`,
+`stats_rhythm` and `stats_forecast` are gone from `window.rs` and `gui/mod.rs` (enforced by tests
+`the_gone_commands_are_not_registered` and `the_forecast_command_is_named_for_auto_burn`).
+`burn_forecast` / `burn_forecast_at` takes no `Query`: it reads the kept `(Inputs, Regime,
+oldest_reading)` from `GuiState`, refuses stale readings older than `burn::FRESH_MIN` (20 min)
+with `no_plan`, and serves Settings → Auto-burn's "The plan for the next 7 days" card (R14).
 
 ## The forecast's inputs kept from the burn runtime (step C3)
 
@@ -4172,193 +3818,121 @@ pub(crate) struct BurnReport { …, pub forecast: Option<KeptForecast> }
 pub(crate) forecast: Arc<Mutex<Option<KeptForecast>>>
 ```
 
-`BurnRuntime::tick`, after `live::assess` produced the situation, the regime and the plan, does
-`report.forecast = Some((situation.inputs.clone(), regime.clone(), situation.oldest_reading))`. A tick that has no situation
-(sessions off, no account, an unread account, or no learned rates) leaves it `None`; the worker
-stores `report.forecast` on every report, `None` included, through `gui::lock`, so a tick without a
-situation clears the kept forecast. `stats_forecast` reads that one field and hands it to
-`stats_forecast_at`; it never recomputes a situation. The values are the plan's own `Inputs`
-(each account's id, weekly percent and reset, session state and rates, `may_use` from the account's
-`auto_burn`) and `Regime` (the early-switching verdict and the lazy/eager blocked hours), so the
-Forecast page and auto-burn are computed from the same values; the page refuses the kept plan when
-the oldest reading it was built from (`situation.oldest_reading`) is older than `FRESH_MIN`, with the
-same text as no plan.
+`BurnRuntime::tick`, after `live::assess` produced the situation, the regime and the plan, sets
+`report.forecast = Some((situation.inputs.clone(), regime.clone(), situation.oldest_reading))`. A
+tick without a situation clears it to `None`. `burn_forecast` reads that one field and hands it to
+`burn_forecast_at`; it never recomputes a situation, and refuses inputs whose `oldest_reading` is
+older than `FRESH_MIN` with the same text as no plan.
 
-## The statistics fixture and `export_tiny` (step C3)
+## The statistics fixture, `export_tiny` and `export_stats` (step C3, 1.8)
 
-`crates/core/Cargo.toml` declares the empty feature `fixtures = []` and an example that requires it:
-
-```toml
-[[example]]
-name = "export_tiny"
-required-features = ["fixtures"]
-```
-
-Under `#[cfg(any(test, feature = "fixtures"))]`, `stats/fixture.rs` writes the fixture every
-statistics test uses, as seatswap's own files:
+`crates/core/Cargo.toml` declares the feature `fixtures = []` and two examples that require it:
+`export_tiny` (writes the small test history via `stats::fixture::write`) and `export_stats`
+(writes the 1.8 demo history via `stats::fixture::write_demo` and exports every page's JSON answer
+via `stats::fixture::demo_pages`).
 
 ```rust
+// stats/fixture.rs (under #[cfg(any(test, feature = "fixtures"))])
 pub struct TinyDir { /* path, optional guard */ }
-impl TinyDir { pub fn path(&self) -> &Path; #[cfg(test)] pub(crate) fn keep(&mut self,
-    guard: Box<dyn Any + Send>); }
 pub struct Tiny { pub dir: TinyDir, pub history: HistoryDir, pub accounts: Vec<Account>,
-    pub settings: Settings, pub prices: Prices, pub fx: Fx, pub projects: Projects,
+    pub provider_subscriptions: Vec<ProviderSubscription>, pub settings: Settings,
+    pub prices: Prices, pub fx: Fx, pub projects: Projects,
     pub now: DateTime<Utc>, pub offset: FixedOffset, pub windows: Vec<WindowRecord> }
 pub fn write(root: &Path) -> Result<Tiny, String>;
+pub fn write_demo(root: &Path) -> Result<Tiny, String>;
+pub fn demo_pages(root: &Path) -> Result<Vec<(String, String)>, String>;
 ```
 
-`write` refuses a root that exists and is not empty (`{root} is not empty`). It writes the history
-under `AppPaths::at(root)`'s history folder for host `atlas`, `accounts.json`, `prices.json` and
-`fx.json`, each through the module that owns that file (`history`, `store`, `money`; never a second
-writer). The fixture is the plan's: host `atlas`, local offset +00:00, "now" Thu 19 Nov 2026 10:00,
-accounts LB (Max, 180 EUR) and AC (Team Premium, 140 EUR), their four finished windows and the events,
-token and session records of `step-c3.md`. `Tiny.dir` is the history root. The test helper
-`stats::tests::tiny()` writes the fixture into a `tempfile::tempdir()` and keeps the `TempDir` in
-`TinyDir`'s optional guard, so the folder is removed with the fixture; `fixture.rs` itself does not
-depend on `tempfile`.
+- `write` is unchanged for existing core tests.
+- `write_demo` builds a 5-week demo history using only made-up names (accounts `PR`, `LB`, `AC`;
+  providers `OA`, `OL`, `GO`; hosts `atlas`, `vega`; projects `atlas`, `acme-kb`, `ledger`,
+  `notes`) covering every state the four pages draw: a finished, a running and a not-read cell, an
+  early-reset week with 100 % + 48 % extra, an AC plan/price change, an Ollama month ending inside
+  the range + covered `monthWeek`, Google with no recorded work, stored priced `PR` never read,
+  two tokens of unpriced `qwen-local`, unknown-account Claude work, and 50 minutes of blocked time.
+- `cargo run --offline -p seatswap_core --features fixtures --example export_stats -- <empty folder> <out folder>`
+  writes `frame.json`, `{overview,subscriptions,projects,activity}-{weeks5,thisWeek}.json` and
+  `projectDetails-{weeks5,thisWeek}.json` into `crates/app/ui/fixture/stats/`. The core test
+  `the_page_fixtures_match_the_core` verifies that the committed JSON files match the core's output
+  byte-for-byte, so no statistics rule is written a second time in JavaScript.
+- `crates/app/ui/fixture-stats.js` serves those JSON files in browser fixture mode (`?fixture=stats-empty`
+  returns `{empty: {recordingSince}}`, `?fixture=stats-fresh` returns a frame with `historyStart: null`),
+  and throws an explicit error for any query (range, excluded chip, host) not present in the files.
+  `crates/app/ui/fixture/burn-plan.js` serves `burn_forecast` in fixture mode (routed from
+  `ui/fixture.js`).
 
-`crates/core/examples/export_tiny.rs` is a thin wrapper: `export_tiny <empty folder>` writes the
-same fixture there and prints the folder; a missing folder, a second argument or a folder that
-cannot be written is an error with its text. The tray bench starts the app on a throw-away data
-folder (`--data-dir`); `export_tiny` fills such a folder with the fixture's history, accounts,
-prices and dollar rate, so the Statistics pages open on a real history without touching any of the
-person's files. The browser page bench does not need it: the pages fall back to
-`crates/app/ui/fixture-stats.js`, whose answers have the same JSON shape as the Rust structs.
+## `app: ui/charts.js` (step C3, slimmed in 1.8)
 
-## `app: ui/charts.js` (step C3)
-
-The statistics pages' charts are plain elements and SVG, no chart library, in
-`crates/app/ui/charts.js`. Every colour is a CSS token or the colour the caller hands in (an
-account's colour is its snapshot view's colour), so the charts follow the theme. One tooltip lives
-here; a mark with a `tip` shows it on hover and on keyboard focus.
+The Statistics pages and Settings → Auto-burn share one plain-DOM/SVG chart module
+(`crates/app/ui/charts.js`) with one internal shared tooltip (`hideTip` exported to clear it on
+navigation), no chart library, and theme CSS tokens throughout.
 
 ```js
-export function stackedColumns({ columns, marks } = {});
-export function lines({ series, yMax, marks, ySuffix, yDecimals, yFormat } = {});
-export function bars({ categories, series, yMax, labels, yLabel, yTicks } = {});
-export function grid({ rows, headers } = {});
-export function heat({ rows = 7, cols = 24, values, tip } = {});
+export function hideTip();
+export function heat({ rows = 7, cols = 24, values, tip, right = null } = {});
 export function lanes({ lanes, from, to, ticks } = {});
-export function hours({ lanes, days } = {});
-export { attachTip, hideTip, showTip };
 ```
 
-- `stackedColumns`: `columns: [{ label, sub?, at?, stacks: [[{ value, color, hatch?, tip? }]] }]`.
-  Every stack is scaled to the largest stack total; a segment with `hatch` is drawn as a hatched
-  fill. `marks: [{ at, label }]` are placed at the left edge of the first column that starts after
-  the mark (a mark on a week's Monday sits at the next column); without `at` on the columns a mark
-  is left out, never guessed.
-- `lines`: `series: [{ name, color?, area?, points: [[time, value]], tip(time, value)? }]`,
-  `yMax` (else the largest value), `ySuffix`, `yDecimals`, `yFormat(value)`. A point is the pair
-  `[time, value]` the Rust structs serialise; points become focusable buttons, a `null` value
-  breaks the line, and the x axis is the first, middle and last valid time.
-- `bars`: `categories: [label]`, `series: [{ name, color, values: [number], unit?, tip(category, value)? }]`,
-  optional `yMax` (a finite number above 0), `yLabel(value)`, `yTicks` (strictly rising from 0 to
-  `yMax`) and `labels(value)`; a `null` value is a missing bar, written `—` with `labels`. A value
-  that is neither a finite number nor `null` is an error naming the category, never a skipped point;
-  a value above the fixed `yMax` is an error too. The grid lines and their labels sit in the bars'
-  own box, so a line at value v is at the height a bar of v reaches.
-- `grid`: `rows: [{ label, cells: [{ fill?, hatch?, full?, uncertain?, current?, color?,
-  textColor?, text?, tip?, onClick? }] }]`, `headers: [label | { label, tip?, onClick?, selected?,
-  current? }]`. A cell without `fill` is plain; the fill is its height in percent.
-- `heat`: `values` is row-major, 7 rows of 24 columns, Monday first; the colour strength is the
-  value over the largest; `tip(row, col, value)` names the weekday and hour.
-- `lanes`: `lanes: [{ label, color?, className?, blocks: [[from, to]], blockTips?, marks: [time],
-  markTips? }]`, `from`, `to`, `ticks: [{ at, label } | time]`; a block shorter than the axis still
-  gets a sliver.
-- `hours`: `lanes: [{ label, cells: [{ state: "work"|"idle"|"off"|"unknown", stack:
-  [{ value, color }], strip?, tip? }] }]`, `days: [{ label, span }]`. The stack is scaled to the
-  tallest hour; the strip under each lane is a heatmap of `strip`, the number of sessions working in
-  that hour, scaled to the largest number in any lane and coloured by the one `chart-heat-tone`
-  rule Rhythm's cells use; a missing count is 0, any other non-number or a negative is an error.
-- **Fitting.** Every chart fits its text to the width it gets, once its width is known and again
-  when it changes; fitting only shows, hides or rewords text, never resizes the chart. Axis labels
-  show all, else every second counted from the newest, else (on a dated axis) month starts (`Oct`,
-  `Nov`, the year at January), dropping touching ones oldest first; an edge label turns inwards. A
-  group of numbers under or inside columns shows all or none (a short form first, `11h blocked` →
-  `11h`); the tooltip always has them. A mark label takes the first of two lines where it touches
-  nothing, else becomes a dot on its line with the text in its tooltip. Line charts draw their dots
-  only on hover or focus when points are closer than 14 px. The Weeks grid narrows its columns to
-  12 px and then scrolls only itself, keeping the row labels in view.
-- Every builder throws on a missing required list and on a value it cannot read; a `null` is a
-  missing point or bar, never a skipped or zero value (except `lanes`' `from`/`to`, which is an
-  error). Nothing is clamped silently
-  except a percent into 0..100 for a CSS position.
+- `heat`: 7 × 24 weekday × hour grid (Monday first), colour strength scaled to the maximum value,
+  optional `right` column (`{ head, headTip, rows: [{ text, className, tip }] }`) used by Activity
+  for Blocked time per weekday.
+- `lanes`: 7-day timeline lanes used by `ui/areas/burn-plan.js` in Settings → Auto-burn (blocks,
+  reset marks, ticks, sliver minimum width).
+- The retired chart builders (`stackedColumns`, `lines`, `bars`, `grid`, `hours`) and their CSS
+  were removed in 1.8 once no page used them.
 
-## `app: the Statistics area (step C3)`
+## `app: the Statistics area and burn-plan (step C3, 1.8)`
 
 ```text
-crates/app/ui/areas/statistics.js          the area: frame, range, chips, host, tabs, calls
+crates/app/ui/areas/statistics.js          frame, week ranges, chips, host, 4 tabs, notes, load time
 crates/app/ui/areas/statistics/overview.js
-crates/app/ui/areas/statistics/weeks.js
-crates/app/ui/areas/statistics/projects.js
 crates/app/ui/areas/statistics/subscriptions.js
-crates/app/ui/areas/statistics/forecast.js
-crates/app/ui/areas/statistics/rhythm.js
+crates/app/ui/areas/statistics/projects.js
 crates/app/ui/areas/statistics/activity.js
-crates/app/ui/charts.js                    the seven chart builders above
-crates/app/ui/fixture-stats.js             the browser fixture, the Rust structs' JSON shape
+crates/app/ui/areas/burn-plan.js           Settings -> Auto-burn "The plan for the next 7 days" card
+crates/app/ui/charts.js                    heat + lanes + shared tooltip
+crates/app/ui/fixture-stats.js             loads exported core JSON files from ui/fixture/stats/
+crates/app/ui/fixture/burn-plan.js         fixture for burn_forecast
 ```
 
-`statistics.js` exports `render(container, context)`, `update(snapshot)` and `unmount()`. `render`
-reads the area's sub-page from the address, builds the frame and loads one page module at a time
-(`import("./statistics/<page>.js")`), each with `show(container, env)`. `update(snapshot)` redraws
-the frame and chips and reloads the page when the stored account set changes, not on every
-snapshot. `env` is:
+`statistics.js` exports `render(container, context)`, `update(snapshot)` and `unmount()`. It loads
+one page module at a time (`import("./statistics/<page>.js")`), measures load duration from before
+`module.show` to after it (`history: 4.6 MB · page in 1.2 s`), draws the shared notes block from
+the answer's `notes`, and hands every page the shared `env`:
 
 ```js
-{ query, call, ask, accounts, open, currency }
+{ query, call, ask, accounts, currency, historyStart, rangeWords, notes, moneyBar, amount }
 ```
 
-`query` is `{ range, accounts, host }`; the account list is empty while no chip is excluded, else
-the remaining stored ids; `host` is `null` for all hosts. `call(command, extra?)` invokes a
-`stats_*` command, throws an `EmptyRange` error for a `{"empty": …}` reply (carrying `recordingSince`)
-and returns `reply.data` otherwise; `ask(command, extra?)` returns the reply as it comes, for
-`stats_this_week`, which never answers "empty". The Overview asks `stats_this_week` and
-`stats_overview` together and draws the card first; when `stats_overview` throws `EmptyRange`, the
-card stays and the same "Nothing recorded yet…" line stands below it. `accounts` are the chosen snapshot views, `open(page)` asks
-the area to switch page, `currency` is the snapshot's settings currency. A page draws into its own
-stage and is swapped in only when its load still wins, so a slow page cannot overwrite a newer one.
-An `EmptyRange` becomes the plain "Nothing recorded yet…" line; any other error becomes the area's
-banner.
-
-The frame has the range tabs, the account chips (at least one stays chosen; clicking one off writes
-the exclusion list), the host `<select>` only when `stats_frame` answered more than one host, and the
-seven page tabs. The range, excluded accounts, host and page are kept in
-`localStorage` under `seatswap.stats.range`, `seatswap.stats.accounts`, `seatswap.stats.host` and
-`seatswap.stats.tab`; the host choice falls back to all hosts when its remembered host is gone. A
-page tab writes `statistics/<page>` to the address (`open(page)` does the same). `stats_forecast`
-takes no query parameter (the area's generic call still adds the frame's query to the request, which
-the command does not read): that page follows neither the range nor the chips nor the host.
-
-The seven page modules only format and draw the struct; they add no sum, share, verdict or sentence
-of their own:
-
-- **Overview** draws the five numbers, the two stacks per week with the project legend, the
-  blocked hours, the marks, "What the numbers say" and the expired-share line. Project colours are
-  taken from a five-token cycle, *other* in the muted token.
-- **Weeks** draws the grid (a date opens the week summary, a cell the window detail), the last-14-days
-  curves and the detail card; it opens the newest finished week's summary.
-- **Projects** draws the tree (By organization · Plain folder tree, rows open and close), the
-  organization × subscription matrix and its sentences, the project detail and the notes; it opens
-  the first project's detail.
-- **Subscriptions** draws the totals line and the four cards in their order: *What does each plan
-  give me?*, *Am I using what I pay for?*, *What 1 % of a limit buys, over the weeks* and *Tokens a
-  week, per subscription and model*. There is no what-if replay and no row's period bars any more.
-- **Forecast** draws the four numbers, the sentence, the per-account rows and the seven-day lanes.
-  It shows `the forecast needs a reading of every account first` as a plain line, every other
-  failure as the area's banner.
-- **Rhythm** draws the 7 × 24 heat map and the working and blocked hours per weekday.
-- **Activity** draws the per-host numbers, the 168-hour lanes with the unit switch (Tokens ·
-  Subscription value · API value), the 14-day token bars, the per-week table and the largest
-  sessions.
-
-Kept choices: the Forecast page is the latest kept plan of every account and host (no range or
-chip), up to 20 minutes old; the Activity waits follow the host but no account chip, because a
-`Waited` event names no account; the account chips are the stored accounts of the snapshot, while
-an empty query still lets core count the history of accounts no longer stored; page detail is
-always fetched by its own command, never computed in the page; and the browser opens on
-`fixture-stats.js` with no tray app, which is for pictures only and is not the app's data.
+- `rangeWords`: human range label (`this week`, `last week`, `the 5 weeks`, `the 13 weeks`, `the 52
+  weeks`, `the N weeks` for All).
+- `notes(notes, warnings?)`: renders the shared notes block under the tab row (`neverRead`,
+  `withoutPrice`, `unpricedModels` and any page warnings).
+- `moneyBar(split, { extraScale? })`: the one stacked horizontal bar for every `Split` (used,
+  expired, open, not read inside Paid; extra dashed beyond Paid's end; tooltips with amounts).
+- `amount(value, options?)`: formats money with the page's currency, or `—` with reason tooltip.
+- `RANGES`: `thisWeek`, `lastWeek`, `weeks5` (default), `weeks13`, `weeks52`, `all`. An obsolete
+  stored range (e.g. `days30`) is dropped with `readChoice`'s console warning and defaults to
+  `weeks5`. `PAGES`: `overview`, `subscriptions`, `projects`, `activity`.
+- The four page modules only validate, format and draw the Rust structs (no figure recomputed in
+  JavaScript except a percent or ratio of two shown amounts):
+  - **Overview**: six KPI tiles, range bar and legend, *Each week* table (scrollable over 13 rows,
+    click selects week on right), *What stands out* findings, selected-week detail card.
+  - **Subscriptions**: *Each subscription* table (including `account not known`, `not recorded`,
+    `no price yet · set it` → `#settings/accounts?<id>`), *Week by week* grid (horizontal scroll
+    with newest weeks in view over 13 columns), selected-subscription detail card (chronological
+    limit windows, Running now / not read since, Extra, API value, One full week gives).
+  - **Projects**: organization → project → folder tree (or *Plain folder tree*), *lines outside*
+    (`notRecorded`, `noRecord`, `otherHosts`), `All work` total row, *Organization × subscription*
+    matrix, selected-project detail card (By subscription, 4 Largest sessions, 3 Folders).
+  - **Activity**: six KPI tiles, *When the agents ran* heat map with Blocked column, tabbed
+    *Hosts / Models* card (with 7-day host strips and 5 models + `N others`), 10 *Largest sessions*.
+- **Burn plan (`ui/areas/burn-plan.js`):** mounted by `settings.js` inside Settings → Auto-burn's
+  second card (*The plan for the next 7 days*). Receives `{ call, accounts, currency }` from
+  Settings (not a Statistics `env`), invokes `burn_forecast`, draws the four KPIs, "This week, per
+  account" and "Burn plan, next 7 days" (`charts.lanes`), and renders `the forecast needs a reading
+  of every account first` (with any unread account suffix) as a plain line. The pop-up's `see the
+  plan` button (`panel.js`) opens `settings/auto-burn`.
 
 ## Step C4: the status line builder
 
@@ -5626,7 +5200,7 @@ blocked hours counts hours); `burn_text.rs`'s hour figures and `providers/codex.
 it too. A negative or non-finite hour count keeps the old `h` text (`-2 h`); callers never pass one.
 The pages have
 `durationText(seconds)` in `common.js` with the same rule, exported, and `hoursText(hours,
-options)` beside it for every hour figure (blocked, avoidable, working, idle hours): the seconds of
+options)` beside it for every hour figure (blocked, worked, idle hours): the seconds of
 `Math.round(hours * 3600)` through `durationText`, with none at all as `0h` like `stats::hours_text`
 (1.3.0). Subscriptions' `workHoursText` rounds its hours of work first and calls it; `sessions.js`'s local `durationText(since, now)` becomes
 `sinceText`, and the fixtures use common's function.
