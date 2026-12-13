@@ -1,13 +1,10 @@
-/* Statistics: the Overview page (ui/areas/statistics/overview.js). */
-/* ---------- Overview ---------- */
+/* Statistics: the Overview page (R13 Overview, O-2). */
 
 .stats-overview {
-  grid-template-columns: minmax(0, 13fr) minmax(0, 7fr);
-  /* The This-week card keeps its eight rows, so the page is taller than the
-     stage: the weekly charts keep their own height (at least 300px) and the
-     page scrolls inside the stage, under the fixed header and tabs. */
-  grid-template-rows: auto auto 300px auto;
-  gap: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
   flex: 0 0 auto;
 }
 
@@ -15,430 +12,397 @@
   overflow-y: auto;
 }
 
-.stats-kpi-card {
-  grid-column: 1 / -1;
-}
-
-/* The This-week card: the three totals, the projects by subscription value,
-   and the subscriptions' running windows beside them. */
-.stats-tw-card {
-  grid-column: 1 / -1;
-  /* The card keeps its eight rows and total visible; the page scrolls below
-     it rather than clipping the list. */
-  min-height: max-content;
-}
-
-/* A range that holds no record: the area's empty line under the card. */
-.stats-overview-empty {
-  grid-column: 1 / -1;
-}
-
-/* The three totals span the card above the project list and the right block. */
-.stats-tw-totals {
-  display: flex;
-  align-items: flex-start;
-  padding: 2px 4px 7px;
-  border-bottom: 1px solid var(--border);
-}
-
-.stats-tw-totals .stats-kpi {
-  padding: 1px 12px;
-}
-
-.stats-tw-body {
-  display: grid;
-  flex: 0 0 auto;
-  grid-template-columns: minmax(0, 1fr) 430px;
-  min-height: 0;
-}
-
-/* The project list: Project · Spent, by subscription · Tokens · Subscr. · API
-   value, the first eight rows, then the total. */
-.stats-tw-main {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  min-height: 0;
-  padding: 0 12px 8px;
-}
-
-.stats-tw-grid {
-  display: grid;
-  grid-template-columns: 132px minmax(0, 1fr) 58px 80px 74px;
-  column-gap: 12px;
+/* Subscription chip inside Overview (scoped to Overview; shared rule in statistics.css) */
+.stats-overview .stats-acc {
+  display: inline-flex;
   align-items: center;
-  min-height: 28px;
-  border-top: 1px solid var(--border);
-  font-size: 12px;
-}
-
-.stats-tw-head {
-  border-top: 0;
-  color: var(--muted);
-  font-size: 10px;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
-}
-
-.stats-tw-rows {
-  display: flex;
-  flex: 0 0 auto;
-  flex-direction: column;
-  min-height: 0;
-}
-
-/* The open list scrolls inside the card, at the height of the eight rows. */
-.stats-tw-rows.stats-tw-open {
-  max-height: 224px;
-  overflow-y: auto;
-}
-
-.stats-tw-name {
-  overflow: hidden;
-  text-overflow: ellipsis;
+  justify-content: center;
+  min-width: 28px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 6px;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  line-height: 1;
   white-space: nowrap;
 }
 
-.stats-tw-spent {
-  display: flex;
-  align-items: center;
-  min-width: 0;
-  height: 14px;
+/* Top KPI strip (scoped to Overview so shared .stats-kpis on other pages stays untouched) */
+.stats-ov-kpis {
+  padding: 6px 8px;
 }
 
-.stats-tw-length {
-  display: block;
-  height: 10px;
-  min-width: 0;
-}
-
-.stats-tw-length .stats-split {
-  height: 100%;
-  border-radius: 5px;
-}
-
-.stats-tw-num {
-  text-align: right;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.stats-tw-money {
-  font-weight: 600;
-}
-
-.stats-tw-api,
-.stats-tw-muted {
-  color: var(--muted);
-}
-
-.stats-tw-total {
-  min-height: 30px;
-  border-top: 1px solid var(--border-strong);
-}
-
-.stats-tw-more {
-  align-self: stretch;
-  padding: 5px 0;
-  border: 0;
-  border-top: 1px solid var(--border);
-  background: none;
-  color: var(--focus);
-  font: inherit;
-  font-size: 11px;
-  text-align: left;
-  cursor: pointer;
-}
-
-.stats-tw-more:hover {
-  color: var(--text);
-}
-
-/* Subscriptions this week, on the right: tag, plan, use bar, percent and money,
-   reset; the note says what the percent means. */
-.stats-tw-subs {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-  min-height: 0;
-  padding: 2px 12px 10px 10px;
-  border-left: 1px solid var(--border);
-}
-
-.stats-tw-subs-title {
-  margin: 2px 0 4px;
-  color: var(--muted);
-  font-size: 10px;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
-}
-
-.stats-tw-sub {
+.stats-ov-kpis .stats-kpis {
   display: grid;
-  grid-template-columns: auto minmax(0, 70px) minmax(30px, 1fr) auto auto;
-  column-gap: 7px;
-  align-items: center;
-  min-height: 22px;
-  font-size: 12px;
-}
-
-.stats-tw-sub .stats-ubar {
-  height: 6px;
-  border-radius: 3px;
-}
-
-.stats-tw-sub-money {
-  text-align: right;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.stats-tw-sub-reset {
-  color: var(--muted);
-  font-size: 11px;
-  white-space: nowrap;
-}
-
-.stats-tw-subs-note {
-  margin: auto 0 0;
-  color: var(--muted);
-  font-size: 10px;
-  line-height: 14px;
-}
-
-.stats-tw-empty {
-  margin: 0;
-  padding: 2px 12px 10px;
-  color: var(--muted);
-  font-size: 12px;
-  line-height: 17px;
-}
-
-.stats-kpis {
-  display: flex;
-  align-items: flex-start;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 0;
-  padding: 9px 4px 10px;
-  min-width: 0;
 }
 
-.stats-kpi {
+.stats-overview .stats-kpi {
   display: flex;
-  flex: 1 1 0;
   flex-direction: column;
-  gap: 1px;
+  gap: 2px;
   min-width: 0;
-  padding: 1px 12px;
+  padding: 4px 10px;
+}
+
+.stats-overview .stats-kpi + .stats-kpi {
   border-left: 1px solid var(--border);
 }
 
-.stats-kpi:first-child {
-  border-left: 0;
-}
-
-.stats-kpi-label {
+.stats-overview .stats-kpi-label {
+  color: var(--muted);
   font-size: 10px;
+  font-weight: 600;
   letter-spacing: 0.05em;
   text-transform: uppercase;
-  color: var(--muted);
-  white-space: nowrap;
-}
-
-.stats-kpi-value {
-  font-size: 19px;
-  line-height: 25px;
-  font-weight: 600;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-/* A KPI whose value is a sentence (Activity's "What it shows", Forecast's "All
-   accounts together"): the sentence wraps instead of ending in an ellipsis. */
-.stats-kpi-value.stats-kpi-sentence-text {
-  white-space: normal;
-  overflow: visible;
-  text-overflow: clip;
-  font-size: 13px;
-  line-height: 18px;
-  font-weight: 400;
-}
-
-.stats-kpi-value-bad {
-  color: var(--danger);
-}
-
-/* The Used and Expired share beside the money, as mock-up 3 writes it. */
-.stats-kpi-percent {
-  margin-left: 3px;
-  font-size: 12px;
-  font-weight: 400;
-  color: var(--muted);
-}
-
-/* A company name inside the Blocked KPI: plain text at the figure's size, not
-   the tag the rows use. */
-.stats-kpi-value .stats-provider {
-  background: none;
-  box-shadow: none;
-  color: inherit;
-  font-size: inherit;
+.stats-overview .stats-kpi-value {
+  color: var(--text);
+  font-size: 19px;
   font-weight: 600;
-  min-width: 0;
-  height: auto;
-  padding: 0;
-}
-
-/* The Blocked KPI never ends in an ellipsis: each company's figure gets its own
-   line and the tile clips rather than shortening it. */
-.stats-kpi-value.stats-kpi-blocked {
-  overflow: hidden;
-  text-overflow: clip;
-}
-
-/* One company per line. With two or three the lines take a smaller size, so
-   "Anthropic 2h" and "OpenAI 30min" both fit the tile at a narrow window. */
-.stats-blocked-companies {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  min-width: 0;
-}
-
-.stats-blocked-company {
+  line-height: 24px;
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
-.stats-blocked-many {
-  font-size: 15px;
-  line-height: 19px;
-}
-
-.stats-kpi-sub {
+.stats-overview .stats-kpi-sub {
   color: var(--muted);
   font-size: 11px;
   line-height: 15px;
   overflow: hidden;
-}
-
-.stats-weeks-card {
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-}
-
-.stats-weeks-card .ch {
-  gap: 8px;
-}
-
-.stats-legend {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  min-width: 0;
-  flex: 1;
-}
-
-.stats-legend-item {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-  color: var(--muted);
-  font-size: 10px;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.stats-legend-name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  max-width: 76px;
+/* Range money bar + legend */
+.stats-ov-bar-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 12px;
 }
 
-.stats-legend-box {
-  width: 12px;
+.stats-ov-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+}
+
+.stats-ov-lg {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.stats-ov-dot {
+  display: inline-block;
+  width: 10px;
   height: 10px;
-  border-radius: 2px;
-  background: var(--stats-legend-color, var(--muted));
+  border-radius: 3px;
   flex-shrink: 0;
 }
 
-.stats-legend-box-hatch {
-  background: repeating-linear-gradient(
-    135deg,
-    var(--stats-legend-color, var(--muted)) 0 2px,
-    transparent 2px 5px
-  );
-  box-shadow: inset 0 0 0 1px var(--stats-legend-color, var(--muted));
-}
-
-.stats-legend-sep {
-  color: var(--border-strong);
-  font-size: 11px;
-}
-
-.stats-chart-body {
-  display: flex;
-  flex: 1;
-  min-height: 0;
+/* Two-column main area */
+.stats-ov-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr);
+  gap: 10px;
+  align-items: start;
   min-width: 0;
-  padding: 2px 10px 8px;
 }
 
-.stats-side {
+.stats-ov-left {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  min-height: 0;
+  gap: 10px;
   min-width: 0;
 }
 
-.stats-side > .hcard {
-  min-height: 0;
-}
-
-/* The share chart keeps a readable height; the findings above it scroll when
-   the This-week card leaves the row little room. */
-.stats-side > .hcard.stats-share-card {
-  flex: 1 0 150px;
-}
-
-.stats-body {
-  flex: 1;
-  min-height: 0;
-  padding: 2px 12px 10px;
-  overflow: auto;
-}
-
-.stats-findings {
-  margin: 0;
+/* Each week table */
+.stats-ov-weeks-card {
   padding: 0;
-  list-style: none;
+}
+
+.stats-ov-row {
+  display: grid;
+  grid-template-columns: 106px 52px minmax(0, 1fr) 44px 50px 50px 52px 66px 70px;
+  column-gap: 8px;
+  align-items: center;
+  width: 100%;
+  padding: 7px 12px;
+  border: 0;
+  border-top: 1px solid var(--border);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  line-height: 16px;
+  text-align: left;
+  font-variant-numeric: tabular-nums;
+}
+
+.stats-ov-head {
+  border-top: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  padding-top: 6px;
+  padding-bottom: 6px;
+}
+
+.stats-ov-rows-scroll {
+  max-height: 416px;
+  overflow-y: auto;
+}
+
+.stats-ov-row-btn {
+  cursor: pointer;
+}
+
+.stats-ov-row-btn:hover {
+  background: var(--hover);
+}
+
+.stats-ov-row-btn.is-selected {
+  background: color-mix(in oklab, var(--focus) 11%, transparent);
+  box-shadow: inset 2px 0 0 var(--focus);
+}
+
+.stats-ov-row-btn:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+.stats-ov-total {
+  font-weight: 600;
+  background: color-mix(in oklab, var(--track) 45%, transparent);
+}
+
+.stats-ov-week-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.stats-ov-bar-cell {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.stats-ov-num {
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.stats-ov-muted {
+  color: var(--muted);
+}
+
+.stats-ov-extra-text {
+  color: var(--focus);
+}
+
+.stats-ov-tag {
+  display: inline-block;
+  padding: 1px 5px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 14px;
+}
+
+.stats-ov-tag-open {
+  color: var(--muted);
+  background: color-mix(in oklab, var(--muted) 16%, transparent);
+}
+
+.stats-ov-tag-warn {
+  color: var(--warn);
+  background: color-mix(in oklab, var(--warn) 16%, transparent);
+}
+
+/* What stands out */
+.stats-ov-findings-card {
+  padding-bottom: 10px;
+}
+
+.stats-ov-findings {
+  margin: 0;
+  padding: 2px 14px 2px 28px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  font-size: 12px;
-  line-height: 17px;
+  gap: 5px;
+  color: var(--text);
+  font-size: 12.5px;
+  line-height: 18px;
 }
 
-.stats-findings li {
-  padding-left: 9px;
-  border-left: 2px solid var(--focus);
+/* Selected week detail (right) */
+.stats-ov-detail {
+  min-width: 0;
 }
 
-.stats-note {
-  margin: 0;
-  padding: 2px 12px 4px;
+.stats-ov-dbody {
+  padding: 0 12px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.stats-ov-dkpis {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 4px 0;
+}
+
+.stats-ov-dkpis .stats-kpi-value {
+  font-size: 15px;
+  line-height: 20px;
+}
+
+.stats-ov-section-lab {
+  margin-top: 4px;
   color: var(--muted);
-  font-size: 11px;
-  line-height: 15px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
 }
 
-.stats-overview > .stats-note {
-  grid-column: 1 / -1;
-  padding: 0 2px;
+.stats-ov-dsub-head {
+  display: grid;
+  grid-template-columns: 30px minmax(0, 1fr) 74px 46px 48px;
+  column-gap: 6px;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  padding-bottom: 2px;
+  border-bottom: 1px solid var(--border);
 }
 
+.stats-ov-dsubs {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.stats-ov-dsub {
+  display: grid;
+  grid-template-columns: 30px minmax(0, 1fr) 74px 46px 48px;
+  column-gap: 6px;
+  align-items: center;
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.stats-ov-dsub-note {
+  grid-template-columns: 30px minmax(0, 1fr) 46px 48px;
+}
+
+.stats-ov-dsub-note .stats-ov-tag {
+  justify-self: start;
+}
+
+.stats-ov-dsub-month {
+  grid-template-columns: 30px minmax(0, 1fr);
+  font-size: 11.5px;
+}
+
+.stats-ov-dbar {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.stats-ov-pct {
+  display: inline-flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 3px;
+}
+
+.stats-ov-extra-pill {
+  color: var(--focus);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.stats-ov-exp-val {
+  color: var(--danger);
+}
+
+.stats-ov-dprojs {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.stats-ov-dproj {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 110px 42px;
+  column-gap: 8px;
+  align-items: center;
+  font-size: 12px;
+}
+
+.stats-ov-dproj-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.stats-ov-dproj-bar {
+  display: block;
+  height: 7px;
+  border-radius: 4px;
+  background: var(--track);
+  overflow: hidden;
+}
+
+.stats-ov-dproj-bar i {
+  display: block;
+  height: 100%;
+  border-radius: 4px;
+}
+
+.stats-ov-dfoot {
+  margin-top: 4px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+}
+
+.stats-ov-dfrow {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.stats-ov-dflab {
+  color: var(--muted);
+}
