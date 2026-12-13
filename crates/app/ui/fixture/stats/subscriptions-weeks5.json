@@ -1,0 +1,807 @@
+{
+  "weeks": [
+    "2026-10-19T00:00:00Z",
+    "2026-10-26T00:00:00Z",
+    "2026-11-02T00:00:00Z",
+    "2026-11-09T00:00:00Z",
+    "2026-11-16T00:00:00Z"
+  ],
+  "runningWeek": "2026-11-16T00:00:00Z",
+  "rows": [
+    {
+      "id": "7c1e4b2a9d3f4e6ab8c52f0a1d7e9b34",
+      "company": "anthropic",
+      "plan": "Max",
+      "priceMonth": 180.0,
+      "planNote": null,
+      "money": {
+        "paid": 207.6923076923077,
+        "used": 166.98461538461538,
+        "expired": 11.630769230769225,
+        "open": 29.07692307692308,
+        "notRead": 0.0,
+        "extra": 19.93846153846154
+      },
+      "api": {
+        "api": 378.87,
+        "apiCurrency": "EUR",
+        "apiMissing": null,
+        "apiPartial": false,
+        "subscription": 166.9846153846154,
+        "currency": "EUR",
+        "subscriptionMissing": null,
+        "subscriptionPartial": false
+      },
+      "timesPaid": 1.8241888888888889,
+      "grid": [
+        {
+          "cell": {
+            "subscription": "7c1e4b2a9d3f4e6ab8c52f0a1d7e9b34",
+            "week": "2026-10-19T00:00:00Z",
+            "span": "week",
+            "state": "finished",
+            "usedPercent": 92.0,
+            "extraPercent": 0.0,
+            "money": {
+              "paid": 41.53846153846154,
+              "used": 38.21538461538462,
+              "expired": 3.3230769230769184,
+              "open": 0.0,
+              "notRead": 0.0,
+              "extra": 0.0
+            },
+            "moneyMissing": null,
+            "priceMonth": 180.0,
+            "windows": [
+              {
+                "end": "2026-10-26T17:00:00Z",
+                "used": 92.0,
+                "running": false,
+                "reset": false,
+                "plan": "Max"
+              }
+            ],
+            "uncertain": false
+          }
+        },
+        {
+          "cell": {
+            "subscription": "7c1e4b2a9d3f4e6ab8c52f0a1d7e9b34",
+            "week": "2026-10-26T00:00:00Z",
+            "span": "week",
+            "state": "finished",
+            "usedPercent": 100.0,
+            "extraPercent": 48.0,
+            "money": {
+              "paid": 41.53846153846154,
+              "used": 41.53846153846154,
+              "expired": 0.0,
+              "open": 0.0,
+              "notRead": 0.0,
+              "extra": 19.93846153846154
+            },
+            "moneyMissing": null,
+            "priceMonth": 180.0,
+            "windows": [
+              {
+                "end": "2026-10-29T17:00:00Z",
+                "used": 100.0,
+                "running": false,
+                "reset": true,
+                "plan": "Max"
+              },
+              {
+                "end": "2026-11-02T17:00:00Z",
+                "used": 48.0,
+                "running": false,
+                "reset": false,
+                "plan": "Max"
+              }
+            ],
+            "uncertain": false
+          }
+        },
+        {
+          "cell": {
+            "subscription": "7c1e4b2a9d3f4e6ab8c52f0a1d7e9b34",
+            "week": "2026-11-02T00:00:00Z",
+            "span": "week",
+            "state": "finished",
+            "usedPercent": 100.0,
+            "extraPercent": 0.0,
+            "money": {
+              "paid": 41.53846153846154,
+              "used": 41.53846153846154,
+              "expired": 0.0,
+              "open": 0.0,
+              "notRead": 0.0,
+              "extra": 0.0
+            },
+            "moneyMissing": null,
+            "priceMonth": 180.0,
+            "windows": [
+              {
+                "end": "2026-11-09T17:00:00Z",
+                "used": 100.0,
+                "running": false,
+                "reset": false,
+                "plan": "Max"
+              }
+            ],
+            "uncertain": false
+          }
+        },
+        {
+          "cell": {
+            "subscription": "7c1e4b2a9d3f4e6ab8c52f0a1d7e9b34",
+            "week": "2026-11-09T00:00:00Z",
+            "span": "week",
+            "state": "finished",
+            "usedPercent": 80.0,
+            "extraPercent": 0.0,
+            "money": {
+              "paid": 41.53846153846154,
+              "used": 33.23076923076923,
+              "expired": 8.307692307692307,
+              "open": 0.0,
+              "notRead": 0.0,
+              "extra": 0.0
+            },
+            "moneyMissing": null,
+            "priceMonth": 180.0,
+            "windows": [
+              {
+                "end": "2026-11-16T17:00:00Z",
+                "used": 80.0,
+                "running": false,
+                "reset": false,
+                "plan": "Max"
+              }
+            ],
+            "uncertain": false
+          }
+        },
+        {
+          "cell": {
+            "subscription": "7c1e4b2a9d3f4e6ab8c52f0a1d7e9b34",
+            "week": "2026-11-16T00:00:00Z",
+            "span": "week",
+            "state": "running",
+            "usedPercent": 30.0,
+            "extraPercent": 0.0,
+            "money": {
+              "paid": 41.53846153846154,
+              "used": 12.461538461538462,
+              "expired": 0.0,
+              "open": 29.07692307692308,
+              "notRead": 0.0,
+              "extra": 0.0
+            },
+            "moneyMissing": null,
+            "priceMonth": 180.0,
+            "windows": [
+              {
+                "end": "2026-11-23T17:00:00Z",
+                "used": 30.0,
+                "running": true,
+                "reset": false,
+                "plan": null
+              }
+            ],
+            "uncertain": false
+          }
+        }
+      ],
+      "now": {
+        "usedPercent": 30.0,
+        "resetsAt": "2026-11-23T17:00:00Z"
+      },
+      "notReadSince": null,
+      "fullWeek": {
+        "tokens": 201370384,
+        "basisHours": 4.600385724649221
+      },
+      "fullWeekMissing": null
+    },
+    {
+      "id": "2b7d9c1e5a4f4c3b9e8d7f6a5b4c3d2e",
+      "company": "anthropic",
+      "plan": "Team Premium",
+      "priceMonth": 140.0,
+      "planNote": "Max 5x until 2 Nov",
+      "money": {
+        "paid": 143.07692307692307,
+        "used": 94.15384615384615,
+        "expired": 29.53846153846154,
+        "open": 19.384615384615383,
+        "notRead": 0.0,
+        "extra": 0.0
+      },
+      "api": {
+        "api": 220.06,
+        "apiCurrency": "EUR",
+        "apiMissing": null,
+        "apiPartial": false,
+        "subscription": 94.15384615384616,
+        "currency": "EUR",
+        "subscriptionMissing": null,
+        "subscriptionPartial": false
+      },
+      "timesPaid": 1.5380537634408604,
+      "grid": [
+        {
+          "cell": {
+            "subscription": "2b7d9c1e5a4f4c3b9e8d7f6a5b4c3d2e",
+            "week": "2026-10-19T00:00:00Z",
+            "span": "week",
+            "state": "finished",
+            "usedPercent": 72.0,
+            "extraPercent": 0.0,
+            "money": {
+              "paid": 23.076923076923077,
+              "used": 16.615384615384613,
+              "expired": 6.4615384615384635,
+              "open": 0.0,
+              "notRead": 0.0,
+              "extra": 0.0
+            },
+            "moneyMissing": null,
+            "priceMonth": 100.0,
+            "windows": [
+              {
+                "end": "2026-10-26T02:00:00Z",
+                "used": 72.0,
+                "running": false,
+                "reset": false,
+                "plan": "Max 5x"
+              }
+            ],
+            "uncertain": false
+          }
+        },
+        {
+          "cell": {
+            "subscription": "2b7d9c1e5a4f4c3b9e8d7f6a5b4c3d2e",
+            "week": "2026-10-26T00:00:00Z",
+            "span": "week",
+            "state": "finished",
+            "usedPercent": 84.0,
+            "extraPercent": 0.0,
+            "money": {
+              "paid": 23.076923076923077,
+              "used": 19.384615384615383,
+              "expired": 3.6923076923076934,
+              "open": 0.0,
+              "notRead": 0.0,
+              "extra": 0.0
+            },
+            "moneyMissing": null,
+            "priceMonth": 100.0,
+            "windows": [
+              {
+                "end": "2026-11-02T02:00:00Z",
+                "used": 84.0,
+                "running": false,
+                "reset": false,
+                "plan": "Max 5x"
+              }
+            ],
+            "uncertain": false
+          }
+        },
+        {
+          "cell": {
+            "subscription": "2b7d9c1e5a4f4c3b9e8d7f6a5b4c3d2e",
+            "week": "2026-11-02T00:00:00Z",
+            "span": "week",
+            "state": "finished",
+            "usedPercent": 50.0,
+            "extraPercent": 0.0,
+            "money": {
+              "paid": 32.30769230769231,
+              "used": 16.153846153846153,
+              "expired": 16.153846153846153,
+              "open": 0.0,
+              "notRead": 0.0,
+              "extra": 0.0
+            },
+            "moneyMissing": null,
+            "priceMonth": 140.0,
+            "windows": [
+              {
+                "end": "2026-11-09T02:00:00Z",
+                "used": 50.0,
+                "running": false,
+                "reset": false,
+                "plan": "Team Premium"
+              }
+            ],
+            "uncertain": false
+          }
+        },
+        {
+          "cell": {
+            "subscription": "2b7d9c1e5a4f4c3b9e8d7f6a5b4c3d2e",
+            "week": "2026-11-09T00:00:00Z",
+            "span": "week",
+            "state": "finished",
+            "usedPercent": 90.0,
+            "extraPercent": 0.0,
+            "money": {
+              "paid": 32.30769230769231,
+              "used": 29.076923076923077,
+              "expired": 3.23076923076923,
+              "open": 0.0,
+              "notRead": 0.0,
+              "extra": 0.0
+            },
+            "moneyMissing": null,
+            "priceMonth": 140.0,
+            "windows": [
+              {
+                "end": "2026-11-16T02:00:00Z",
+                "used": 90.0,
+                "running": false,
+                "reset": false,
+                "plan": "Team Premium"
+              }
+            ],
+            "uncertain": false
+          }
+        },
+        {
+          "cell": {
+            "subscription": "2b7d9c1e5a4f4c3b9e8d7f6a5b4c3d2e",
+            "week": "2026-11-16T00:00:00Z",
+            "span": "week",
+            "state": "running",
+            "usedPercent": 40.0,
+            "extraPercent": 0.0,
+            "money": {
+              "paid": 32.30769230769231,
+              "used": 12.923076923076923,
+              "expired": 0.0,
+              "open": 19.384615384615383,
+              "notRead": 0.0,
+              "extra": 0.0
+            },
+            "moneyMissing": null,
+            "priceMonth": 140.0,
+            "windows": [
+              {
+                "end": "2026-11-23T02:00:00Z",
+                "used": 40.0,
+                "running": true,
+                "reset": false,
+                "plan": null
+              }
+            ],
+            "uncertain": false
+          }
+        }
+      ],
+      "now": {
+        "usedPercent": 40.0,
+        "resetsAt": "2026-11-23T02:00:00Z"
+      },
+      "notReadSince": null,
+      "fullWeek": null,
+      "fullWeekMissing": "not measured yet: no pair with priced work in this range"
+    },
+    {
+      "id": "c0a1b2d3-e4f5-4a6b-8c7d-9e0f1a2b3c4d",
+      "company": "anthropic",
+      "plan": "Ultra",
+      "priceMonth": 180.0,
+      "planNote": null,
+      "money": null,
+      "api": {
+        "api": 0.0,
+        "apiCurrency": "EUR",
+        "apiMissing": null,
+        "apiPartial": false,
+        "subscription": 0.0,
+        "currency": "EUR",
+        "subscriptionMissing": null,
+        "subscriptionPartial": false
+      },
+      "timesPaid": null,
+      "grid": [
+        "none",
+        "none",
+        "none",
+        "none",
+        "none"
+      ],
+      "now": null,
+      "notReadSince": null,
+      "fullWeek": null,
+      "fullWeekMissing": "not measured yet: no pair with priced work in this range"
+    },
+    {
+      "id": "0f3a6c2e-7b1d-4e9a-8c5f-2d4b6a8e0c13",
+      "company": "openai",
+      "plan": "Plus",
+      "priceMonth": 23.0,
+      "planNote": null,
+      "money": {
+        "paid": 21.23076923076923,
+        "used": 5.042307692307693,
+        "expired": 5.573076923076922,
+        "open": 0.0,
+        "notRead": 10.615384615384615,
+        "extra": 0.0
+      },
+      "api": {
+        "api": 17.1,
+        "apiCurrency": "EUR",
+        "apiMissing": null,
+        "apiPartial": false,
+        "subscription": 2.123076923076923,
+        "currency": "EUR",
+        "subscriptionMissing": null,
+        "subscriptionPartial": false
+      },
+      "timesPaid": 0.8054347826086957,
+      "grid": [
+        "none",
+        {
+          "cell": {
+            "subscription": "0f3a6c2e-7b1d-4e9a-8c5f-2d4b6a8e0c13",
+            "week": "2026-10-26T00:00:00Z",
+            "span": "week",
+            "state": "finished",
+            "usedPercent": 55.0,
+            "extraPercent": 0.0,
+            "money": {
+              "paid": 5.3076923076923075,
+              "used": 2.9192307692307695,
+              "expired": 2.388461538461538,
+              "open": 0.0,
+              "notRead": 0.0,
+              "extra": 0.0
+            },
+            "moneyMissing": null,
+            "priceMonth": 23.0,
+            "windows": [
+              {
+                "end": "2026-11-02T06:00:00Z",
+                "used": 55.0,
+                "running": false,
+                "reset": false,
+                "plan": "Plus"
+              }
+            ],
+            "uncertain": false
+          }
+        },
+        {
+          "cell": {
+            "subscription": "0f3a6c2e-7b1d-4e9a-8c5f-2d4b6a8e0c13",
+            "week": "2026-11-02T00:00:00Z",
+            "span": "week",
+            "state": "notRead",
+            "usedPercent": null,
+            "extraPercent": 0.0,
+            "money": {
+              "paid": 5.3076923076923075,
+              "used": 0.0,
+              "expired": 0.0,
+              "open": 0.0,
+              "notRead": 5.3076923076923075,
+              "extra": 0.0
+            },
+            "moneyMissing": null,
+            "priceMonth": 23.0,
+            "windows": [],
+            "uncertain": false
+          }
+        },
+        {
+          "cell": {
+            "subscription": "0f3a6c2e-7b1d-4e9a-8c5f-2d4b6a8e0c13",
+            "week": "2026-11-09T00:00:00Z",
+            "span": "week",
+            "state": "finished",
+            "usedPercent": 40.0,
+            "extraPercent": 0.0,
+            "money": {
+              "paid": 5.3076923076923075,
+              "used": 2.123076923076923,
+              "expired": 3.1846153846153844,
+              "open": 0.0,
+              "notRead": 0.0,
+              "extra": 0.0
+            },
+            "moneyMissing": null,
+            "priceMonth": 23.0,
+            "windows": [
+              {
+                "end": "2026-11-16T06:00:00Z",
+                "used": 40.0,
+                "running": false,
+                "reset": false,
+                "plan": "Plus"
+              }
+            ],
+            "uncertain": false
+          }
+        },
+        {
+          "cell": {
+            "subscription": "0f3a6c2e-7b1d-4e9a-8c5f-2d4b6a8e0c13",
+            "week": "2026-11-16T00:00:00Z",
+            "span": "week",
+            "state": "notRead",
+            "usedPercent": null,
+            "extraPercent": 0.0,
+            "money": {
+              "paid": 5.3076923076923075,
+              "used": 0.0,
+              "expired": 0.0,
+              "open": 0.0,
+              "notRead": 5.3076923076923075,
+              "extra": 0.0
+            },
+            "moneyMissing": null,
+            "priceMonth": 23.0,
+            "windows": [],
+            "uncertain": false
+          }
+        }
+      ],
+      "now": null,
+      "notReadSince": "2026-11-16T05:58:00Z",
+      "fullWeek": null,
+      "fullWeekMissing": "not measured yet: no pair with priced work in this range"
+    },
+    {
+      "id": "ollama",
+      "company": "ollama",
+      "plan": "Pro",
+      "priceMonth": 20.0,
+      "planNote": null,
+      "money": {
+        "paid": 20.0,
+        "used": 17.0,
+        "expired": 3.0,
+        "open": 0.0,
+        "notRead": 0.0,
+        "extra": 0.0
+      },
+      "api": {
+        "api": 12.3,
+        "apiCurrency": "EUR",
+        "apiMissing": null,
+        "apiPartial": false,
+        "subscription": 17.0,
+        "currency": "EUR",
+        "subscriptionMissing": null,
+        "subscriptionPartial": false
+      },
+      "timesPaid": 0.615,
+      "grid": [
+        {
+          "month": {
+            "ends": "2026-11-10T22:00:00Z"
+          }
+        },
+        {
+          "month": {
+            "ends": "2026-11-10T22:00:00Z"
+          }
+        },
+        {
+          "month": {
+            "ends": "2026-11-10T22:00:00Z"
+          }
+        },
+        {
+          "cell": {
+            "subscription": "ollama",
+            "week": "2026-11-09T00:00:00Z",
+            "span": "month",
+            "state": "finished",
+            "usedPercent": 85.0,
+            "extraPercent": 0.0,
+            "money": {
+              "paid": 20.0,
+              "used": 17.0,
+              "expired": 3.0,
+              "open": 0.0,
+              "notRead": 0.0,
+              "extra": 0.0
+            },
+            "moneyMissing": null,
+            "priceMonth": 20.0,
+            "windows": [
+              {
+                "end": "2026-11-10T22:00:00Z",
+                "used": 85.0,
+                "running": false,
+                "reset": false,
+                "plan": "Pro"
+              }
+            ],
+            "uncertain": false
+          }
+        },
+        {
+          "month": {
+            "ends": "2026-12-10T22:00:00Z"
+          }
+        }
+      ],
+      "now": {
+        "usedPercent": 30.0,
+        "resetsAt": "2026-12-10T22:00:00Z"
+      },
+      "notReadSince": null,
+      "fullWeek": null,
+      "fullWeekMissing": "not measured yet: no pair with priced work in this range"
+    },
+    {
+      "id": "sam@mail.example",
+      "company": "google",
+      "plan": "Google AI Pro",
+      "priceMonth": 21.99,
+      "planNote": null,
+      "money": {
+        "paid": 15.223846153846154,
+        "used": 6.85073076923077,
+        "expired": 4.313423076923076,
+        "open": 4.059692307692307,
+        "notRead": 0.0,
+        "extra": 0.0
+      },
+      "api": null,
+      "timesPaid": null,
+      "grid": [
+        "none",
+        "none",
+        {
+          "cell": {
+            "subscription": "sam@mail.example",
+            "week": "2026-11-02T00:00:00Z",
+            "span": "week",
+            "state": "finished",
+            "usedPercent": 65.0,
+            "extraPercent": 0.0,
+            "money": {
+              "paid": 5.0746153846153845,
+              "used": 3.2985,
+              "expired": 1.7761153846153843,
+              "open": 0.0,
+              "notRead": 0.0,
+              "extra": 0.0
+            },
+            "moneyMissing": null,
+            "priceMonth": 21.99,
+            "windows": [
+              {
+                "end": "2026-11-09T06:00:00Z",
+                "used": 65.0,
+                "running": false,
+                "reset": false,
+                "plan": "Google AI Pro"
+              }
+            ],
+            "uncertain": false
+          }
+        },
+        {
+          "cell": {
+            "subscription": "sam@mail.example",
+            "week": "2026-11-09T00:00:00Z",
+            "span": "week",
+            "state": "finished",
+            "usedPercent": 50.0,
+            "extraPercent": 0.0,
+            "money": {
+              "paid": 5.0746153846153845,
+              "used": 2.5373076923076923,
+              "expired": 2.5373076923076923,
+              "open": 0.0,
+              "notRead": 0.0,
+              "extra": 0.0
+            },
+            "moneyMissing": null,
+            "priceMonth": 21.99,
+            "windows": [
+              {
+                "end": "2026-11-16T06:00:00Z",
+                "used": 50.0,
+                "running": false,
+                "reset": false,
+                "plan": "Google AI Pro"
+              }
+            ],
+            "uncertain": false
+          }
+        },
+        {
+          "cell": {
+            "subscription": "sam@mail.example",
+            "week": "2026-11-16T00:00:00Z",
+            "span": "week",
+            "state": "running",
+            "usedPercent": 20.0,
+            "extraPercent": 0.0,
+            "money": {
+              "paid": 5.0746153846153845,
+              "used": 1.014923076923077,
+              "expired": 0.0,
+              "open": 4.059692307692307,
+              "notRead": 0.0,
+              "extra": 0.0
+            },
+            "moneyMissing": null,
+            "priceMonth": 21.99,
+            "windows": [
+              {
+                "end": "2026-11-23T06:00:00Z",
+                "used": 20.0,
+                "running": true,
+                "reset": false,
+                "plan": null
+              }
+            ],
+            "uncertain": false
+          }
+        }
+      ],
+      "now": {
+        "usedPercent": 20.0,
+        "resetsAt": "2026-11-23T06:00:00Z"
+      },
+      "notReadSince": null,
+      "fullWeek": null,
+      "fullWeekMissing": "seatswap does not record the work agy does"
+    }
+  ],
+  "unknown": {
+    "api": 13.44,
+    "apiCurrency": "EUR",
+    "apiMissing": null,
+    "apiPartial": false,
+    "subscription": null,
+    "currency": "EUR",
+    "subscriptionMissing": "no account was in use at that time",
+    "subscriptionPartial": false
+  },
+  "total": {
+    "priceMonth": 564.99,
+    "money": {
+      "paid": 407.22384615384624,
+      "used": 290.0315,
+      "expired": 54.05573076923076,
+      "open": 52.521230769230776,
+      "notRead": 10.615384615384615,
+      "extra": 19.93846153846154
+    },
+    "api": {
+      "api": 641.7699999999999,
+      "apiCurrency": "EUR",
+      "apiMissing": null,
+      "apiPartial": false,
+      "subscription": 280.26153846153846,
+      "currency": "EUR",
+      "subscriptionMissing": "no account was in use at that time",
+      "subscriptionPartial": true
+    },
+    "timesPaid": 1.57596370168741
+  },
+  "notes": {
+    "currency": "EUR",
+    "withoutPrice": [],
+    "neverRead": [
+      "c0a1b2d3-e4f5-4a6b-8c7d-9e0f1a2b3c4d"
+    ],
+    "unpricedModels": [
+      {
+        "model": "qwen-local",
+        "tokens": 2
+      }
+    ]
+  }
+}

@@ -1,0 +1,556 @@
+{
+  "tiles": {
+    "figures": {
+      "money": {
+        "paid": 407.22384615384624,
+        "used": 290.0315,
+        "expired": 54.05573076923076,
+        "open": 52.521230769230776,
+        "notRead": 10.615384615384615,
+        "extra": 19.93846153846154
+      },
+      "api": {
+        "api": 641.7699999999999,
+        "apiCurrency": "EUR",
+        "apiMissing": null,
+        "apiPartial": false,
+        "subscription": 280.26153846153846,
+        "currency": "EUR",
+        "subscriptionMissing": "no account was in use at that time",
+        "subscriptionPartial": true
+      },
+      "tokensOut": 32200002,
+      "blockedHours": 0.8333333333333334
+    },
+    "sessions": 19,
+    "busiestHost": {
+      "host": "atlas",
+      "hours": 21,
+      "of": 754
+    },
+    "busiestHour": [
+      "2026-11-03T11:00:00Z",
+      4000000
+    ],
+    "blockedMost": [
+      5
+    ]
+  },
+  "weeks": 5,
+  "heat": [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    380000.0,
+    220000.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    120000.0,
+    0.0,
+    0.0,
+    480000.0,
+    380000.0,
+    800000.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    240000.0,
+    0.0,
+    0.0,
+    0.0,
+    240000.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    200000.0,
+    360000.0,
+    540000.0,
+    0.0,
+    0.0,
+    0.0,
+    320000.0,
+    0.2,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.25,
+    0.0,
+    325000.0,
+    425000.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    275000.0,
+    325000.0,
+    0.0,
+    0.0,
+    0.0,
+    350000.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    500000.0,
+    250000.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    250000.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+  ],
+  "emptyHours": 146,
+  "blockedByWeekday": [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.20833333333333334,
+    0.0
+  ],
+  "hosts": [
+    {
+      "host": "atlas",
+      "hours": 21,
+      "tokensOut": 26600002,
+      "api": {
+        "api": 531.09,
+        "apiCurrency": "EUR",
+        "apiMissing": null,
+        "apiPartial": false,
+        "subscription": 244.29692343059506,
+        "currency": "EUR",
+        "subscriptionMissing": null,
+        "subscriptionPartial": false
+      },
+      "last7": {
+        "work": 8,
+        "on": 63,
+        "off": 97,
+        "unknown": 0
+      }
+    },
+    {
+      "host": "vega",
+      "hours": 4,
+      "tokensOut": 5600000,
+      "api": {
+        "api": 110.67999999999999,
+        "apiCurrency": "EUR",
+        "apiMissing": null,
+        "apiPartial": false,
+        "subscription": 35.96461503094342,
+        "currency": "EUR",
+        "subscriptionMissing": null,
+        "subscriptionPartial": false
+      },
+      "last7": {
+        "work": 2,
+        "on": 19,
+        "off": 68,
+        "unknown": 79
+      }
+    }
+  ],
+  "models": [
+    {
+      "model": "claude-opus-5-5",
+      "tokensOut": 23300000,
+      "share": 72.36024395277988
+    },
+    {
+      "model": "claude-sonnet-5-5",
+      "tokensOut": 6100000,
+      "share": 18.944098202229924
+    },
+    {
+      "model": "gpt-5-codex",
+      "tokensOut": 1600000,
+      "share": 4.968943790748833
+    },
+    {
+      "model": "deepseek-v4.1-flash:cloud",
+      "tokensOut": 1200000,
+      "share": 3.7267078430616247
+    },
+    {
+      "model": "qwen-local",
+      "tokensOut": 2,
+      "share": 6.2111797384360415e-6
+    }
+  ],
+  "largest": [
+    {
+      "label": "atlas-s1",
+      "title": "Rewrite weekly ledger",
+      "project": "atlas",
+      "host": "atlas",
+      "model": "claude-opus-5-5",
+      "workedHours": 3,
+      "tokens": {
+        "input": 1000000,
+        "out": 6000000,
+        "cw": 800000,
+        "cr": 10000000
+      },
+      "values": {
+        "api": 130.0,
+        "apiCurrency": "EUR",
+        "apiMissing": null,
+        "apiPartial": false,
+        "subscription": 33.90256152687092,
+        "currency": "EUR",
+        "subscriptionMissing": null,
+        "subscriptionPartial": false
+      },
+      "agents": 3
+    },
+    {
+      "label": "atlas-d0",
+      "title": "Add export fixtures",
+      "project": "atlas",
+      "host": "atlas",
+      "model": "claude-opus-5-5",
+      "workedHours": 2,
+      "tokens": {
+        "input": 750000,
+        "out": 3000000,
+        "cw": 600000,
+        "cr": 8000000
+      },
+      "values": {
+        "api": 61.3,
+        "apiCurrency": "EUR",
+        "apiMissing": null,
+        "apiPartial": false,
+        "subscription": 28.123566294540453,
+        "currency": "EUR",
+        "subscriptionMissing": null,
+        "subscriptionPartial": false
+      },
+      "agents": 4
+    },
+    {
+      "label": "atlas-d0",
+      "title": "Update overview bars",
+      "project": "atlas",
+      "host": "atlas",
+      "model": "claude-opus-5-5",
+      "workedHours": 2,
+      "tokens": {
+        "input": 750000,
+        "out": 3000000,
+        "cw": 600000,
+        "cr": 8000000
+      },
+      "values": {
+        "api": 61.849999999999994,
+        "apiCurrency": "EUR",
+        "apiMissing": null,
+        "apiPartial": false,
+        "subscription": 12.461538461538463,
+        "currency": "EUR",
+        "subscriptionMissing": null,
+        "subscriptionPartial": false
+      },
+      "agents": 2
+    },
+    {
+      "label": "atlas-s3",
+      "title": null,
+      "project": "atlas",
+      "host": "atlas",
+      "model": "claude-opus-5-5",
+      "workedHours": 2,
+      "tokens": {
+        "input": 0,
+        "out": 3000000,
+        "cw": 0,
+        "cr": 0
+      },
+      "values": {
+        "api": 60.0,
+        "apiCurrency": "EUR",
+        "apiMissing": null,
+        "apiPartial": false,
+        "subscription": 19.062668101129642,
+        "currency": "EUR",
+        "subscriptionMissing": null,
+        "subscriptionPartial": false
+      },
+      "agents": 0
+    },
+    {
+      "label": "atlas-d0",
+      "title": "Split money rules",
+      "project": "atlas",
+      "host": "atlas",
+      "model": "claude-opus-5-5",
+      "workedHours": 2,
+      "tokens": {
+        "input": 575000,
+        "out": 2300000,
+        "cw": 460000,
+        "cr": 6500000
+      },
+      "values": {
+        "api": 47.2,
+        "apiCurrency": "EUR",
+        "apiMissing": null,
+        "apiPartial": false,
+        "subscription": 38.21538461538462,
+        "currency": "EUR",
+        "subscriptionMissing": null,
+        "subscriptionPartial": false
+      },
+      "agents": 2
+    },
+    {
+      "label": "ledger-v0",
+      "title": "Check nightly builds",
+      "project": "ledger",
+      "host": "vega",
+      "model": "claude-sonnet-5-5",
+      "workedHours": 1,
+      "tokens": {
+        "input": 425000,
+        "out": 1700000,
+        "cw": 340000,
+        "cr": 4100000
+      },
+      "values": {
+        "api": 29.28,
+        "apiCurrency": "EUR",
+        "apiMissing": null,
+        "apiPartial": false,
+        "subscription": 7.63590001159062,
+        "currency": "EUR",
+        "subscriptionMissing": null,
+        "subscriptionPartial": false
+      },
+      "agents": 2
+    },
+    {
+      "label": "ledger-d0",
+      "title": "Audit ledger totals",
+      "project": "ledger",
+      "host": "atlas",
+      "model": "gpt-5-codex",
+      "workedHours": 1,
+      "tokens": {
+        "input": 400000,
+        "out": 1600000,
+        "cw": 320000,
+        "cr": 2000000
+      },
+      "values": {
+        "api": 17.1,
+        "apiCurrency": "EUR",
+        "apiMissing": null,
+        "apiPartial": false,
+        "subscription": 2.123076923076923,
+        "currency": "EUR",
+        "subscriptionMissing": null,
+        "subscriptionPartial": false
+      },
+      "agents": 1
+    },
+    {
+      "label": "acme-kb-d1",
+      "title": "Index knowledge base",
+      "project": "acme-kb",
+      "host": "atlas",
+      "model": "claude-opus-5-5",
+      "workedHours": 1,
+      "tokens": {
+        "input": 375000,
+        "out": 1500000,
+        "cw": 300000,
+        "cr": 4000000
+      },
+      "values": {
+        "api": 33.8,
+        "apiCurrency": "EUR",
+        "apiMissing": null,
+        "apiPartial": false,
+        "subscription": 8.023512123438648,
+        "currency": "EUR",
+        "subscriptionMissing": null,
+        "subscriptionPartial": false
+      },
+      "agents": 1
+    },
+    {
+      "label": "atlas-v0",
+      "title": "Verify host metrics",
+      "project": "atlas",
+      "host": "vega",
+      "model": "claude-opus-5-5",
+      "workedHours": 1,
+      "tokens": {
+        "input": 350000,
+        "out": 1400000,
+        "cw": 280000,
+        "cr": 3600000
+      },
+      "values": {
+        "api": 31.52,
+        "apiCurrency": "EUR",
+        "apiMissing": null,
+        "apiPartial": false,
+        "subscription": 10.014254975793438,
+        "currency": "EUR",
+        "subscriptionMissing": null,
+        "subscriptionPartial": false
+      },
+      "agents": 2
+    },
+    {
+      "label": "acme-kb-d0",
+      "title": null,
+      "project": "acme-kb",
+      "host": "atlas",
+      "model": "claude-opus-5-5",
+      "workedHours": 1,
+      "tokens": {
+        "input": 325000,
+        "out": 1300000,
+        "cw": 260000,
+        "cr": 3500000
+      },
+      "values": {
+        "api": 29.3,
+        "apiCurrency": "EUR",
+        "apiMissing": null,
+        "apiPartial": false,
+        "subscription": 19.384615384615383,
+        "currency": "EUR",
+        "subscriptionMissing": null,
+        "subscriptionPartial": false
+      },
+      "agents": null
+    }
+  ],
+  "notes": {
+    "currency": "EUR",
+    "withoutPrice": [],
+    "neverRead": [
+      "c0a1b2d3-e4f5-4a6b-8c7d-9e0f1a2b3c4d"
+    ],
+    "unpricedModels": [
+      {
+        "model": "qwen-local",
+        "tokens": 2
+      }
+    ]
+  }
+}

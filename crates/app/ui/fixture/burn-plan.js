@@ -1,16 +1,65 @@
 // Auto-burn's plan fixture: `burn_forecast`.
 
-import {
-  ACCOUNTS,
-  HOUR,
-  accountById,
-  resolveIds,
-  round2,
-  statsEmpty,
-  sum,
-  viewOrder,
-  weeklyPrice,
-} from "./stats-frame.js";
+import { ensureFixture } from "../fixture.js";
+
+const HOUR = 3600000;
+const VIEW_ABBRS = ["PR", "LB", "AC"];
+const ACCOUNTS = [
+  { id: null, abbr: "LB", price: 180, now: 40 },
+  { id: null, abbr: "AC", price: 140, now: 48 },
+  { id: null, abbr: "PR", price: 360, now: 70 },
+];
+
+function resolveIds() {
+  const fixture = ensureFixture();
+  if (!fixture || !Array.isArray(fixture.accounts)) {
+    throw new Error("the built-in snapshot has no account rows");
+  }
+  for (const account of ACCOUNTS) {
+    const row = fixture.accounts.find(
+      (candidate) => candidate && candidate.abbr === account.abbr
+    );
+    if (!row || typeof row.id !== "string" || row.id === "") {
+      throw new Error(`the built-in snapshot has no account ${JSON.stringify(account.abbr)}`);
+    }
+    account.id = row.id;
+  }
+}
+
+function accountById(id) {
+  return ACCOUNTS.find((account) => account.id === id) || null;
+}
+
+function viewOrder() {
+  return VIEW_ABBRS.map((abbr) => {
+    const account = ACCOUNTS.find((candidate) => candidate.abbr === abbr);
+    if (!account) throw new Error(`unknown account abbreviation ${JSON.stringify(abbr)}`);
+    return account.id;
+  });
+}
+
+function sum(values) {
+  let total = 0;
+  for (const value of values) {
+    if (typeof value === "number" && Number.isFinite(value)) total += value;
+  }
+  return total;
+}
+
+function round2(value) {
+  return Math.round(value * 100) / 100;
+}
+
+function weeklyPrice(account) {
+  return (account.price * 12) / 52;
+}
+
+function statsEmpty() {
+  return (
+    typeof location !== "undefined" &&
+    new URLSearchParams(location.search).get("fixture") === "stats-empty"
+  );
+}
 
 // ---------------------------------------------------------------------------
 // Burn plan (R14; data.py's forecast('slack') and forecast('stay'))

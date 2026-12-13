@@ -1,0 +1,683 @@
+{
+  "nodes": [
+    {
+      "kind": "org",
+      "level": 0,
+      "name": "sam",
+      "key": null,
+      "orgAccounts": [],
+      "tokens": {
+        "input": 3575000,
+        "out": 20300000,
+        "cw": 2860000,
+        "cr": 37300000
+      },
+      "share": 66.27140564376647,
+      "values": {
+        "api": 425.31,
+        "apiCurrency": "EUR",
+        "apiMissing": null,
+        "apiPartial": false,
+        "subscription": 175.0107432060268,
+        "currency": "EUR",
+        "subscriptionMissing": null,
+        "subscriptionPartial": false
+      },
+      "bySubscription": [
+        [
+          "7c1e4b2a9d3f4e6ab8c52f0a1d7e9b34",
+          75.32153017798782
+        ],
+        [
+          "2b7d9c1e5a4f4c3b9e8d7f6a5b4c3d2e",
+          21.518421856998422
+        ],
+        [
+          null,
+          3.1600479650137547
+        ]
+      ],
+      "sessions": 8
+    },
+    {
+      "kind": "project",
+      "level": 1,
+      "name": "atlas",
+      "key": {
+        "kind": "repo",
+        "id": "github.com/sam/atlas"
+      },
+      "orgAccounts": [],
+      "tokens": {
+        "input": 3575000,
+        "out": 20300000,
+        "cw": 2860000,
+        "cr": 37300000
+      },
+      "share": 66.27140564376647,
+      "values": {
+        "api": 425.31,
+        "apiCurrency": "EUR",
+        "apiMissing": null,
+        "apiPartial": false,
+        "subscription": 175.0107432060268,
+        "currency": "EUR",
+        "subscriptionMissing": null,
+        "subscriptionPartial": false
+      },
+      "bySubscription": [
+        [
+          "7c1e4b2a9d3f4e6ab8c52f0a1d7e9b34",
+          75.32153017798782
+        ],
+        [
+          "2b7d9c1e5a4f4c3b9e8d7f6a5b4c3d2e",
+          21.518421856998422
+        ],
+        [
+          null,
+          3.1600479650137547
+        ]
+      ],
+      "sessions": 8
+    },
+    {
+      "kind": "folder",
+      "level": 2,
+      "name": "engine",
+      "key": null,
+      "orgAccounts": [],
+      "tokens": {
+        "input": 1725000,
+        "out": 9900000,
+        "cw": 1380000,
+        "cr": 17700000
+      },
+      "share": 32.82172741013136,
+      "values": {
+        "api": 210.64,
+        "apiCurrency": "EUR",
+        "apiMissing": null,
+        "apiPartial": false,
+        "subscription": 105.34871537302479,
+        "currency": "EUR",
+        "subscriptionMissing": null,
+        "subscriptionPartial": false
+      },
+      "bySubscription": [
+        [
+          "7c1e4b2a9d3f4e6ab8c52f0a1d7e9b34",
+          93.61944549943031
+        ],
+        [
+          null,
+          6.380554500569692
+        ]
+      ],
+      "sessions": 4
+    },
+    {
+      "kind": "folder",
+      "level": 2,
+      "name": "frontend",
+      "key": null,
+      "orgAccounts": [],
+      "tokens": {
+        "input": 750000,
+        "out": 6000000,
+        "cw": 600000,
+        "cr": 8000000
+      },
+      "share": 18.986552814871374,
+      "values": {
+        "api": 121.85,
+        "apiCurrency": "EUR",
+        "apiMissing": null,
+        "apiPartial": false,
+        "subscription": 31.524206562668105,
+        "currency": "EUR",
+        "subscriptionMissing": null,
+        "subscriptionPartial": false
+      },
+      "bySubscription": [
+        [
+          "7c1e4b2a9d3f4e6ab8c52f0a1d7e9b34",
+          50.75913007796471
+        ],
+        [
+          "2b7d9c1e5a4f4c3b9e8d7f6a5b4c3d2e",
+          49.24086992203529
+        ]
+      ],
+      "sessions": 2
+    },
+    {
+      "kind": "folder",
+      "level": 2,
+      "name": "api",
+      "key": null,
+      "orgAccounts": [],
+      "tokens": {
+        "input": 750000,
+        "out": 3000000,
+        "cw": 600000,
+        "cr": 8000000
+      },
+      "share": 9.551708556024746,
+      "values": {
+        "api": 61.3,
+        "apiCurrency": "EUR",
+        "apiMissing": null,
+        "apiPartial": false,
+        "subscription": 28.123566294540453,
+        "currency": "EUR",
+        "subscriptionMissing": null,
+        "subscriptionPartial": false
+      },
+      "bySubscription": [
+        [
+          "7c1e4b2a9d3f4e6ab8c52f0a1d7e9b34",
+          100.0
+        ]
+      ],
+      "sessions": 1
+    },
+    {
+      "kind": "folder",
+      "level": 2,
+      "name": "(top folder)",
+      "key": null,
+      "orgAccounts": [],
+      "tokens": {
+        "input": 350000,
+        "out": 1400000,
+        "cw": 280000,
+        "cr": 3600000
+      },
+      "share": 4.911416862738989,
+      "values": {
+        "api": 31.52,
+        "apiCurrency": "EUR",
+        "apiMissing": null,
+        "apiPartial": false,
+        "subscription": 10.014254975793438,
+        "currency": "EUR",
+        "subscriptionMissing": null,
+        "subscriptionPartial": false
+      },
+      "bySubscription": [
+        [
+          "2b7d9c1e5a4f4c3b9e8d7f6a5b4c3d2e",
+          100.0
+        ]
+      ],
+      "sessions": 1
+    },
+    {
+      "kind": "org",
+      "level": 0,
+      "name": "acme",
+      "key": null,
+      "orgAccounts": [
+        "2b7d9c1e5a4f4c3b9e8d7f6a5b4c3d2e"
+      ],
+      "tokens": {
+        "input": 975000,
+        "out": 4900000,
+        "cw": 780000,
+        "cr": 10500000
+      },
+      "share": 16.812876887358403,
+      "values": {
+        "api": 107.89999999999999,
+        "apiCurrency": "EUR",
+        "apiMissing": null,
+        "apiPartial": false,
+        "subscription": 60.1773582772848,
+        "currency": "EUR",
+        "subscriptionMissing": null,
+        "subscriptionPartial": false
+      },
+      "bySubscription": [
+        [
+          "2b7d9c1e5a4f4c3b9e8d7f6a5b4c3d2e",
+          100.0
+        ]
+      ],
+      "sessions": 4
+    },
+    {
+      "kind": "project",
+      "level": 1,
+      "name": "acme-kb",
+      "key": {
+        "kind": "repo",
+        "id": "github.com/acme/acme-kb"
+      },
+      "orgAccounts": [],
+      "tokens": {
+        "input": 975000,
+        "out": 4900000,
+        "cw": 780000,
+        "cr": 10500000
+      },
+      "share": 16.812876887358403,
+      "values": {
+        "api": 107.89999999999999,
+        "apiCurrency": "EUR",
+        "apiMissing": null,
+        "apiPartial": false,
+        "subscription": 60.1773582772848,
+        "currency": "EUR",
+        "subscriptionMissing": null,
+        "subscriptionPartial": false
+      },
+      "bySubscription": [
+        [
+          "2b7d9c1e5a4f4c3b9e8d7f6a5b4c3d2e",
+          100.0
+        ]
+      ],
+      "sessions": 4
+    },
+    {
+      "kind": "org",
+      "level": 0,
+      "name": "ledger-co",
+      "key": null,
+      "orgAccounts": [],
+      "tokens": {
+        "input": 1450000,
+        "out": 5800000,
+        "cw": 1160000,
+        "cr": 12100000
+      },
+      "share": 14.99914299515403,
+      "values": {
+        "api": 96.26,
+        "apiCurrency": "EUR",
+        "apiMissing": null,
+        "apiPartial": false,
+        "subscription": 28.07343697822691,
+        "currency": "EUR",
+        "subscriptionMissing": null,
+        "subscriptionPartial": false
+      },
+      "bySubscription": [
+        [
+          "7c1e4b2a9d3f4e6ab8c52f0a1d7e9b34",
+          60.79368377311447
+        ],
+        [
+          "2b7d9c1e5a4f4c3b9e8d7f6a5b4c3d2e",
+          21.44192811136505
+        ],
+        [
+          "0f3a6c2e-7b1d-4e9a-8c5f-2d4b6a8e0c13",
+          17.764388115520465
+        ]
+      ],
+      "sessions": 4
+    },
+    {
+      "kind": "project",
+      "level": 1,
+      "name": "ledger",
+      "key": {
+        "kind": "repo",
+        "id": "github.com/ledger-co/ledger"
+      },
+      "orgAccounts": [],
+      "tokens": {
+        "input": 1450000,
+        "out": 5800000,
+        "cw": 1160000,
+        "cr": 12100000
+      },
+      "share": 14.99914299515403,
+      "values": {
+        "api": 96.26,
+        "apiCurrency": "EUR",
+        "apiMissing": null,
+        "apiPartial": false,
+        "subscription": 28.07343697822691,
+        "currency": "EUR",
+        "subscriptionMissing": null,
+        "subscriptionPartial": false
+      },
+      "bySubscription": [
+        [
+          "7c1e4b2a9d3f4e6ab8c52f0a1d7e9b34",
+          60.79368377311447
+        ],
+        [
+          "2b7d9c1e5a4f4c3b9e8d7f6a5b4c3d2e",
+          21.44192811136505
+        ],
+        [
+          "0f3a6c2e-7b1d-4e9a-8c5f-2d4b6a8e0c13",
+          17.764388115520465
+        ]
+      ],
+      "sessions": 4
+    },
+    {
+      "kind": "folder",
+      "level": 2,
+      "name": "(top folder)",
+      "key": null,
+      "orgAccounts": [],
+      "tokens": {
+        "input": 1450000,
+        "out": 5800000,
+        "cw": 1160000,
+        "cr": 12100000
+      },
+      "share": 14.99914299515403,
+      "values": {
+        "api": 96.26,
+        "apiCurrency": "EUR",
+        "apiMissing": null,
+        "apiPartial": false,
+        "subscription": 28.07343697822691,
+        "currency": "EUR",
+        "subscriptionMissing": null,
+        "subscriptionPartial": false
+      },
+      "bySubscription": [
+        [
+          "7c1e4b2a9d3f4e6ab8c52f0a1d7e9b34",
+          60.79368377311447
+        ],
+        [
+          "2b7d9c1e5a4f4c3b9e8d7f6a5b4c3d2e",
+          21.44192811136505
+        ],
+        [
+          "0f3a6c2e-7b1d-4e9a-8c5f-2d4b6a8e0c13",
+          17.764388115520465
+        ]
+      ],
+      "sessions": 4
+    },
+    {
+      "kind": "org",
+      "level": 0,
+      "name": "Unassigned",
+      "key": null,
+      "orgAccounts": [],
+      "tokens": {
+        "input": 300000,
+        "out": 1200002,
+        "cw": 240000,
+        "cr": 0
+      },
+      "share": 1.9165744737211154,
+      "values": {
+        "api": 12.3,
+        "apiCurrency": "EUR",
+        "apiMissing": null,
+        "apiPartial": false,
+        "subscription": 17.0,
+        "currency": "EUR",
+        "subscriptionMissing": null,
+        "subscriptionPartial": false
+      },
+      "bySubscription": [
+        [
+          "ollama",
+          100.0
+        ]
+      ],
+      "sessions": 3
+    },
+    {
+      "kind": "project",
+      "level": 1,
+      "name": "/home/sam/notes",
+      "key": {
+        "kind": "folder",
+        "id": "/home/sam/notes"
+      },
+      "orgAccounts": [],
+      "tokens": {
+        "input": 300000,
+        "out": 1200002,
+        "cw": 240000,
+        "cr": 0
+      },
+      "share": 1.9165744737211154,
+      "values": {
+        "api": 12.3,
+        "apiCurrency": "EUR",
+        "apiMissing": null,
+        "apiPartial": false,
+        "subscription": 17.0,
+        "currency": "EUR",
+        "subscriptionMissing": null,
+        "subscriptionPartial": false
+      },
+      "bySubscription": [
+        [
+          "ollama",
+          100.0
+        ]
+      ],
+      "sessions": 3
+    }
+  ],
+  "matrix": {
+    "orgs": [
+      "sam",
+      "acme",
+      "ledger-co",
+      "Unassigned"
+    ],
+    "subscriptions": [
+      "7c1e4b2a9d3f4e6ab8c52f0a1d7e9b34",
+      "2b7d9c1e5a4f4c3b9e8d7f6a5b4c3d2e",
+      "c0a1b2d3-e4f5-4a6b-8c7d-9e0f1a2b3c4d",
+      "0f3a6c2e-7b1d-4e9a-8c5f-2d4b6a8e0c13",
+      "ollama",
+      "sam@mail.example"
+    ],
+    "cells": [
+      [
+        145.9338201291037,
+        29.07692307692308,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        60.1773582772848,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        21.05079525551171,
+        4.899564799638275,
+        0.0,
+        2.123076923076923,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        17.0,
+        0.0
+      ]
+    ],
+    "rowTotals": [
+      {
+        "api": 411.87,
+        "apiCurrency": "EUR",
+        "apiMissing": null,
+        "apiPartial": false,
+        "subscription": 175.0107432060268,
+        "currency": "EUR",
+        "subscriptionMissing": null,
+        "subscriptionPartial": false
+      },
+      {
+        "api": 107.89999999999999,
+        "apiCurrency": "EUR",
+        "apiMissing": null,
+        "apiPartial": false,
+        "subscription": 60.1773582772848,
+        "currency": "EUR",
+        "subscriptionMissing": null,
+        "subscriptionPartial": false
+      },
+      {
+        "api": 96.25999999999999,
+        "apiCurrency": "EUR",
+        "apiMissing": null,
+        "apiPartial": false,
+        "subscription": 28.07343697822691,
+        "currency": "EUR",
+        "subscriptionMissing": null,
+        "subscriptionPartial": false
+      },
+      {
+        "api": 12.3,
+        "apiCurrency": "EUR",
+        "apiMissing": "no price for qwen-local",
+        "apiPartial": true,
+        "subscription": 17.0,
+        "currency": "EUR",
+        "subscriptionMissing": null,
+        "subscriptionPartial": false
+      }
+    ],
+    "columnTotals": [
+      {
+        "api": 378.87,
+        "apiCurrency": "EUR",
+        "apiMissing": null,
+        "apiPartial": false,
+        "subscription": 166.9846153846154,
+        "currency": "EUR",
+        "subscriptionMissing": null,
+        "subscriptionPartial": false
+      },
+      {
+        "api": 220.06,
+        "apiCurrency": "EUR",
+        "apiMissing": null,
+        "apiPartial": false,
+        "subscription": 94.15384615384615,
+        "currency": "EUR",
+        "subscriptionMissing": null,
+        "subscriptionPartial": false
+      },
+      {
+        "api": 0.0,
+        "apiCurrency": null,
+        "apiMissing": null,
+        "apiPartial": false,
+        "subscription": 0.0,
+        "currency": null,
+        "subscriptionMissing": null,
+        "subscriptionPartial": false
+      },
+      {
+        "api": 17.1,
+        "apiCurrency": "EUR",
+        "apiMissing": "no price for qwen-local",
+        "apiPartial": true,
+        "subscription": 2.123076923076923,
+        "currency": "EUR",
+        "subscriptionMissing": null,
+        "subscriptionPartial": false
+      },
+      {
+        "api": 12.3,
+        "apiCurrency": "EUR",
+        "apiMissing": null,
+        "apiPartial": false,
+        "subscription": 17.0,
+        "currency": "EUR",
+        "subscriptionMissing": null,
+        "subscriptionPartial": false
+      },
+      {
+        "api": 0.0,
+        "apiCurrency": null,
+        "apiMissing": null,
+        "apiPartial": false,
+        "subscription": 0.0,
+        "currency": null,
+        "subscriptionMissing": null,
+        "subscriptionPartial": false
+      }
+    ],
+    "total": {
+      "api": 628.3299999999999,
+      "apiCurrency": "EUR",
+      "apiMissing": "no price for qwen-local",
+      "apiPartial": true,
+      "subscription": 280.2615384615385,
+      "currency": "EUR",
+      "subscriptionMissing": null,
+      "subscriptionPartial": false
+    },
+    "sentences": [
+      "AC is acme's subscription. It covered 100 % of the work for acme.",
+      "The other way round: AC carried 34 EUR of work for sam and ledger-co."
+    ]
+  },
+  "total": {
+    "tokensOut": 32200002,
+    "used": 290.0315,
+    "api": {
+      "api": 641.7699999999999,
+      "apiCurrency": "EUR",
+      "apiMissing": null,
+      "apiPartial": false,
+      "subscription": 280.26153846153846,
+      "currency": "EUR",
+      "subscriptionMissing": "no account was in use at that time",
+      "subscriptionPartial": true
+    },
+    "sessions": 19
+  },
+  "outside": [
+    {
+      "kind": "notRecorded",
+      "subscription": "sam@mail.example",
+      "money": 6.85073076923077
+    },
+    {
+      "kind": "noRecord",
+      "subscription": "0f3a6c2e-7b1d-4e9a-8c5f-2d4b6a8e0c13",
+      "money": 2.9192307692307695
+    }
+  ],
+  "notes": {
+    "currency": "EUR",
+    "withoutPrice": [],
+    "neverRead": [
+      "c0a1b2d3-e4f5-4a6b-8c7d-9e0f1a2b3c4d"
+    ],
+    "unpricedModels": [
+      {
+        "model": "qwen-local",
+        "tokens": 2
+      }
+    ]
+  },
+  "usdRate": {
+    "value": 1.0,
+    "date": "2026-01-01",
+    "currency": "EUR",
+    "varies": false
+  }
+}

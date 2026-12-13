@@ -1,0 +1,352 @@
+{
+  "weeks": [
+    "2026-11-16T00:00:00Z"
+  ],
+  "runningWeek": "2026-11-16T00:00:00Z",
+  "rows": [
+    {
+      "id": "7c1e4b2a9d3f4e6ab8c52f0a1d7e9b34",
+      "company": "anthropic",
+      "plan": "Max",
+      "priceMonth": 180.0,
+      "planNote": null,
+      "money": {
+        "paid": 41.53846153846154,
+        "used": 12.461538461538462,
+        "expired": 0.0,
+        "open": 29.07692307692308,
+        "notRead": 0.0,
+        "extra": 0.0
+      },
+      "api": {
+        "api": 61.849999999999994,
+        "apiCurrency": "EUR",
+        "apiMissing": null,
+        "apiPartial": false,
+        "subscription": 12.461538461538463,
+        "currency": "EUR",
+        "subscriptionMissing": null,
+        "subscriptionPartial": false
+      },
+      "timesPaid": 1.4889814814814812,
+      "grid": [
+        {
+          "cell": {
+            "subscription": "7c1e4b2a9d3f4e6ab8c52f0a1d7e9b34",
+            "week": "2026-11-16T00:00:00Z",
+            "span": "week",
+            "state": "running",
+            "usedPercent": 30.0,
+            "extraPercent": 0.0,
+            "money": {
+              "paid": 41.53846153846154,
+              "used": 12.461538461538462,
+              "expired": 0.0,
+              "open": 29.07692307692308,
+              "notRead": 0.0,
+              "extra": 0.0
+            },
+            "moneyMissing": null,
+            "priceMonth": 180.0,
+            "windows": [
+              {
+                "end": "2026-11-23T17:00:00Z",
+                "used": 30.0,
+                "running": true,
+                "reset": false,
+                "plan": null
+              }
+            ],
+            "uncertain": false
+          }
+        }
+      ],
+      "now": {
+        "usedPercent": 30.0,
+        "resetsAt": "2026-11-23T17:00:00Z"
+      },
+      "notReadSince": null,
+      "fullWeek": null,
+      "fullWeekMissing": "not measured yet: no pair with priced work in this range"
+    },
+    {
+      "id": "2b7d9c1e5a4f4c3b9e8d7f6a5b4c3d2e",
+      "company": "anthropic",
+      "plan": "Team Premium",
+      "priceMonth": 140.0,
+      "planNote": null,
+      "money": {
+        "paid": 32.30769230769231,
+        "used": 12.923076923076923,
+        "expired": 0.0,
+        "open": 19.384615384615383,
+        "notRead": 0.0,
+        "extra": 0.0
+      },
+      "api": {
+        "api": 54.44,
+        "apiCurrency": "EUR",
+        "apiMissing": null,
+        "apiPartial": false,
+        "subscription": 12.923076923076923,
+        "currency": "EUR",
+        "subscriptionMissing": null,
+        "subscriptionPartial": false
+      },
+      "timesPaid": 1.6850476190476191,
+      "grid": [
+        {
+          "cell": {
+            "subscription": "2b7d9c1e5a4f4c3b9e8d7f6a5b4c3d2e",
+            "week": "2026-11-16T00:00:00Z",
+            "span": "week",
+            "state": "running",
+            "usedPercent": 40.0,
+            "extraPercent": 0.0,
+            "money": {
+              "paid": 32.30769230769231,
+              "used": 12.923076923076923,
+              "expired": 0.0,
+              "open": 19.384615384615383,
+              "notRead": 0.0,
+              "extra": 0.0
+            },
+            "moneyMissing": null,
+            "priceMonth": 140.0,
+            "windows": [
+              {
+                "end": "2026-11-23T02:00:00Z",
+                "used": 40.0,
+                "running": true,
+                "reset": false,
+                "plan": null
+              }
+            ],
+            "uncertain": false
+          }
+        }
+      ],
+      "now": {
+        "usedPercent": 40.0,
+        "resetsAt": "2026-11-23T02:00:00Z"
+      },
+      "notReadSince": null,
+      "fullWeek": null,
+      "fullWeekMissing": "not measured yet: no pair with priced work in this range"
+    },
+    {
+      "id": "c0a1b2d3-e4f5-4a6b-8c7d-9e0f1a2b3c4d",
+      "company": "anthropic",
+      "plan": "Ultra",
+      "priceMonth": 180.0,
+      "planNote": null,
+      "money": null,
+      "api": {
+        "api": 0.0,
+        "apiCurrency": "EUR",
+        "apiMissing": null,
+        "apiPartial": false,
+        "subscription": 0.0,
+        "currency": "EUR",
+        "subscriptionMissing": null,
+        "subscriptionPartial": false
+      },
+      "timesPaid": null,
+      "grid": [
+        "none"
+      ],
+      "now": null,
+      "notReadSince": null,
+      "fullWeek": null,
+      "fullWeekMissing": "not measured yet: no pair with priced work in this range"
+    },
+    {
+      "id": "0f3a6c2e-7b1d-4e9a-8c5f-2d4b6a8e0c13",
+      "company": "openai",
+      "plan": "Plus",
+      "priceMonth": 23.0,
+      "planNote": null,
+      "money": {
+        "paid": 5.3076923076923075,
+        "used": 0.0,
+        "expired": 0.0,
+        "open": 0.0,
+        "notRead": 5.3076923076923075,
+        "extra": 0.0
+      },
+      "api": {
+        "api": 0.0,
+        "apiCurrency": "EUR",
+        "apiMissing": null,
+        "apiPartial": false,
+        "subscription": 0.0,
+        "currency": "EUR",
+        "subscriptionMissing": null,
+        "subscriptionPartial": false
+      },
+      "timesPaid": 0.0,
+      "grid": [
+        {
+          "cell": {
+            "subscription": "0f3a6c2e-7b1d-4e9a-8c5f-2d4b6a8e0c13",
+            "week": "2026-11-16T00:00:00Z",
+            "span": "week",
+            "state": "notRead",
+            "usedPercent": null,
+            "extraPercent": 0.0,
+            "money": {
+              "paid": 5.3076923076923075,
+              "used": 0.0,
+              "expired": 0.0,
+              "open": 0.0,
+              "notRead": 5.3076923076923075,
+              "extra": 0.0
+            },
+            "moneyMissing": null,
+            "priceMonth": 23.0,
+            "windows": [],
+            "uncertain": false
+          }
+        }
+      ],
+      "now": null,
+      "notReadSince": "2026-11-16T05:58:00Z",
+      "fullWeek": null,
+      "fullWeekMissing": "not measured yet: no pair with priced work in this range"
+    },
+    {
+      "id": "ollama",
+      "company": "ollama",
+      "plan": "Pro",
+      "priceMonth": 20.0,
+      "planNote": null,
+      "money": null,
+      "api": {
+        "api": 0.0,
+        "apiCurrency": "EUR",
+        "apiMissing": null,
+        "apiPartial": false,
+        "subscription": 0.0,
+        "currency": "EUR",
+        "subscriptionMissing": null,
+        "subscriptionPartial": false
+      },
+      "timesPaid": null,
+      "grid": [
+        {
+          "month": {
+            "ends": "2026-12-10T22:00:00Z"
+          }
+        }
+      ],
+      "now": {
+        "usedPercent": 30.0,
+        "resetsAt": "2026-12-10T22:00:00Z"
+      },
+      "notReadSince": null,
+      "fullWeek": null,
+      "fullWeekMissing": "not measured yet: no pair with priced work in this range"
+    },
+    {
+      "id": "sam@mail.example",
+      "company": "google",
+      "plan": "Google AI Pro",
+      "priceMonth": 21.99,
+      "planNote": null,
+      "money": {
+        "paid": 5.0746153846153845,
+        "used": 1.014923076923077,
+        "expired": 0.0,
+        "open": 4.059692307692307,
+        "notRead": 0.0,
+        "extra": 0.0
+      },
+      "api": null,
+      "timesPaid": null,
+      "grid": [
+        {
+          "cell": {
+            "subscription": "sam@mail.example",
+            "week": "2026-11-16T00:00:00Z",
+            "span": "week",
+            "state": "running",
+            "usedPercent": 20.0,
+            "extraPercent": 0.0,
+            "money": {
+              "paid": 5.0746153846153845,
+              "used": 1.014923076923077,
+              "expired": 0.0,
+              "open": 4.059692307692307,
+              "notRead": 0.0,
+              "extra": 0.0
+            },
+            "moneyMissing": null,
+            "priceMonth": 21.99,
+            "windows": [
+              {
+                "end": "2026-11-23T06:00:00Z",
+                "used": 20.0,
+                "running": true,
+                "reset": false,
+                "plan": null
+              }
+            ],
+            "uncertain": false
+          }
+        }
+      ],
+      "now": {
+        "usedPercent": 20.0,
+        "resetsAt": "2026-11-23T06:00:00Z"
+      },
+      "notReadSince": null,
+      "fullWeek": null,
+      "fullWeekMissing": "seatswap does not record the work agy does"
+    }
+  ],
+  "unknown": {
+    "api": 13.44,
+    "apiCurrency": "EUR",
+    "apiMissing": null,
+    "apiPartial": false,
+    "subscription": null,
+    "currency": "EUR",
+    "subscriptionMissing": "no account was in use at that time",
+    "subscriptionPartial": false
+  },
+  "total": {
+    "priceMonth": 564.99,
+    "money": {
+      "paid": 84.22846153846153,
+      "used": 26.399538461538462,
+      "expired": 0.0,
+      "open": 52.521230769230776,
+      "notRead": 5.3076923076923075,
+      "extra": 0.0
+    },
+    "api": {
+      "api": 129.73,
+      "apiCurrency": "EUR",
+      "apiMissing": null,
+      "apiPartial": false,
+      "subscription": 25.384615384615387,
+      "currency": "EUR",
+      "subscriptionMissing": "no account was in use at that time",
+      "subscriptionPartial": true
+    },
+    "timesPaid": 1.5402157136725207
+  },
+  "notes": {
+    "currency": "EUR",
+    "withoutPrice": [],
+    "neverRead": [
+      "c0a1b2d3-e4f5-4a6b-8c7d-9e0f1a2b3c4d"
+    ],
+    "unpricedModels": [
+      {
+        "model": "qwen-local",
+        "tokens": 1
+      }
+    ]
+  }
+}
