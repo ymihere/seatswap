@@ -47,7 +47,8 @@ use seatswap_core::projects::{self, ProjectId};
 use seatswap_core::providers;
 #[cfg(feature = "gui")]
 use seatswap_core::stats::{
-    self, activity, forecast, overview, plans, projects as stats_projects, Ctx, Empty, Query,
+    self, activity, forecast, overview, projects as stats_projects, subscriptions, Ctx, Empty,
+    Query,
 };
 #[cfg(feature = "gui")]
 use seatswap_core::store::{
@@ -851,9 +852,9 @@ pub(crate) fn stats_subscriptions_at<Tz: TimeZone + Copy>(
     now: DateTime<Utc>,
     zone: Tz,
     query: &Query,
-) -> Result<Page<plans::SubscriptionsPage>, String> {
+) -> Result<Page<subscriptions::SubscriptionsPage>, String> {
     stats_page(parts, history, now, zone, query, |ctx| {
-        plans::subscriptions_page(ctx, query)
+        subscriptions::subscriptions_page(ctx, query)
     })
 }
 
@@ -1003,7 +1004,7 @@ pub(crate) async fn stats_project_detail(
 pub(crate) async fn stats_subscriptions(
     state: State<'_, super::GuiState>,
     query: Query,
-) -> Result<Page<plans::SubscriptionsPage>, String> {
+) -> Result<Page<subscriptions::SubscriptionsPage>, String> {
     stats_command(state, move |parts, history, now, offset| {
         stats_subscriptions_at(parts, history, now, offset, &query)
     })

@@ -1,22 +1,23 @@
-//! The Subscriptions page's periods and usage rows (spec §3.3, R6 of 1.3): the
-//! periods each Claude account's subscription ran, the one rule which period a
-//! price typed near a plan change belongs to, and the usage figures of one
-//! subscription. The page's figures themselves are in [`super::plans`];
-//! everything here only reads.
+//! The Subscriptions page (R13 Subscriptions, S-1): each subscription's money,
+//! API value, week-by-week grid, running status, plan history (`planNote`), and
+//! "One full week gives" estimate. Reads only from [`super::book::Book`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use serde::Serialize;
 
+use crate::api::LimitKind;
 use crate::history::{AccountRef, Event, EventKind, Hosted, Range, Sample, WindowRecord};
 use crate::live_sessions::Values;
-use crate::money::{Company, Missing, Valuer};
+use crate::money::{valued_kind, Company, PaidPeriod, Split, Valuer};
 
-use super::plans::{sum_opt, EnteredPrice, UsageRow};
+use super::book::{Book, Booked, Needs};
+use super::ledger::{Cell, Notes};
+pub use super::plans::FullWeek;
 use super::{
-    account_chosen, account_id, full_half, money_of, AccountWeek, Ctx, MonthValued, Query,
-    StatsError,
+    account_chosen, account_id, account_position, date_text, stored_account, stored_subscription,
+    week_start, Ctx, Query, StatsError,
 };
 
 /// A price typed at most this many minutes before a plan change belongs to the
@@ -25,9 +26,433 @@ use super::{
 /// few minutes with the old plan at the new price would be noise.
 pub(crate) const PRICE_BEFORE_PLAN_MIN: i64 = 15;
 
-/// Why a row has no figure yet: it has no finished period of the range.
-pub(crate) const NO_FINISHED_WEEK: &str = "no finished week yet in this range";
-pub(crate) const NO_FINISHED_MONTH: &str = "no finished month yet in this range";
+/// The Subscriptions page's answer for one range (R13 Subscriptions, S-1).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubscriptionsPage {
+    pub weeks: Vec<DateTime<Utc>>,
+    pub running_week: Option<DateTime<Utc>>,
+    pub rows: Vec<SubscriptionRow>,
+    /// Work with no known account (R6).
+    pub unknown: Values,
+    pub total: SubscriptionTotal,
+    pub notes: Notes,
+}
+
+/// One subscription row on Subscriptions (R13 Subscriptions, S-1).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubscriptionRow {
+    pub id: String,
+    pub company: Company,
+    pub plan: Option<String>,
+    pub price_month: Option<f64>,
+    /// e.g. `"Max 5x until 2 Dec"` when a plan changed inside the range.
+    pub plan_note: Option<String>,
+    pub money: Option<Split>,
+    /// `None` when the company's work is not recorded (Google).
+    pub api: Option<Values>,
+    pub times_paid: Option<f64>,
+    /// One entry per week in [`SubscriptionsPage::weeks`].
+    pub grid: Vec<GridCell>,
+    pub now: Option<RunningNow>,
+    pub not_read_since: Option<DateTime<Utc>>,
+    pub full_week: Option<FullWeek>,
+    pub full_week_missing: Option<String>,
+}
+
+/// Live status of a subscription's currently running window.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunningNow {
+    pub used_percent: f64,
+    pub resets_at: DateTime<Utc>,
+}
+
+/// One cell of the week-by-week grid (R13 Subscriptions, S-1).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum GridCell {
+    None,
+    Month { ends: DateTime<Utc> },
+    Cell(Cell),
+}
+
+/// The totals row of the Subscriptions page (S-1).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubscriptionTotal {
+    pub price_month: f64,
+    pub money: Split,
+    pub api: Values,
+    pub times_paid: Option<f64>,
+}
+
+/// The Subscriptions page's entry point, for the window command.
+pub fn subscriptions_page<Tz: TimeZone + Copy>(
+    ctx: &Ctx<Tz>,
+    q: &Query,
+) -> Result<SubscriptionsPage, StatsError> {
+    let book = Book::load(ctx, q, Needs::default())?;
+    subscriptions_from(&book)
+}
+
+#[cfg(test)]
+#[allow(dead_code)]
+pub(crate) fn subscriptions_in<Tz: TimeZone + Copy>(
+    ctx: &Ctx<Tz>,
+    range: &Range,
+    q: &Query,
+) -> Result<SubscriptionsPage, StatsError> {
+    let book = Book::load_in(ctx, range, q, Needs::default())?;
+    subscriptions_from(&book)
+}
+
+struct SubSubject {
+    account: AccountRef,
+    id: String,
+    company: Company,
+    stored: bool,
+}
+
+fn is_month_kind(kind: &LimitKind) -> bool {
+    matches!(kind, LimitKind::Other(name) if name == "monthly_credits")
+}
+
+fn compute_times_paid(api: &Values, money: Option<Split>, currency: Option<&str>) -> Option<f64> {
+    let paid = money?.paid;
+    if paid <= 0.0 || api.api_partial {
+        return None;
+    }
+    if api.api_currency.as_deref() != currency {
+        return None;
+    }
+    let api_amount = api.api?;
+    Some(api_amount / paid)
+}
+
+fn plan_note_for<Tz: TimeZone + Copy>(
+    periods: &[Period],
+    range: &Range,
+    zone: &Tz,
+) -> Option<String> {
+    let mut parts = Vec::new();
+    for pair in periods.windows(2) {
+        let (prev, next) = (&pair[0], &pair[1]);
+        let Some(end) = prev.to else {
+            continue;
+        };
+        if end < range.from || end >= range.to {
+            continue;
+        }
+        if prev.plan == next.plan {
+            continue;
+        }
+        if let Some(old_plan) = &prev.plan {
+            parts.push(format!("{old_plan} until {}", date_text(end, zone)));
+        }
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join(", "))
+    }
+}
+
+fn subscriptions_from<Tz: TimeZone + Copy>(
+    book: &Book<Tz>,
+) -> Result<SubscriptionsPage, StatsError> {
+    let ctx = &book.ctx;
+    let q = &book.query;
+    let weeks = book.weeks.clone();
+    let current_week = week_start(ctx.now, &ctx.zone);
+    let running_week = weeks.contains(&current_week).then_some(current_week);
+    let notes = book.notes();
+
+    let all_periods = book.valuer.periods();
+    let mut periods_by_account: BTreeMap<AccountRef, Vec<&PaidPeriod>> = BTreeMap::new();
+    for period in &all_periods {
+        periods_by_account
+            .entry(period.account.clone())
+            .or_default()
+            .push(period);
+    }
+
+    // Bucket in-range token records by account (or `None` for unknown account)
+    // before building subjects so an unstored/removed account with in-range
+    // work is still represented in `rows` and `sum(rows.api) + unknown.api == total.api`.
+    let mut records_by_account: BTreeMap<AccountRef, Vec<&Booked>> = BTreeMap::new();
+    let mut unknown_records: Vec<&Booked> = Vec::new();
+    for booked in &book.records {
+        if !booked.in_range {
+            continue;
+        }
+        match &booked.valued.account {
+            Some(account) => records_by_account
+                .entry(account.clone())
+                .or_default()
+                .push(booked),
+            None => unknown_records.push(booked),
+        }
+    }
+
+    // Build subjects: chosen stored accounts, chosen stored provider
+    // subscriptions, plus any removed/unstored subscription that has a cell in
+    // the ledger or in-range token records — ordered in chips' order.
+    let ledger_sub_ids: BTreeSet<String> = book.ledger.subscriptions().into_iter().collect();
+    let mut seen: BTreeSet<AccountRef> = BTreeSet::new();
+    let mut subjects: Vec<SubSubject> = Vec::new();
+    for account in ctx.accounts {
+        let reference = AccountRef::of(account);
+        if !account_chosen(ctx, q, Some(&reference)) {
+            continue;
+        }
+        if seen.insert(reference.clone()) {
+            subjects.push(SubSubject {
+                account: reference,
+                id: account.id.clone(),
+                company: Company::Anthropic,
+                stored: true,
+            });
+        }
+    }
+    for sub in ctx.provider_subscriptions {
+        if !account_chosen(ctx, q, Some(&sub.account)) {
+            continue;
+        }
+        if seen.insert(sub.account.clone()) {
+            subjects.push(SubSubject {
+                account: sub.account.clone(),
+                id: sub.account.acc.clone(),
+                company: Company::of_account(&sub.account),
+                stored: true,
+            });
+        }
+    }
+    for account in periods_by_account.keys() {
+        let id = account_id(ctx, account);
+        if !ledger_sub_ids.contains(&id) {
+            continue;
+        }
+        if seen.insert(account.clone()) {
+            subjects.push(SubSubject {
+                account: account.clone(),
+                id,
+                company: Company::of_account(account),
+                stored: false,
+            });
+        }
+    }
+    for account in records_by_account.keys() {
+        if seen.insert(account.clone()) {
+            subjects.push(SubSubject {
+                account: account.clone(),
+                id: account_id(ctx, account),
+                company: Company::of_account(account),
+                stored: false,
+            });
+        }
+    }
+    subjects.sort_by(|a, b| {
+        account_position(ctx, &a.id)
+            .cmp(&account_position(ctx, &b.id))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+
+    // Stretches & periods for all subjects (`planNote` and current plan),
+    // scanning history once.
+    let histories = account_histories_from(HistoryReads {
+        events: &book.events,
+        samples: &book.samples,
+        windows: &book.windows,
+    });
+    let mut sub_periods: BTreeMap<AccountRef, Vec<Period>> = BTreeMap::new();
+    for subject in &subjects {
+        if let Some(history) = histories.get(&subject.account) {
+            sub_periods.insert(
+                subject.account.clone(),
+                periods_of(ctx, &subject.account, history, &book.valuer)?,
+            );
+        }
+    }
+
+    // Full-week estimates from `plans::full_weeks`.
+    let full_weeks = super::plans::full_weeks(book);
+
+    // Latest valued reading time per account, for `not_read_since`, restricted
+    // to each company's own valued period kind (Ollama: monthly_credits;
+    // others: WeeklyAll) to match the ledger and running_window.
+    let mut last_read_by_account: BTreeMap<AccountRef, DateTime<Utc>> = BTreeMap::new();
+    for hosted in &book.windows {
+        let w = &hosted.record;
+        let want_month = Company::of_account(&w.account) == Company::Ollama;
+        if valued_kind(&w.account, &w.k, w.m.as_deref())
+            .is_some_and(|k| is_month_kind(&k) == want_month)
+        {
+            last_read_by_account
+                .entry(w.account.clone())
+                .and_modify(|at| *at = (*at).max(w.last_sample))
+                .or_insert(w.last_sample);
+        }
+    }
+    for hosted in &book.samples {
+        let s = &hosted.record;
+        let want_month = Company::of_account(&s.account) == Company::Ollama;
+        if s.l.iter().any(|l| {
+            valued_kind(&s.account, &l.k, l.m.as_deref())
+                .is_some_and(|k| is_month_kind(&k) == want_month)
+        }) {
+            last_read_by_account
+                .entry(s.account.clone())
+                .and_modify(|at| *at = (*at).max(s.t))
+                .or_insert(s.t);
+        }
+    }
+
+    let currency = ctx.settings.currency.as_deref();
+    let mut rows = Vec::with_capacity(subjects.len());
+    for subject in subjects {
+        let own_claude_periods: &[Period] =
+            sub_periods.get(&subject.account).map_or(&[], Vec::as_slice);
+        let plan = own_claude_periods
+            .iter()
+            .rev()
+            .find(|period| period.from <= ctx.now)
+            .and_then(|period| period.plan.clone())
+            .or_else(|| {
+                stored_account(ctx, &subject.account)
+                    .and_then(|a| a.plan.clone())
+                    .or_else(|| {
+                        stored_subscription(ctx, &subject.account).and_then(|s| s.plan.clone())
+                    })
+            })
+            .or_else(|| {
+                book.ledger
+                    .cells
+                    .iter()
+                    .rev()
+                    .find(|c| c.subscription == subject.id)
+                    .and_then(|c| c.windows.last().and_then(|w| w.plan.clone()))
+            });
+        let price_month = book.valuer.price_at(&subject.account, book.range.to).ok();
+        let plan_note = plan_note_for(own_claude_periods, &book.range, &ctx.zone);
+
+        let has_priced_cell = book
+            .ledger
+            .cells
+            .iter()
+            .any(|c| c.subscription == subject.id && c.money.is_some());
+        let money = has_priced_cell.then(|| book.ledger.of_subscription(&subject.id));
+
+        let (api, times_paid) = if subject.company.work_recorded() {
+            let recs = records_by_account
+                .get(&subject.account)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            let api_val = book.api_values(recs.iter().copied());
+            let tp = compute_times_paid(&api_val, money, currency);
+            (Some(api_val), tp)
+        } else {
+            (None, None)
+        };
+
+        let grid: Vec<GridCell> = weeks
+            .iter()
+            .map(|&week| {
+                if let Some(cell) = book.ledger.cell(&subject.id, week) {
+                    GridCell::Cell(cell.clone())
+                } else if let Some(mw) = book
+                    .ledger
+                    .month_weeks
+                    .iter()
+                    .find(|mw| mw.subscription == subject.id && mw.week == week)
+                {
+                    GridCell::Month { ends: mw.ends }
+                } else {
+                    GridCell::None
+                }
+            })
+            .collect();
+
+        // Running window right now vs `not_read_since`.
+        let is_month = subject.company == Company::Ollama;
+        let running_window = periods_by_account
+            .get(&subject.account)
+            .into_iter()
+            .flatten()
+            .filter(|period| is_month_kind(&period.kind) == is_month)
+            .flat_map(|period| period.windows.iter())
+            .filter(|w| w.running && w.end > ctx.now)
+            .max_by_key(|w| w.end);
+        let (now, not_read_since) = match running_window {
+            Some(w) => (
+                Some(RunningNow {
+                    used_percent: w.used,
+                    resets_at: w.end,
+                }),
+                None,
+            ),
+            None => {
+                let since = if subject.stored {
+                    last_read_by_account.get(&subject.account).copied()
+                } else {
+                    None
+                };
+                (None, since)
+            }
+        };
+
+        let (full_week, full_week_missing) = match full_weeks.get(&subject.account) {
+            Some(Ok(fw)) => (Some(fw.clone()), None),
+            Some(Err(reason)) => (None, Some(reason.clone())),
+            None => (None, Some("subscription is no longer stored".to_string())),
+        };
+
+        rows.push(SubscriptionRow {
+            id: subject.id,
+            company: subject.company,
+            plan,
+            price_month,
+            plan_note,
+            money,
+            api,
+            times_paid,
+            grid,
+            now,
+            not_read_since,
+            full_week,
+            full_week_missing,
+        });
+    }
+
+    let unknown = book.api_values(unknown_records);
+    let total_price_month = rows
+        .iter()
+        .filter_map(|row| row.price_month)
+        .fold(0.0, |sum, p| sum + p);
+    let total_money = book.ledger.total();
+    let total_api = book.figures(None).api;
+    let total_times_paid = compute_times_paid(&total_api, Some(total_money), currency);
+    let total = SubscriptionTotal {
+        price_month: total_price_month,
+        money: total_money,
+        api: total_api,
+        times_paid: total_times_paid,
+    };
+
+    Ok(SubscriptionsPage {
+        weeks,
+        running_week,
+        rows,
+        unknown,
+        total,
+        notes,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Stretches and periods (for planNote and plan history)
+// ---------------------------------------------------------------------------
 
 /// One period of one account's subscription: from its `AccountAdded` (or its
 /// first record) to its `AccountRemoved`, split at every plan change and at
@@ -46,8 +471,7 @@ pub struct Period {
     pub to: Option<DateTime<Utc>>,
 }
 
-/// The all-time history reads the periods are built from, so a page that also
-/// needs the events, samples and windows reads each file once.
+/// The history reads the periods are built from, shared from [`Book`].
 pub(crate) struct HistoryReads<'a> {
     pub events: &'a [Hosted<Event>],
     pub samples: &'a [Hosted<Sample>],
@@ -55,6 +479,7 @@ pub(crate) struct HistoryReads<'a> {
 }
 
 /// The periods of every chosen Claude account, from reads a caller already has.
+#[cfg(test)]
 pub(crate) fn periods_for_chosen_from<Tz: TimeZone + Copy>(
     ctx: &Ctx<Tz>,
     q: &Query,
@@ -78,297 +503,14 @@ pub(crate) fn periods_for_chosen_from<Tz: TimeZone + Copy>(
     Ok(periods)
 }
 
-/// The periods of every Claude account no longer stored that has a period
-/// overlapping `range` (deviation 5 of M-2's fix): it keeps its usage row and
-/// its money, and gets no plan row or figures.
-pub(crate) fn removed_periods<Tz: TimeZone + Copy>(
-    ctx: &Ctx<Tz>,
-    range: &Range,
-    q: &Query,
-    valuer: &Valuer,
-    reads: HistoryReads<'_>,
-) -> Result<BTreeMap<AccountRef, Vec<Period>>, StatsError> {
-    let histories = account_histories_from(reads);
-    let mut removed = BTreeMap::new();
-    for (reference, history) in &histories {
-        if super::stored_account(ctx, reference).is_some()
-            || Company::of_account(reference) != Company::Anthropic
-            || !account_chosen(ctx, q, Some(reference))
-        {
-            continue;
-        }
-        let periods = periods_of(ctx, reference, history, valuer)?;
-        if periods.iter().any(|period| period_overlaps(period, range)) {
-            removed.insert(reference.clone(), periods);
-        }
-    }
-    Ok(removed)
-}
-
-/// Whether a period overlaps `range`.
-fn period_overlaps(period: &Period, range: &Range) -> bool {
-    period.from < range.to && period.to.is_none_or(|to| to > range.from)
-}
-
-/// The periods of every chosen Claude account, reading the whole history here.
-/// The page uses [`periods_for_chosen_from`] so it can share the reads.
-#[cfg(test)]
-pub(crate) fn periods_for_chosen<Tz: TimeZone + Copy>(
-    ctx: &Ctx<Tz>,
-    q: &Query,
-    valuer: &Valuer,
-) -> Result<BTreeMap<AccountRef, Vec<Period>>, StatsError> {
-    let events = crate::stats::keep_warnings(ctx.warnings, || {
-        ctx.history
-            .read_claude::<Event>(&crate::history::Range::ALL, &crate::history::Hosts::All)
-    })?;
-    let samples = crate::stats::keep_warnings(ctx.warnings, || {
-        ctx.history
-            .read_claude::<Sample>(&crate::history::Range::ALL, &crate::history::Hosts::All)
-    })?;
-    let windows = crate::stats::keep_warnings(ctx.warnings, || {
-        ctx.history
-            .finished_claude_windows(&crate::history::Range::ALL, &crate::history::Hosts::All)
-    })?;
-    periods_for_chosen_from(
-        ctx,
-        q,
-        valuer,
-        HistoryReads {
-            events: &events.records,
-            samples: &samples.records,
-            windows: &windows.records,
-        },
-    )
-}
-
-/// What one usage row is built from: the period values of a subscription, its
-/// weeks or month, and the stored price it may have been entered in.
-pub(crate) struct UsageInput<'a> {
-    pub id: String,
-    pub plan: Option<String>,
-    pub since: Option<DateTime<Utc>>,
-    pub price: Option<f64>,
-    pub price_missing: Option<String>,
-    pub stored_price: Option<(f64, Option<String>)>,
-    pub currency: Option<&'a str>,
-    pub weeks: &'a [&'a AccountWeek],
-    pub months: &'a [MonthValued],
-    pub values: Values,
-    /// Whether this subscription counts per month (Ollama) rather than per week.
-    pub ollama: bool,
-    /// The page's now, for counting only its finished months.
-    pub now: DateTime<Utc>,
-    /// Its finished weeks or months in the range; `0` means the row has no
-    /// figure and says why.
-    pub finished_periods: u32,
-}
-
-/// One subscription's usage row (decision 9 of M-2): the existing per-period
-/// values of the account weeks or Ollama months, and the stored price's own
-/// currency when it differs from the display currency.
-pub(crate) fn usage_row(input: UsageInput<'_>) -> Result<(UsageRow, Option<f64>), StatsError> {
-    let entered = input.stored_price.and_then(|(amount, currency)| {
-        if currency.as_deref() == input.currency {
-            None
-        } else {
-            Some(EnteredPrice { amount, currency })
-        }
-    });
-    if input.finished_periods == 0 {
-        // No finished week (Ollama: month) of the range: the row has no figure
-        // at all, and says why. A share of a period that still runs is not a
-        // figure of the range, and a sum over no finished period is not 0
-        // (decision 1 of M-2's fix 2).
-        let row = UsageRow {
-            id: input.id,
-            plan: input.plan,
-            since: input.since,
-            price_month: input.price,
-            entered,
-            used_percent: None,
-            expired: None,
-            api: None,
-            times_paid: None,
-            missing: Some(if input.ollama {
-                NO_FINISHED_MONTH.to_string()
-            } else {
-                NO_FINISHED_WEEK.to_string()
-            }),
-        };
-        return Ok((row, None));
-    }
-
-    let used_percent = if input.ollama {
-        // A running month's share is not a figure of the range: the row's use
-        // counts its finished months only, as its money and API value do
-        // (fix 1 of the final review).
-        mean(
-            input
-                .months
-                .iter()
-                .filter(|month| month.end <= input.now)
-                .map(|month| month.used_percent),
-        )
-    } else {
-        mean(input.weeks.iter().map(|week| week.used))
-    };
-
-    let (expired, paid) = if input.ollama {
-        let expired = sum_opt(input.months.iter().map(|month| month.expired));
-        let finished = input
-            .months
-            .iter()
-            .filter(|month| month.end <= input.now)
-            .count() as f64;
-        let paid = input.price.map(|price| price * finished);
-        (expired, paid)
-    } else {
-        let mut expired = None;
-        let mut paid = Some(0.0);
-        for week in input.weeks {
-            match money_of(week)? {
-                Some(money) => {
-                    *expired.get_or_insert(0.0) += money.expired;
-                    if let Some(paid) = &mut paid {
-                        *paid += money.paid;
-                    }
-                }
-                None => paid = None,
-            }
-        }
-        (expired, paid)
-    };
-
-    let (api, api_missing) = api_of(&input.values, input.currency);
-    let weeks = input.weeks.len() as u32;
-    let (times_paid, times_paid_missing) = if input.ollama {
-        match (api, paid) {
-            (Some(api), Some(paid)) if paid > 0.0 => (Some(api / paid), None),
-            (None, _) => (None, api_missing.clone()),
-            (Some(_), Some(_)) => (
-                None,
-                Some("the paid money of its months is zero".to_string()),
-            ),
-            (Some(_), None) => (None, Some("a month of it has no price".to_string())),
-        }
-    } else {
-        times_paid_of(&input.values, paid, input.currency, weeks)
-    };
-
-    let missing = if input.price.is_none() {
-        input
-            .price_missing
-            .or_else(|| Some(Missing::NoAccountPrice.to_string()))
-    } else if api.is_none() {
-        api_missing
-    } else {
-        times_paid_missing
-    };
-
-    let row = UsageRow {
-        id: input.id,
-        plan: input.plan,
-        since: input.since,
-        price_month: input.price,
-        entered,
-        used_percent,
-        expired,
-        api,
-        times_paid,
-        missing,
-    };
-    Ok((row, paid))
-}
-
-/// The mean of a non-empty list; `None` when it is empty.
-fn mean(values: impl Iterator<Item = f64>) -> Option<f64> {
-    let mut sum = 0.0;
-    let mut count = 0usize;
-    for value in values {
-        sum += value;
-        count += 1;
-    }
-    (count > 0).then(|| sum / count as f64)
-}
-
-/// The API value in the page's currency, with the reason when it is in another
-/// one or has none. A partial API half is a lower bound, so the row has no API
-/// amount and no ratio divides it: it is `None` with the half's reason (R3).
-fn api_of(values: &Values, currency: Option<&str>) -> (Option<f64>, Option<String>) {
-    let (api, reason) = full_half(
-        values.api,
-        values.api_partial,
-        values.api_missing.as_deref(),
-    );
-    let Some(api) = api else {
-        return (None, reason);
-    };
-    match values.api_currency.as_deref() {
-        Some(api_currency) if Some(api_currency) == currency => (Some(api), None),
-        Some(api_currency) => (
-            None,
-            Some(format!(
-                "the API value is in {api_currency}, not in the settings' currency {}",
-                currency.unwrap_or("(none set)")
-            )),
-        ),
-        None => (
-            None,
-            values
-                .api_missing
-                .clone()
-                .or_else(|| Some("the API value has no currency".to_string())),
-        ),
-    }
-}
-
-/// The API value over the paid money of the same finished weeks, with the
-/// reason when it cannot be a ratio in the settings' currency. A share, ratio
-/// or percent is computed only from halves that are not partial (R3): a
-/// partial API half is no ratio, and its reason is the row's.
-fn times_paid_of(
-    values: &Values,
-    paid: Option<f64>,
-    currency: Option<&str>,
-    weeks: u32,
-) -> (Option<f64>, Option<String>) {
-    if weeks == 0 {
-        return (
-            None,
-            Some("no finished weekly window in the range".to_string()),
-        );
-    }
-    let (api, api_missing) = api_of(values, currency);
-    let Some(api) = api else {
-        return (None, api_missing);
-    };
-    let Some(paid) = paid else {
-        return (
-            None,
-            Some("one of its finished weeks has no price".to_string()),
-        );
-    };
-    if paid <= 0.0 {
-        return (
-            None,
-            Some("the paid money of its finished weeks is zero".to_string()),
-        );
-    }
-    (Some(api / paid), None)
-}
-
 /// Everything the history says about one account's existence and changes.
 #[derive(Debug, Default)]
 struct AccountHistory {
-    /// The earliest sample, window or event that names the account.
     first_record: Option<DateTime<Utc>>,
     added: Vec<DateTime<Utc>>,
     removed: Vec<DateTime<Utc>>,
-    /// Every `PriceChanged` time, oldest first.
     price_changes: Vec<DateTime<Utc>>,
     plan_changes: Vec<(DateTime<Utc>, Option<String>, Option<String>)>,
-    /// The plan of the account's latest window record, by end.
     latest_window: Option<(DateTime<Utc>, Option<String>)>,
 }
 
@@ -384,15 +526,10 @@ impl AccountHistory {
     }
 }
 
-/// The events, samples and windows of the given reads, per account, for the
-/// periods and their plans.
 fn account_histories_from(reads: HistoryReads<'_>) -> BTreeMap<AccountRef, AccountHistory> {
     let mut histories: BTreeMap<AccountRef, AccountHistory> = BTreeMap::new();
     for hosted in reads.windows {
         let record = &hosted.record;
-        if Company::of_account(&record.account) != Company::Anthropic {
-            continue;
-        }
         let entry = histories.entry(record.account.clone()).or_default();
         entry.see(record.weekly_start());
         if entry
@@ -404,9 +541,6 @@ fn account_histories_from(reads: HistoryReads<'_>) -> BTreeMap<AccountRef, Accou
         }
     }
     for hosted in reads.samples {
-        if Company::of_account(&hosted.record.account) != Company::Anthropic {
-            continue;
-        }
         histories
             .entry(hosted.record.account.clone())
             .or_default()
@@ -415,9 +549,6 @@ fn account_histories_from(reads: HistoryReads<'_>) -> BTreeMap<AccountRef, Accou
     for hosted in reads.events {
         let at = hosted.record.t;
         for account in hosted.record.kind.accounts() {
-            if Company::of_account(account) != Company::Anthropic {
-                continue;
-            }
             let entry = histories.entry(account.clone()).or_default();
             entry.see(at);
             match &hosted.record.kind {
@@ -443,8 +574,6 @@ fn account_histories_from(reads: HistoryReads<'_>) -> BTreeMap<AccountRef, Accou
     histories
 }
 
-/// Every period of one account, over the whole history: a row's `since` comes
-/// from the first.
 fn periods_of<Tz: TimeZone + Copy>(
     ctx: &Ctx<Tz>,
     reference: &AccountRef,
@@ -466,8 +595,6 @@ fn periods_of<Tz: TimeZone + Copy>(
                 from: part.from,
                 to: part.to,
             };
-            // Two adjacent periods with the same plan and price are one
-            // period: a price entered again unchanged starts nothing new.
             match stretch.last_mut() {
                 Some(last)
                     if last.to == Some(period.from)
@@ -485,9 +612,6 @@ fn periods_of<Tz: TimeZone + Copy>(
     Ok(periods)
 }
 
-/// The stretches an account existed: from each `AccountAdded` (or its first
-/// record without one) to its `AccountRemoved`; a later `AccountAdded` ends the
-/// previous stretch and starts a new one.
 fn segments(history: &AccountHistory) -> Vec<(DateTime<Utc>, Option<DateTime<Utc>>)> {
     if history.added.is_empty() {
         let Some(start) = history.first_record else {
@@ -520,7 +644,6 @@ fn segments(history: &AccountHistory) -> Vec<(DateTime<Utc>, Option<DateTime<Utc
     segments
 }
 
-/// One part of a stretch: its span and the time its price is read at.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Part {
     from: DateTime<Utc>,
@@ -528,15 +651,6 @@ struct Part {
     price_at: DateTime<Utc>,
 }
 
-/// A stretch split at its plan changes and price changes. The stretch's start
-/// (an `AccountAdded`, or the first record) and each plan change start a plan
-/// whose price is not known yet, unless a price was set at that very moment:
-/// the first price set later during that plan is its price from its start —
-/// the price was unknown, not different. So a price typed in a few minutes
-/// after an account was added or its plan changed makes no period of a few
-/// minutes. A price typed at most [`PRICE_BEFORE_PLAN_MIN`] before a plan
-/// change belongs to the new plan (R7, documented rule): it makes no part of
-/// the old plan at the new price.
 fn split_at_changes(
     history: &AccountHistory,
     start: DateTime<Utc>,
@@ -556,9 +670,6 @@ fn split_at_changes(
     plan_starts.sort_by_key(|(at, _)| *at);
     plan_starts.dedup_by_key(|(at, _)| *at);
 
-    // The price a plan change takes from just before it: the newest price
-    // typed in the [`PRICE_BEFORE_PLAN_MIN`] minutes before the change, but
-    // after the previous plan's start.
     let carried: Vec<Option<DateTime<Utc>>> = plan_starts
         .iter()
         .enumerate()
@@ -608,8 +719,6 @@ fn split_at_changes(
             from = *cut;
             price_at = *cut;
         }
-        // The old plan's last part must not read the price the next plan takes:
-        // read the price just before that change instead.
         let price_at = match next_carried {
             Some(carried_at) if prices.last().is_none_or(|last| *last < carried_at) => {
                 carried_at - Duration::nanoseconds(1)
@@ -625,9 +734,6 @@ fn split_at_changes(
     parts
 }
 
-/// The plan at `at`: the last `PlanChanged.to` at or before it; before the first
-/// change that change's `from`; without any change the stored account's plan,
-/// and for an account no longer stored the plan of its latest window record.
 fn plan_at<Tz: TimeZone + Copy>(
     ctx: &Ctx<Tz>,
     reference: &AccountRef,
@@ -646,7 +752,9 @@ fn plan_at<Tz: TimeZone + Copy>(
     }
     match super::stored_account(ctx, reference) {
         Some(account) => account.plan.clone(),
-        None => history.latest_window_plan(),
+        None => super::stored_subscription(ctx, reference)
+            .and_then(|sub| sub.plan.clone())
+            .or_else(|| history.latest_window_plan()),
     }
 }
 
@@ -654,82 +762,105 @@ fn plan_at<Tz: TimeZone + Copy>(
 mod tests {
     use super::*;
 
-    use crate::history::{EventKind, Range};
-    use crate::money::Valuer;
-    use crate::stats::tests::{all, tiny, utc};
+    use crate::api::LimitKind;
+    use crate::history::{EventKind, LimitSample, Sample, Source, TokenRecord, WindowRecord};
+    use crate::project::ProjectKey;
+    use crate::stats::overview::overview;
+    use crate::stats::tests::{all, google_ref, provider_subscription, tiny, utc};
+    use crate::stats::RangeKey;
 
-    /// The plan's range: 2 Nov .. 16 Nov.
-    fn two_weeks() -> Range {
-        Range {
-            from: utc("2026-11-02T00:00:00Z"),
-            to: utc("2026-11-16T00:00:00Z"),
+    fn close(a: f64, b: f64) -> bool {
+        (a - b).abs() < 0.005
+    }
+
+    fn oa_ref() -> AccountRef {
+        AccountRef {
+            acc: "oa-sub".to_string(),
+            org: crate::providers::CODEX_ORG.to_string(),
         }
     }
 
-    /// The fixture's history with LB added, three price changes and one plan
-    /// change: 20 EUR from the add, 100 EUR typed five minutes before the
-    /// plan change, and the plan change ten minutes later.
-    fn plan_change_history() -> crate::stats::fixture::Tiny {
-        let tiny = tiny();
-        tiny.history
-            .append(&Event {
-                t: utc("2026-11-02T06:33:00Z"),
-                kind: EventKind::AccountAdded {
-                    account: tiny.lb_ref(),
-                    plan: None,
-                },
-            })
-            .expect("the add");
-        tiny.history
-            .append(&Event {
-                t: utc("2026-11-02T06:36:00Z"),
-                kind: EventKind::PriceChanged {
-                    account: tiny.lb_ref(),
-                    amount: Some(20.0),
-                    currency: Some("EUR".to_string()),
-                },
-            })
-            .expect("the first price");
-        tiny.history
-            .append(&Event {
-                t: utc("2026-11-09T05:34:00Z"),
-                kind: EventKind::PriceChanged {
-                    account: tiny.lb_ref(),
-                    amount: Some(100.0),
-                    currency: Some("EUR".to_string()),
-                },
-            })
-            .expect("the new price");
-        tiny.history
-            .append(&Event {
-                t: utc("2026-11-09T05:39:00Z"),
-                kind: EventKind::PlanChanged {
-                    account: tiny.lb_ref(),
-                    from: Some("Pro".to_string()),
-                    to: Some("Max".to_string()),
-                },
-            })
-            .expect("the plan change");
-        tiny
+    fn ol_ref() -> AccountRef {
+        AccountRef {
+            acc: crate::providers::OLLAMA_ORG.to_string(),
+            org: crate::providers::OLLAMA_ORG.to_string(),
+        }
+    }
+
+    fn weekly(
+        account: &AccountRef,
+        start: &str,
+        end: &str,
+        final_percent: f64,
+        plan: &str,
+    ) -> WindowRecord {
+        WindowRecord {
+            account: account.clone(),
+            k: LimitKind::WeeklyAll,
+            m: None,
+            start: Some(utc(start)),
+            end: utc(end),
+            final_percent,
+            lost: Some((100.0 - final_percent).max(0.0)),
+            last_sample: utc(end) - Duration::minutes(5),
+            plan: Some(plan.to_string()),
+            uncertain: false,
+            reset: false,
+            from: None,
+        }
     }
 
     #[test]
     fn a_price_typed_just_before_a_plan_change_belongs_to_the_new_plan() {
-        let tiny = plan_change_history();
+        let tiny = tiny();
+        tiny.history
+            .append_many(&[
+                Event {
+                    t: utc("2026-11-02T06:33:00Z"),
+                    kind: EventKind::AccountAdded {
+                        account: tiny.lb_ref(),
+                        plan: None,
+                    },
+                },
+                Event {
+                    t: utc("2026-11-02T06:36:00Z"),
+                    kind: EventKind::PriceChanged {
+                        account: tiny.lb_ref(),
+                        amount: Some(20.0),
+                        currency: Some("EUR".to_string()),
+                    },
+                },
+                Event {
+                    t: utc("2026-11-09T05:34:00Z"),
+                    kind: EventKind::PriceChanged {
+                        account: tiny.lb_ref(),
+                        amount: Some(100.0),
+                        currency: Some("EUR".to_string()),
+                    },
+                },
+                Event {
+                    t: utc("2026-11-09T05:39:00Z"),
+                    kind: EventKind::PlanChanged {
+                        account: tiny.lb_ref(),
+                        from: Some("Pro".to_string()),
+                        to: Some("Max".to_string()),
+                    },
+                },
+            ])
+            .unwrap();
         let ctx_tiny = tiny.ctx();
-        let valuer = Valuer::build(
-            ctx_tiny.history,
-            &two_weeks(),
-            ctx_tiny.prices,
-            ctx_tiny.fx,
-            ctx_tiny.settings,
-            ctx_tiny.accounts,
-            ctx_tiny.provider_subscriptions,
-            ctx_tiny.warnings,
-            &ctx_tiny.zone,
+        let book = Book::load(&ctx_tiny, &all(), Needs::default()).unwrap();
+        let periods = periods_for_chosen_from(
+            &ctx_tiny,
+            &all(),
+            &book.valuer,
+            HistoryReads {
+                events: &book.events,
+                samples: &book.samples,
+                windows: &book.windows,
+            },
         )
-        .expect("the valuer");
-        let periods = periods_for_chosen(&ctx_tiny, &all(), &valuer).expect("the periods");
+        .unwrap();
         let lb = periods.get(&tiny.lb_ref()).expect("LB's periods");
         assert_eq!(lb.len(), 2, "{lb:?}");
         assert_eq!(lb[0].plan.as_deref(), Some("Pro"));
@@ -741,31 +872,367 @@ mod tests {
         assert_eq!(lb[1].price, Some(100.0));
     }
 
-    /// A partial API half is an amount with a known lower bound, never a figure
-    /// a ratio can divide: the row's API value and its times paid are unknown
-    /// with the half's reason (R3).
     #[test]
-    fn a_partial_api_value_is_no_api_value_and_no_ratio() {
-        let values = Values {
-            api: Some(9.0),
-            api_currency: Some("EUR".to_string()),
-            api_missing: Some("no price for claude-x".to_string()),
-            api_partial: true,
-            subscription: None,
-            currency: Some("EUR".to_string()),
-            subscription_missing: Some("no price for claude-x".to_string()),
-            subscription_partial: false,
+    fn the_subscription_rows_add_up_to_the_overview_total() {
+        let mut tiny = tiny();
+        let oa = oa_ref();
+        let ol = ol_ref();
+        let go = google_ref();
+        tiny.provider_subscriptions
+            .push(provider_subscription(&oa, "OA", Some(20.0)));
+        tiny.provider_subscriptions
+            .push(provider_subscription(&ol, "OL", Some(20.0)));
+        // Unpriced subscription in the same history (must not break sums).
+        tiny.provider_subscriptions
+            .push(provider_subscription(&go, "GO", None));
+        tiny.history
+            .append(&Event {
+                t: utc("2026-11-10T09:00:00Z"),
+                kind: EventKind::PlanChanged {
+                    account: tiny.ac_ref(),
+                    from: Some("Team Premium".to_string()),
+                    to: Some("Max 5x".to_string()),
+                },
+            })
+            .unwrap();
+        tiny.history
+            .append_many(&[
+                weekly(
+                    &oa,
+                    "2026-11-02T06:00:00Z",
+                    "2026-11-09T06:00:00Z",
+                    45.0,
+                    "Plus",
+                ),
+                weekly(
+                    &go,
+                    "2026-11-02T06:00:00Z",
+                    "2026-11-09T06:00:00Z",
+                    30.0,
+                    "AI Pro",
+                ),
+                WindowRecord {
+                    account: ol.clone(),
+                    k: LimitKind::Other("monthly_credits".to_string()),
+                    m: None,
+                    start: None,
+                    end: utc("2026-11-10T22:07:00Z"),
+                    final_percent: 60.0,
+                    lost: None,
+                    last_sample: utc("2026-11-10T22:02:00Z"),
+                    plan: Some("Pro".to_string()),
+                    uncertain: false,
+                    reset: false,
+                    from: None,
+                },
+            ])
+            .unwrap();
+        let q = Query {
+            range: RangeKey::Weeks5,
+            accounts: Vec::new(),
+            host: None,
         };
+        let ov = overview(&tiny.ctx(), &q).unwrap();
+        let sub = subscriptions_page(&tiny.ctx(), &q).unwrap();
 
-        assert_eq!(
-            api_of(&values, Some("EUR")),
-            (None, Some("no price for claude-x".to_string())),
-            "a partial API half is no amount the row can show"
+        let mut sum = Split::default();
+        for row in &sub.rows {
+            if let Some(m) = row.money {
+                assert!(
+                    close(m.paid, m.used + m.expired + m.open + m.not_read),
+                    "row {} paid != used + expired + open + not_read: {m:?}",
+                    row.id
+                );
+                sum += m;
+            }
+        }
+        let go_row = sub.rows.iter().find(|r| r.id == go.acc).unwrap();
+        assert_eq!(go_row.money, None);
+        assert_eq!(go_row.price_month, None);
+
+        assert!(close(sum.paid, ov.total.money.paid));
+        assert!(close(sum.used, ov.total.money.used));
+        assert!(close(sum.expired, ov.total.money.expired));
+        assert!(close(sum.open, ov.total.money.open));
+        assert!(close(sum.not_read, ov.total.money.not_read));
+        assert!(close(sum.extra, ov.total.money.extra));
+        assert!(close(sub.total.money.paid, ov.total.money.paid));
+        assert!(close(sub.total.money.used, ov.total.money.used));
+        assert!(close(sub.total.money.expired, ov.total.money.expired));
+        assert!(close(sub.total.money.open, ov.total.money.open));
+        assert!(close(sub.total.money.not_read, ov.total.money.not_read));
+        assert!(close(sub.total.money.extra, ov.total.money.extra));
+        assert_eq!(sub.total.api, ov.total.api);
+    }
+
+    #[test]
+    fn a_rows_grid_has_one_entry_per_week() {
+        let mut tiny = tiny();
+        let ol = ol_ref();
+        tiny.provider_subscriptions
+            .push(provider_subscription(&ol, "OL", Some(20.0)));
+        tiny.history
+            .append(&WindowRecord {
+                account: ol.clone(),
+                k: LimitKind::Other("monthly_credits".to_string()),
+                m: None,
+                start: None,
+                end: utc("2026-11-10T22:07:00Z"),
+                final_percent: 60.0,
+                lost: None,
+                last_sample: utc("2026-11-10T22:02:00Z"),
+                plan: Some("Pro".to_string()),
+                uncertain: false,
+                reset: false,
+                from: None,
+            })
+            .unwrap();
+        let q = Query {
+            range: RangeKey::Weeks5,
+            accounts: Vec::new(),
+            host: None,
+        };
+        let page = subscriptions_page(&tiny.ctx(), &q).unwrap();
+        assert_eq!(page.weeks.len(), 5);
+        for row in &page.rows {
+            assert_eq!(row.grid.len(), page.weeks.len());
+        }
+        let lb = page.rows.iter().find(|r| r.id == tiny.lb().id).unwrap();
+        assert_eq!(lb.grid[0], GridCell::None);
+        assert_eq!(lb.grid[1], GridCell::None);
+        assert!(matches!(lb.grid[2], GridCell::Cell(_)));
+
+        let ol_row = page.rows.iter().find(|r| r.id == ol.acc).unwrap();
+        assert!(matches!(ol_row.grid[0], GridCell::Month { .. }));
+        assert!(matches!(ol_row.grid[1], GridCell::Month { .. }));
+        assert!(matches!(ol_row.grid[2], GridCell::Month { .. }));
+        assert!(matches!(ol_row.grid[3], GridCell::Cell(_)));
+        assert_eq!(ol_row.grid[4], GridCell::None);
+    }
+
+    #[test]
+    fn times_paid_is_api_value_over_paid() {
+        let mut tiny = tiny();
+        let go = google_ref();
+        tiny.provider_subscriptions
+            .push(provider_subscription(&go, "GO", Some(20.0)));
+        tiny.history
+            .append(&WindowRecord {
+                account: go.clone(),
+                k: LimitKind::WeeklyScoped,
+                m: Some(crate::providers::google::GEMINI.to_string()),
+                start: Some(utc("2026-11-02T06:00:00Z")),
+                end: utc("2026-11-09T06:00:00Z"),
+                final_percent: 50.0,
+                lost: Some(50.0),
+                last_sample: utc("2026-11-09T05:55:00Z"),
+                plan: Some("AI Pro".to_string()),
+                uncertain: false,
+                reset: false,
+                from: None,
+            })
+            .unwrap();
+        tiny.accounts[1].price = None;
+        tiny.accounts[1].price_currency = None;
+
+        let q = Query {
+            range: RangeKey::Weeks5,
+            accounts: Vec::new(),
+            host: None,
+        };
+        let page = subscriptions_page(&tiny.ctx(), &q).unwrap();
+
+        let lb = page.rows.iter().find(|r| r.id == tiny.lb().id).unwrap();
+        let lb_paid = lb.money.expect("LB paid").paid;
+        let lb_api = lb.api.as_ref().expect("LB api").api.expect("LB api num");
+        let lb_times = lb.times_paid.expect("LB times_paid");
+        assert!(close(lb_times, lb_api / lb_paid));
+
+        let ac = page.rows.iter().find(|r| r.id == tiny.ac().id).unwrap();
+        assert_eq!(ac.money, None);
+        assert_eq!(ac.times_paid, None);
+
+        let go_row = page.rows.iter().find(|r| r.id == go.acc).unwrap();
+        assert_eq!(go_row.api, None);
+        assert_eq!(go_row.times_paid, None);
+    }
+
+    #[test]
+    fn work_without_a_known_account_is_its_own_figure() {
+        let tiny = tiny();
+        tiny.history
+            .append(&TokenRecord {
+                t: utc("2026-10-28T10:00:00Z"),
+                minutes: 5,
+                session: "orphan-session".to_string(),
+                project: ProjectKey::Repo("github.com/sam/atlas".to_string()),
+                cwd: "/home/sam/projects/atlas".to_string(),
+                model: "claude-opus-5-5".to_string(),
+                input: 0,
+                out: 100_000,
+                cw: 0,
+                cr: 0,
+                answers: 1,
+                agent_answers: 0,
+            })
+            .unwrap();
+        let q = Query {
+            range: RangeKey::Weeks5,
+            accounts: Vec::new(),
+            host: None,
+        };
+        let page = subscriptions_page(&tiny.ctx(), &q).unwrap();
+        let unknown_api = page.unknown.api.expect("unknown work has API value");
+        assert!(unknown_api > 0.0, "unknown_api = {unknown_api}");
+        let rows_api: f64 = page
+            .rows
+            .iter()
+            .filter_map(|r| r.api.as_ref().and_then(|v| v.api))
+            .sum();
+        assert!(close(
+            rows_api + unknown_api,
+            page.total.api.api.expect("total api")
+        ));
+    }
+
+    #[test]
+    fn a_subscription_not_read_now_says_since_when() {
+        let mut tiny = tiny();
+        let oa = oa_ref();
+        tiny.provider_subscriptions
+            .push(provider_subscription(&oa, "OA", Some(20.0)));
+        tiny.history
+            .append(&weekly(
+                &oa,
+                "2026-11-02T06:00:00Z",
+                "2026-11-09T06:00:00Z",
+                45.0,
+                "Plus",
+            ))
+            .unwrap();
+        let q = Query {
+            range: RangeKey::Weeks5,
+            accounts: Vec::new(),
+            host: None,
+        };
+        let page = subscriptions_page(&tiny.ctx(), &q).unwrap();
+        let oa_row = page.rows.iter().find(|r| r.id == oa.acc).unwrap();
+        assert_eq!(oa_row.now, None);
+        assert_eq!(oa_row.not_read_since, Some(utc("2026-11-09T05:55:00Z")));
+
+        let lb_row = page.rows.iter().find(|r| r.id == tiny.lb().id).unwrap();
+        assert!(lb_row.now.is_some());
+        assert_eq!(lb_row.not_read_since, None);
+    }
+
+    #[test]
+    fn the_full_week_line_names_tokens_of_all_kinds_and_its_hours() {
+        let mut tiny = tiny();
+        // Give AC a plan with a capacity prior ("Pro") but no measured pairs:
+        // it must report `full_week_missing`, never a prior-only estimate with 0 h.
+        tiny.accounts[1].plan = Some("Pro".to_string());
+        let oa = oa_ref();
+        tiny.provider_subscriptions
+            .push(provider_subscription(&oa, "OA", Some(20.0)));
+        tiny.history
+            .append(&crate::history::TokenRecord {
+                t: utc("2026-11-03T11:00:00Z"),
+                minutes: 60,
+                session: "s1".to_string(),
+                cwd: "/home/sam/projects/atlas/engine".to_string(),
+                project: crate::project::ProjectKey::Repo("github.com/sam/atlas".to_string()),
+                model: "claude-opus-5-5".to_string(),
+                input: 0,
+                out: 4_000_000,
+                cw: 0,
+                cr: 10_000_000,
+                answers: 1,
+                agent_answers: 0,
+            })
+            .unwrap();
+        tiny.history
+            .append_many(&[
+                Sample {
+                    t: utc("2026-11-03T08:50:00Z"),
+                    account: tiny.lb_ref(),
+                    src: Source::Poll,
+                    l: vec![LimitSample {
+                        k: LimitKind::WeeklyAll,
+                        m: None,
+                        p: 10.0,
+                        r: Some(utc("2026-11-09T17:00:00Z")),
+                        b: false,
+                    }],
+                },
+                Sample {
+                    t: utc("2026-11-03T12:10:00Z"),
+                    account: tiny.lb_ref(),
+                    src: Source::Poll,
+                    l: vec![LimitSample {
+                        k: LimitKind::WeeklyAll,
+                        m: None,
+                        p: 20.0,
+                        r: Some(utc("2026-11-09T17:00:00Z")),
+                        b: false,
+                    }],
+                },
+            ])
+            .unwrap();
+        let q = Query {
+            range: RangeKey::Weeks5,
+            accounts: Vec::new(),
+            host: None,
+        };
+        let page = subscriptions_page(&tiny.ctx(), &q).unwrap();
+
+        let lb = page.rows.iter().find(|r| r.id == tiny.lb().id).unwrap();
+        let fw = lb
+            .full_week
+            .as_ref()
+            .expect("LB has a measured full-week estimate");
+        // Cache reads (10M) are included alongside output tokens, so full-week
+        // tokens exceed an output-only extrapolation (100% / 10% * 6M = 60M).
+        assert!(
+            fw.tokens > 100_000_000,
+            "expected cache reads in full_week.tokens, got {}",
+            fw.tokens
         );
-        assert_eq!(
-            times_paid_of(&values, Some(10.0), Some("EUR"), 1),
-            (None, Some("no price for claude-x".to_string())),
-            "a quotient of a lower bound is no figure"
+        assert!(fw.basis_hours > 0.0, "basis_hours > 0");
+        assert_eq!(lb.full_week_missing, None);
+
+        let ac = page.rows.iter().find(|r| r.id == tiny.ac().id).unwrap();
+        assert_eq!(ac.full_week, None);
+        assert!(
+            ac.full_week_missing.is_some(),
+            "unmeasured Claude account with plan prior must report full_week_missing"
         );
+
+        let oa_row = page.rows.iter().find(|r| r.id == oa.acc).unwrap();
+        assert_eq!(oa_row.full_week, None);
+        assert!(oa_row.full_week_missing.is_some());
+    }
+
+    #[test]
+    fn a_plan_change_in_the_range_is_named_in_the_plan_note() {
+        let tiny = tiny();
+        tiny.history
+            .append(&Event {
+                t: utc("2026-11-10T09:00:00Z"),
+                kind: EventKind::PlanChanged {
+                    account: tiny.ac_ref(),
+                    from: Some("Max 5x".to_string()),
+                    to: Some("Max 20x".to_string()),
+                },
+            })
+            .unwrap();
+        let q = Query {
+            range: RangeKey::Weeks5,
+            accounts: Vec::new(),
+            host: None,
+        };
+        let page = subscriptions_page(&tiny.ctx(), &q).unwrap();
+        let ac = page.rows.iter().find(|r| r.id == tiny.ac().id).unwrap();
+        assert_eq!(ac.plan.as_deref(), Some("Max 20x"));
+        assert_eq!(ac.plan_note.as_deref(), Some("Max 5x until 10 Nov"));
     }
 }

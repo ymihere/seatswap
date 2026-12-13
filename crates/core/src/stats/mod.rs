@@ -787,6 +787,7 @@ pub(crate) fn blocked_by_weekday<Tz: TimeZone + Copy>(
 }
 
 /// The money of `used` and `expired` percent of one week's `price`.
+#[allow(dead_code)] // removed in X-1
 pub(crate) fn money_at(price: f64, used: f64, expired: f64) -> WindowMoney {
     let paid = window_money(price, 100.0).paid;
     let percent_value = paid / 100.0;
@@ -801,6 +802,7 @@ pub(crate) fn money_at(price: f64, used: f64, expired: f64) -> WindowMoney {
 /// week's price, `used` is `week.used` percent of it (which may pass 100), and
 /// `expired` is every window's `lost` percent added ([`week_lost_percent`]).
 /// A reset window's absent `lost` means nothing expired. `None` without a price.
+#[allow(dead_code)] // removed in X-1
 pub(crate) fn money_of(week: &AccountWeek) -> Result<Option<WindowMoney>, StatsError> {
     let Some(price) = week.price else {
         return Ok(None);
@@ -812,6 +814,7 @@ pub(crate) fn money_of(week: &AccountWeek) -> Result<Option<WindowMoney>, StatsE
 /// The `lost` percent of a weekly window. A reset window has no `lost` because
 /// nothing expired then; any other window without it is an error, because
 /// seatswap writes it.
+#[allow(dead_code)] // removed in X-1
 pub(crate) fn lost_percent(window: &WindowRecord) -> Result<f64, StatsError> {
     match window.lost {
         Some(lost) => Ok(lost),
@@ -827,6 +830,7 @@ pub(crate) fn lost_percent(window: &WindowRecord) -> Result<f64, StatsError> {
 /// a week with two ordinary windows counts both. A reset window counts nothing
 /// ([`lost_percent`]), and neither does a running window (the last one of a
 /// `running` week): it has expired nothing yet.
+#[allow(dead_code)] // removed in X-1
 pub(crate) fn week_lost_percent(week: &AccountWeek) -> Result<f64, StatsError> {
     let mut expired = 0.0;
     for window in &week.windows[..finished_windows(week)] {

@@ -601,6 +601,7 @@ fn measure(
 
 /// The limits [`window_pairs`] can pool a window's pairs for (decision 6 of
 /// M-2): the main limit's percent, or the 5 h session's.
+#[allow(dead_code)] // removed in X-1
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PairLimit {
     Main,
@@ -613,6 +614,7 @@ pub(crate) enum PairLimit {
 /// "before"/"after" factors come from here, never from a second pair or work
 /// function. `lines` are [`sample_lines`] of the subscription and `pools` the
 /// page's [`WindowPools`], both built once (decision 16 of M-2's fix).
+#[allow(dead_code)] // removed in X-1
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn window_pairs(
     subject: &RateAccount,
