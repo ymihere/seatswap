@@ -1,707 +1,653 @@
-// The Activity page (spec §3.9; step-c3 Task 8, part 3): the numbers per host,
-// the last 7 days hour by hour, the tokens per day, the sessions waited for you
-// and the tabs Per week · Largest sessions. The page formats and draws the
-// struct; its unit switch picks which of the struct's per-hour numbers a bar
-// shows. A missing value is "—", and the `Missing` reason of a `Values` half is
-// its tooltip.
+// The Activity page (R8, R9, R10, R13 Activity, A-2): six tiles, When the
+// agents ran (heat map + blocked per weekday), Hosts / Models tabbed card, and
+// Largest sessions. Formats and draws the Rust `ActivityPage` struct.
 
 import {
   WEEKDAYS,
+  amountNode,
   clear,
-  dateText,
-  hoursText,
+  dateTimeText,
   emptyLine,
   h,
+  hoursText,
   isObject,
   kpi,
-  legendItem,
-  modelColor,
   modelName,
   pad,
-  readChoice,
+  percentText,
   sessionName,
-  shortDate,
   showTokens,
   tokens,
   valueNode,
-  valueTip,
-  valueText,
-  weekdayIndex,
-  writeChoice,
 } from "../../common.js";
-import { bars, hours } from "../../charts.js";
+import { heat } from "../../charts.js";
 
-const UNIT_KEY = "seatswap.stats.unit";
-const UNITS = [
-  { id: "tokens", label: "Tokens" },
-  { id: "subscription", label: "Subscription value" },
-  { id: "api", label: "API value" },
-];
-const UNIT_IDS = UNITS.map((unit) => unit.id);
+const BLOCKED_TIP =
+  "the time the Claude account in use on a machine was at a limit, in the hours of the week you usually have agent work";
 
-// Hosts are not accounts: they get a token each, in this order.
-const HOST_TOKENS = [
-  "var(--focus)",
-  "var(--warn)",
-  "var(--pill-text)",
-  "var(--danger)",
-  "var(--muted)",
-];
+const HOURS_WORK_TIP = "an hour in which a model wrote output tokens on a host";
 
-const STATE_TEXT = {
-  work: "worked",
-  idle: "on, but idle",
-  off: "off, asleep, or seatswap was not running",
-  unknown: "not known",
-};
-
-function stateOf(state) {
-  if (typeof state !== "string" || STATE_TEXT[state] === undefined) {
-    throw new Error(`unknown hour state ${JSON.stringify(state)}`);
-  }
-  return state;
+function hasCurrency(currency) {
+  return typeof currency === "string" && /^[A-Z]{3}$/.test(currency);
 }
 
-function hostColour(index) {
-  return HOST_TOKENS[index % HOST_TOKENS.length];
-}
-
-// "Tue 12 Nov 10:00" in this computer's local time.
-function hourText(value) {
-  const date = value instanceof Date ? value : new Date(value);
-  if (Number.isNaN(date.getTime())) throw new Error(`invalid time ${JSON.stringify(value)}`);
-  return `${dateText(date)} ${pad(date.getHours())}:00`;
-}
-
-// "3 Nov" from the struct's "YYYY-MM-DD": the day it names, never shifted by a
-// time zone.
-function dayLabel(value) {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(value));
-  if (!match) throw new Error(`a date is YYYY-MM-DD, not ${JSON.stringify(value)}`);
-  const date = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
-  return date.toLocaleDateString("en-GB", { day: "numeric", month: "short" });
-}
-
-function outputOf(counts) {
-  if (!isObject(counts)) throw new Error("a token count is missing");
-  return counts.out;
-}
-
-// The output tokens of a count in a sentence or a hover text.
-function tokenText(counts) {
-  return tokens(outputOf(counts));
-}
-
-// The output tokens of a count as a KPI's value or a table cell (common.js
-// showTokens: the thousands in the lighter colour).
-function tokenCell(counts, props) {
-  return showTokens(h("span", props || {}), outputOf(counts));
-}
-
-function tokensTip(counts) {
-  return `input ${tokens(counts.input)} · output ${tokens(counts.out)} · cache write ${tokens(
-    counts.cw
-  )} · cache read ${tokens(counts.cr)}`;
-}
-
-// Which of the struct's numbers the hour's bar measures. Tokens are per model;
-// the two values exist per hour only, so a value unit draws one segment and its
-// tip says so.
-function hourStack(cell, unit) {
-  if (unit === "tokens") {
-    const stack = [];
-    for (const [model, count] of cell.byModel) {
-      if (typeof count !== "number" || count <= 0) continue;
-      stack.push({ value: count, color: modelColor(model) });
+function joinWeekdays(indices) {
+  const names = indices.map((idx) => {
+    if (!Number.isInteger(idx) || idx < 0 || idx >= WEEKDAYS.length) {
+      throw new Error(`invalid weekday index ${JSON.stringify(idx)}`);
     }
-    return stack;
+    return WEEKDAYS[idx];
+  });
+  if (names.length === 0) return "";
+  if (names.length === 1) return names[0];
+  if (names.length === 2) return `${names[0]} and ${names[1]}`;
+  return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+}
+
+function perWeekCount(count, weeks) {
+  const rate = count / weeks;
+  if (rate >= 10 || Number.isInteger(rate)) return `${Math.round(rate)} a week`;
+  return `${rate.toFixed(1)} a week`;
+}
+
+function validateActivity(data) {
+  if (!isObject(data)) throw new Error("stats_activity returned an unexpected reply");
+  if (!isObject(data.tiles) || !isObject(data.tiles.figures)) {
+    throw new Error("activity.tiles is missing");
   }
-  const values = cell.values;
-  const value = unit === "api" ? values.api : values.subscription;
-  if (typeof value !== "number") return [];
-  return [{ value, color: unit === "api" ? "var(--warn)" : "var(--pill-text)" }];
+  const fig = data.tiles.figures;
+  if (
+    typeof fig.tokensOut !== "number" ||
+    !Number.isFinite(fig.tokensOut) ||
+    fig.tokensOut < 0 ||
+    typeof fig.blockedHours !== "number" ||
+    !Number.isFinite(fig.blockedHours) ||
+    fig.blockedHours < 0 ||
+    !isObject(fig.api)
+  ) {
+    throw new Error("activity.tiles.figures is invalid");
+  }
+  if (
+    typeof data.tiles.sessions !== "number" ||
+    !Number.isFinite(data.tiles.sessions) ||
+    data.tiles.sessions < 0
+  ) {
+    throw new Error("activity.tiles.sessions is invalid");
+  }
+  if (data.tiles.busiestHost !== null) {
+    const bh = data.tiles.busiestHost;
+    if (
+      !isObject(bh) ||
+      typeof bh.host !== "string" ||
+      bh.host === "" ||
+      typeof bh.hours !== "number" ||
+      !Number.isFinite(bh.hours) ||
+      bh.hours < 0 ||
+      typeof bh.of !== "number" ||
+      !Number.isFinite(bh.of) ||
+      bh.of < 0
+    ) {
+      throw new Error("activity.tiles.busiestHost is invalid");
+    }
+  }
+  if (data.tiles.busiestHour !== null) {
+    const bh = data.tiles.busiestHour;
+    if (
+      !Array.isArray(bh) ||
+      bh.length !== 2 ||
+      typeof bh[0] !== "string" ||
+      typeof bh[1] !== "number" ||
+      !Number.isFinite(bh[1]) ||
+      bh[1] < 0
+    ) {
+      throw new Error("activity.tiles.busiestHour is invalid");
+    }
+  }
+  if (!Array.isArray(data.tiles.blockedMost)) {
+    throw new Error("activity.tiles.blockedMost is missing");
+  }
+  if (!Number.isInteger(data.weeks) || data.weeks < 0) {
+    throw new Error(`activity.weeks is invalid: ${JSON.stringify(data.weeks)}`);
+  }
+  if (
+    !Array.isArray(data.heat) ||
+    data.heat.length !== 168 ||
+    !data.heat.every((v) => typeof v === "number" && Number.isFinite(v) && v >= 0)
+  ) {
+    throw new Error("activity.heat must have 168 non-negative numbers");
+  }
+  if (!Number.isInteger(data.emptyHours) || data.emptyHours < 0 || data.emptyHours > 168) {
+    throw new Error(`activity.emptyHours is invalid: ${JSON.stringify(data.emptyHours)}`);
+  }
+  if (
+    !Array.isArray(data.blockedByWeekday) ||
+    data.blockedByWeekday.length !== 7 ||
+    !data.blockedByWeekday.every(
+      (v) => v === null || (typeof v === "number" && Number.isFinite(v) && v >= 0)
+    )
+  ) {
+    throw new Error("activity.blockedByWeekday must have 7 numbers or nulls");
+  }
+  if (!Array.isArray(data.hosts)) throw new Error("activity.hosts is missing");
+  for (const [i, row] of data.hosts.entries()) {
+    if (
+      !isObject(row) ||
+      typeof row.host !== "string" ||
+      row.host === "" ||
+      typeof row.hours !== "number" ||
+      !Number.isFinite(row.hours) ||
+      row.hours < 0 ||
+      typeof row.tokensOut !== "number" ||
+      !Number.isFinite(row.tokensOut) ||
+      row.tokensOut < 0 ||
+      !isObject(row.api) ||
+      !isObject(row.last7)
+    ) {
+      throw new Error(`activity.hosts[${i}] is invalid`);
+    }
+    for (const key of ["work", "on", "off", "unknown"]) {
+      const v = row.last7[key];
+      if (typeof v !== "number" || !Number.isFinite(v) || v < 0) {
+        throw new Error(`activity.hosts[${i}].last7.${key} is invalid`);
+      }
+    }
+  }
+  if (!Array.isArray(data.models)) throw new Error("activity.models is missing");
+  for (const [i, m] of data.models.entries()) {
+    if (
+      !isObject(m) ||
+      typeof m.model !== "string" ||
+      m.model === "" ||
+      typeof m.tokensOut !== "number" ||
+      !Number.isFinite(m.tokensOut) ||
+      m.tokensOut < 0 ||
+      typeof m.share !== "number" ||
+      !Number.isFinite(m.share) ||
+      m.share < 0
+    ) {
+      throw new Error(`activity.models[${i}] is invalid`);
+    }
+  }
+  if (!Array.isArray(data.largest)) throw new Error("activity.largest is missing");
+  for (const [i, s] of data.largest.entries()) {
+    if (
+      !isObject(s) ||
+      typeof s.label !== "string" ||
+      s.label === "" ||
+      typeof s.project !== "string" ||
+      typeof s.host !== "string" ||
+      typeof s.workedHours !== "number" ||
+      !Number.isFinite(s.workedHours) ||
+      s.workedHours < 0 ||
+      !isObject(s.tokens) ||
+      typeof s.tokens.out !== "number" ||
+      !Number.isFinite(s.tokens.out) ||
+      s.tokens.out < 0 ||
+      !isObject(s.values)
+    ) {
+      throw new Error(`activity.largest[${i}] is invalid`);
+    }
+    if (
+      s.agents !== null &&
+      (!Number.isInteger(s.agents) || s.agents < 0)
+    ) {
+      throw new Error(`activity.largest[${i}].agents is invalid`);
+    }
+  }
+  if (!isObject(data.notes)) throw new Error("activity.notes is missing");
+}
+
+function buildTiles(data, env) {
+  const { tiles, weeks } = data;
+  const fig = tiles.figures;
+
+  // 1. Output tokens
+  const outTile = kpi(
+    "Output tokens",
+    showTokens(h("span"), fig.tokensOut),
+    weeks > 0 ? `${tokens(Math.round(fig.tokensOut / weeks))} a week` : ""
+  );
+
+  // 2. Sessions
+  const sessTile = kpi(
+    "Sessions",
+    String(tiles.sessions),
+    weeks > 0 ? perWeekCount(tiles.sessions, weeks) : ""
+  );
+
+  // 3. Hours with agent work
+  let hoursValue;
+  let hoursSub;
+  if (tiles.busiestHost !== null && tiles.busiestHost.of > 0) {
+    const pct = Math.round((tiles.busiestHost.hours / tiles.busiestHost.of) * 100);
+    hoursValue = `${pct} %`;
+    hoursSub = `${tiles.busiestHost.hours} of ${tiles.busiestHost.of} h on ${tiles.busiestHost.host}`;
+  } else {
+    hoursValue = h("span", {
+      class: "stats-act-muted",
+      text: "—",
+      title: "no host had agent work in this range",
+    });
+    hoursSub = "";
+  }
+  const hoursTile = kpi("Hours with agent work", hoursValue, hoursSub, HOURS_WORK_TIP);
+
+  // 4. Busiest hour
+  let peakTile;
+  if (tiles.busiestHour !== null) {
+    const [peakTime, peakOut] = tiles.busiestHour;
+    peakTile = kpi(
+      "Busiest hour",
+      showTokens(h("span"), peakOut),
+      "output tokens in one hour",
+      `${dateTimeText(peakTime)} · ${tokens(peakOut)} output tokens`
+    );
+  } else {
+    peakTile = kpi(
+      "Busiest hour",
+      h("span", {
+        class: "stats-act-muted",
+        text: "—",
+        title: "no output tokens in this range",
+      }),
+      "output tokens in one hour"
+    );
+  }
+
+  // 5. Blocked
+  const blockedSub =
+    fig.blockedHours > 0 && tiles.blockedMost.length > 0
+      ? `most on ${joinWeekdays(tiles.blockedMost)}`
+      : "none in this range";
+  const blockedTile = kpi(
+    "Blocked",
+    hoursText(fig.blockedHours, { upTo: "h" }),
+    blockedSub,
+    BLOCKED_TIP
+  );
+
+  // 6. API value
+  let apiSub = "";
+  const apiUsable =
+    weeks > 0 &&
+    typeof fig.api.api === "number" &&
+    Number.isFinite(fig.api.api) &&
+    fig.api.api >= 0 &&
+    !(fig.api.apiMissing && !fig.api.apiPartial);
+  if (apiUsable && hasCurrency(fig.api.apiCurrency)) {
+    const perWeek = fig.api.api / weeks;
+    const perWeekNode =
+      fig.api.apiCurrency === env.currency
+        ? env.amount(perWeek)
+        : amountNode(perWeek, fig.api.apiCurrency);
+    const prefix = fig.api.apiPartial ? "≥ " : "";
+    const subProps =
+      fig.api.apiPartial && fig.api.apiMissing
+        ? { title: `at least: ${fig.api.apiMissing}` }
+        : {};
+    apiSub = h("span", subProps, [
+      ...(prefix ? [document.createTextNode(prefix)] : []),
+      perWeekNode,
+      document.createTextNode(" a week"),
+    ]);
+  }
+  const apiTile = kpi("API value", valueNode(fig.api, "api"), apiSub);
+
+  return h("div", { class: "hcard stats-act-kpis-card" }, [
+    h("div", { class: "stats-kpis" }, [
+      outTile,
+      sessTile,
+      hoursTile,
+      peakTile,
+      blockedTile,
+      apiTile,
+    ]),
+  ]);
+}
+
+function buildHeatCard(data, env) {
+  const card = h("div", { class: "hcard stats-act-heat-card" });
+  card.appendChild(
+    h("div", { class: "ch" }, [
+      h("span", { class: "t", text: "When the agents ran" }),
+      h("span", {
+        class: "s",
+        text: `output tokens by weekday and hour, average of ${env.rangeWords}`,
+      }),
+    ])
+  );
+
+  const rightRows = data.blockedByWeekday.map((value, day) => {
+    const name = WEEKDAYS[day];
+    if (value === null) {
+      return {
+        text: "–",
+        tip: `${name} | this weekday has not begun in this range`,
+      };
+    }
+    if (value === 0) {
+      return {
+        text: "–",
+        tip: `${name} | no blocked time on this weekday`,
+      };
+    }
+    const text = hoursText(value, { upTo: "h" });
+    return {
+      text,
+      className: "chart-heat-right-bad",
+      tip: `${name} | ${text} blocked per week, on average`,
+    };
+  });
+
+  const heatChart = heat({
+    rows: 7,
+    cols: 24,
+    values: data.heat,
+    tip: (row, col, value) => {
+      const label = `${WEEKDAYS[row]} ${pad(col)}:00`;
+      if (!Number.isFinite(value) || value <= 0) {
+        return `${label} | no output tokens in this hour`;
+      }
+      if (value < 1) {
+        return `${label} | < 1 output token in this hour, on average`;
+      }
+      return `${label} | ${tokens(Math.round(value))} output tokens in this hour, on average`;
+    },
+    right: {
+      head: "blocked",
+      headTip:
+        "Blocked | time on that weekday in which the Claude account in use on a machine was at a limit, per week",
+      rows: rightRows,
+    },
+  });
+
+  const swatches = h(
+    "span",
+    { class: "stats-act-heat-swatches", "aria-hidden": "true" },
+    [5, 30, 55, 80, 100].map((v) =>
+      h("i", { class: "chart-heat-tone", style: { "--chart-heat-strength": `${v}%` } })
+    )
+  );
+  const emptyText =
+    data.emptyHours === 0
+      ? "no hour of the week is empty"
+      : `${data.emptyHours} of 168 hours of the week ${data.emptyHours === 1 ? "is" : "are"} empty`;
+
+  const foot = h("div", { class: "stats-act-heat-foot" }, [
+    h("span", { class: "stats-act-heat-legend" }, [
+      h("span", { text: "fewer" }),
+      swatches,
+      h("span", { text: "more output tokens" }),
+    ]),
+    h("span", { class: "stats-act-muted", text: emptyText }),
+  ]);
+
+  card.appendChild(h("div", { class: "stats-act-heat-body" }, [heatChart, foot]));
+  return card;
+}
+
+function buildLast7Strip(hostRow) {
+  const l = hostRow.last7;
+  const total = l.work + l.on + l.off + l.unknown;
+  const bar = h("span", { class: "stats-act-l7-bar" });
+  if (total > 0) {
+    const parts = [
+      { key: "work", hours: l.work, cls: "stats-act-l7-work", label: "with agent work" },
+      { key: "on", hours: l.on, cls: "stats-act-l7-on", label: "on, no agent work" },
+      { key: "off", hours: l.off, cls: "stats-act-l7-off", label: "off" },
+      { key: "unknown", hours: l.unknown, cls: "stats-act-l7-unknown", label: "not known" },
+    ];
+    for (const part of parts) {
+      if (part.hours <= 0) continue;
+      bar.appendChild(
+        h("i", {
+          class: part.cls,
+          style: { width: `${(part.hours / total) * 100}%` },
+          title: `${hostRow.host}: ${part.hours} h ${part.label}`,
+        })
+      );
+    }
+  }
+
+  const summaryParts = [`${l.work} work`, `${l.on} on`, `${l.off} off`];
+  if (l.unknown > 0) summaryParts.push(`${l.unknown} not known`);
+  const summary = summaryParts.join(" · ");
+
+  return h("div", { class: "stats-act-l7-row" }, [
+    h("span", { class: "stats-act-tr", text: hostRow.host, title: hostRow.host }),
+    bar,
+    h("span", { class: "stats-act-num stats-act-muted stats-act-l7-sum", text: summary, title: summary }),
+  ]);
+}
+
+function buildHostsModelsCard(data, env) {
+  const card = h("div", { class: "hcard stats-act-hm-card" });
+  let activeTab = "hosts";
+
+  const tabBar = h("div", {
+    class: "stats-tabs stats-mode",
+    role: "tablist",
+    "aria-label": "Hosts and models",
+  });
+  const hostsBtn = h(
+    "button",
+    {
+      type: "button",
+      class: "stats-tab",
+      role: "tab",
+      onclick: () => {
+        activeTab = "hosts";
+        paintPanel();
+      },
+    },
+    "Hosts"
+  );
+  const modelsBtn = h(
+    "button",
+    {
+      type: "button",
+      class: "stats-tab",
+      role: "tab",
+      onclick: () => {
+        activeTab = "models";
+        paintPanel();
+      },
+    },
+    "Models"
+  );
+  tabBar.appendChild(hostsBtn);
+  tabBar.appendChild(modelsBtn);
+
+  card.appendChild(
+    h("div", { class: "ch stats-act-hm-head" }, [
+      tabBar,
+      h("span", { class: "s", text: "where and with what the tokens were written" }),
+    ])
+  );
+
+  const panelHost = h("div", { class: "stats-act-hm-body", role: "tabpanel" });
+  card.appendChild(panelHost);
+
+  function renderHosts() {
+    if (data.hosts.length === 0) {
+      return [emptyLine("no host recorded in this range")];
+    }
+    const apiHead = hasCurrency(env.currency) ? `API ${env.currency}` : "API value";
+    const table = h("div", { class: "stats-act-table" }, [
+      h("div", { class: "stats-act-host-row stats-act-head" }, [
+        h("span", { text: "Host" }),
+        h("span", { class: "stats-act-num", text: "Hours", title: HOURS_WORK_TIP }),
+        h("span", { class: "stats-act-num", text: "Output" }),
+        h("span", { class: "stats-act-num", text: apiHead }),
+      ]),
+      ...data.hosts.map((row) =>
+        h("div", { class: "stats-act-host-row" }, [
+          h("span", { class: "stats-act-tr", text: row.host, title: row.host }),
+          h("span", {
+            class: "stats-act-num",
+            text: hoursText(row.hours, { upTo: "h" }),
+            title: `${hoursText(row.hours, { upTo: "h" })} with agent work`,
+          }),
+          showTokens(h("span", { class: "stats-act-num" }), row.tokensOut),
+          h("span", { class: "stats-act-num" }, [valueNode(row.api, "api", env.currency)]),
+        ])
+      ),
+    ]);
+
+    const last7 = h("div", { class: "stats-act-l7" }, [
+      h("div", { class: "stats-act-section-lab", text: "The last 7 days, hours" }),
+      ...data.hosts.map((row) => buildLast7Strip(row)),
+    ]);
+
+    return [table, last7];
+  }
+
+  function renderModels() {
+    if (data.models.length === 0) {
+      return [emptyLine("no model output in this range")];
+    }
+    const visible = data.models.slice(0, 5).map((m) => ({
+      name: modelName(m.model),
+      tip: m.model,
+      share: m.share,
+      tokensOut: m.tokensOut,
+    }));
+    if (data.models.length > 5) {
+      const rest = data.models.slice(5);
+      const restShare = rest.reduce((sum, m) => sum + m.share, 0);
+      const restTokens = rest.reduce((sum, m) => sum + m.tokensOut, 0);
+      visible.push({
+        name: `${rest.length} ${rest.length === 1 ? "other" : "others"}`,
+        tip: rest.map((m) => `${modelName(m.model)} (${percentText(m.share)})`).join(", "),
+        share: restShare,
+        tokensOut: restTokens,
+        muted: true,
+      });
+    }
+
+    const table = h("div", { class: "stats-act-table" }, [
+      h("div", { class: "stats-act-model-row stats-act-head" }, [
+        h("span", { text: "Model" }),
+        h("span"),
+        h("span", { class: "stats-act-num", text: "Share", title: "share of output tokens" }),
+        h("span", { class: "stats-act-num", text: "Output" }),
+      ]),
+      ...visible.map((row) =>
+        h("div", { class: "stats-act-model-row" }, [
+          h("span", {
+            class: `stats-act-tr${row.muted ? " stats-act-muted" : ""}`,
+            text: row.name,
+            title: row.tip,
+          }),
+          h("span", { class: "stats-ubar" }, [
+            h("i", { style: { width: `${row.share}%` } }),
+          ]),
+          h("span", { class: "stats-act-num", text: percentText(row.share) }),
+          showTokens(h("span", { class: "stats-act-num" }), row.tokensOut),
+        ])
+      ),
+    ]);
+    return [table];
+  }
+
+  function paintPanel() {
+    const isHosts = activeTab === "hosts";
+    hostsBtn.classList.toggle("stats-tab-on", isHosts);
+    hostsBtn.setAttribute("aria-selected", isHosts ? "true" : "false");
+    modelsBtn.classList.toggle("stats-tab-on", !isHosts);
+    modelsBtn.setAttribute("aria-selected", !isHosts ? "true" : "false");
+    clear(panelHost);
+    for (const node of isHosts ? renderHosts() : renderModels()) {
+      panelHost.appendChild(node);
+    }
+  }
+
+  paintPanel();
+  return card;
+}
+
+function buildLargestCard(data, env) {
+  const card = h("div", { class: "hcard stats-act-largest-card" });
+  const subParts = [`by output tokens, in ${env.rangeWords}`];
+  if (hasCurrency(env.currency)) subParts.push(`API value in ${env.currency}`);
+  card.appendChild(
+    h("div", { class: "ch" }, [
+      h("span", { class: "t", text: "Largest sessions" }),
+      h("span", { class: "s", text: subParts.join(" · ") }),
+    ])
+  );
+
+  if (data.largest.length === 0) {
+    card.appendChild(emptyLine("no session in the range"));
+    return card;
+  }
+
+  const apiHead = hasCurrency(env.currency) ? `API ${env.currency}` : "API value";
+  const table = h("div", { class: "stats-act-table" }, [
+    h("div", { class: "stats-act-sess-row stats-act-head" }, [
+      h("span", { text: "Session" }),
+      h("span", { text: "Project" }),
+      h("span", { text: "Host" }),
+      h("span", {
+        class: "stats-act-num",
+        text: "Hours",
+        title: "Hours with agent work: hours in which this session wrote output tokens",
+      }),
+      h("span", { class: "stats-act-num", text: "Output" }),
+      h("span", { class: "stats-act-num", text: apiHead }),
+      h("span", { class: "stats-act-num", text: "Agents" }),
+    ]),
+    ...data.largest.map((sess) => {
+      const hrs = hoursText(sess.workedHours, { upTo: "h" });
+      const agentsEl =
+        sess.agents !== null
+          ? h("span", { class: "stats-act-num", text: String(sess.agents) })
+          : h("span", {
+              class: "stats-act-num stats-act-muted",
+              text: "—",
+              title: "the session is still running: its agents are counted when it ends",
+            });
+      return h("div", { class: "stats-act-sess-row" }, [
+        h("span", { class: "stats-act-tr" }, sessionName(sess)),
+        h("span", {
+          class: "stats-act-tr stats-act-muted",
+          text: sess.project,
+          title: sess.project,
+        }),
+        h("span", {
+          class: "stats-act-tr stats-act-muted",
+          text: sess.host,
+          title: sess.host,
+        }),
+        h("span", {
+          class: "stats-act-num",
+          text: hrs,
+          title: `${hrs} with agent work`,
+        }),
+        showTokens(h("span", { class: "stats-act-num" }), sess.tokens.out),
+        h("span", { class: "stats-act-num" }, [valueNode(sess.values, "api", env.currency)]),
+        agentsEl,
+      ]);
+    }),
+  ]);
+  card.appendChild(table);
+  return card;
 }
 
 export async function show(container, env) {
   const data = await env.call("stats_activity");
+  validateActivity(data);
+  env.notes(data.notes);
+
+  const page = h("div", { class: "stats-activity" }, [
+    buildTiles(data, env),
+    h("div", { class: "stats-act-mid" }, [
+      buildHeatCard(data, env),
+      buildHostsModelsCard(data, env),
+    ]),
+    buildLargestCard(data, env),
+  ]);
+
   clear(container);
-
-  const lanes = data.lanes;
-  const state = {
-    unit: readChoice(UNIT_KEY, UNIT_IDS, "tokens"),
-    tab: "weeks",
-  };
-
-  const root = h("div", { class: "g stats-activity" });
-  container.appendChild(root);
-
-  // -------------------------------------------------------------------------
-  // the numbers per host
-  // -------------------------------------------------------------------------
-  const kpisCard = h("div", { class: "hcard stats-activity-kpis-card" });
-  const kpis = h("div", { class: "stats-kpis" });
-  kpisCard.appendChild(kpis);
-  root.appendChild(kpisCard);
-
-  // One box for the whole page's span, summed over the hosts. A lane whose
-  // hours are not a finite number of 0 or more is an error, never a zero.
-  function laneHours(lane, key) {
-    const value = lane[key];
-    if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
-      throw new Error(
-        `lane ${JSON.stringify(lane.host)} has no valid ${key} hours: ${JSON.stringify(value)}`
-      );
-    }
-    return value;
-  }
-
-  if (lanes.length > 0) {
-    const total = {};
-    for (const key of ["working", "idle", "off", "unknown"]) {
-      total[key] = lanes.reduce((sum, lane) => sum + laneHours(lane, key), 0);
-    }
-    const parts = [`on but idle ${hoursText(total.idle)}`, `off ${hoursText(total.off)}`];
-    if (total.unknown > 0) {
-      parts.push(`not known ${hoursText(total.unknown)}`);
-    }
-    const tips = [
-      "Last 7 days, summed over hosts",
-      `working: ${lanes
-        .map((lane) => `${lane.host} ${hoursText(laneHours(lane, "working"))}`)
-        .join(" · ")}`,
-      `on but idle: ${lanes
-        .map((lane) => `${lane.host} ${hoursText(laneHours(lane, "idle"))}`)
-        .join(" · ")}`,
-      `off: ${lanes
-        .map((lane) => `${lane.host} ${hoursText(laneHours(lane, "off"))}`)
-        .join(" · ")}`,
-    ];
-    if (total.unknown > 0) {
-      tips.push(
-        `not known: ${lanes
-          .map((lane) => `${lane.host} ${hoursText(laneHours(lane, "unknown"))}`)
-          .join(" · ")}`
-      );
-    }
-    kpis.appendChild(
-      kpi(
-        "Last 7 days",
-        `${hoursText(total.working)} working`,
-        parts.join(" · "),
-        tips.join(" | ")
-      )
-    );
-  } else {
-    kpis.appendChild(emptyLine("no host recorded in the range"));
-  }
-
-  if (!isObject(data.totalValues)) {
-    throw new Error("the activity view has no total values");
-  }
-  if (typeof data.whatItShows !== "string" || data.whatItShows === "") {
-    throw new Error("the activity view has no What it shows sentence");
-  }
-
-  // What Ollama counted beyond the known sessions: one number computed in
-  // Rust. A missing or malformed field is an error, not a zero.
-  const ollama = data.ollama;
-  if (!isObject(ollama)) throw new Error("the activity view has no Ollama use");
-  if (!Number.isInteger(ollama.otherTokens) || ollama.otherTokens < 0) {
-    throw new Error(`the Ollama use has no valid total: ${JSON.stringify(ollama.otherTokens)}`);
-  }
-
-  const perHostTokens = lanes.map((lane) => `${lane.host} ${tokenText(lane.tokens)}`);
-  const perHostTokenTips = lanes.map((lane) => `${lane.host}: ${tokensTip(lane.tokens)}`);
-  kpis.appendChild(
-    kpi(
-      "Tokens",
-      tokenCell(data.totalTokens),
-      perHostTokens.join(" · "),
-      `Tokens in the range, summed over hosts | ${tokensTip(
-        data.totalTokens
-      )} | per host | ${perHostTokenTips.join(" | ")}`
-    )
-  );
-
-  const valueParts = [];
-  const valueTips = [];
-  for (const lane of lanes) {
-    valueParts.push(`${lane.host}: ${valueTip(lane.values, "subscription", "in the range")}`);
-    valueTips.push(`${lane.host}: ${valueTip(lane.values, "api", "in the range")}`);
-  }
-  const api = valueText(data.totalValues, "api", null);
-  kpis.appendChild(
-    kpi(
-      "Their value",
-      valueNode(data.totalValues, "subscription", null),
-      `of the subscriptions · ${api.text}${api.title ? ` (${api.title})` : ""} at API prices`,
-      `Value of the subscriptions, summed over hosts in the range | ${valueTip(
-        data.totalValues,
-        "subscription",
-        "in the range"
-      )} | at API prices | ${valueTip(
-        data.totalValues,
-        "api",
-        "in the range"
-      )} | per host | ${valueParts.join(" | ")} | ${valueTips.join(" | ")}`
-    )
-  );
-
-  kpis.appendChild(
-    kpi(
-      "Per working hour",
-      data.perWorkingHour === null || data.perWorkingHour === undefined
-        ? "—"
-        : showTokens(h("span"), data.perWorkingHour),
-      `highest hour ${tokenText(data.peakHour)}`,
-      `Per working hour · last 7 days | all hosts' output tokens of the last 7 days over their working hours of those days | highest hour | ${tokensTip(
-        data.peakHour
-      )}`
-    )
-  );
-
-  const whatItShows = kpi(
-    "What it shows",
-    data.whatItShows,
-    null,
-    "What the last 7 days' lanes show",
-    "stats-kpi-sentence-text"
-  );
-  whatItShows.classList.add("stats-act-what");
-  kpis.appendChild(whatItShows);
-
-  // -------------------------------------------------------------------------
-  // the last 7 days, hour by hour
-  // -------------------------------------------------------------------------
-  const hoursCard = h("div", { class: "hcard stats-activity-hours-card" });
-  root.appendChild(hoursCard);
-
-  const hoursHead = h("div", { class: "ch" });
-  hoursHead.appendChild(h("span", { class: "t", text: "The last 7 days, hour by hour" }));
-  hoursHead.appendChild(
-    h("span", {
-      class: "s",
-      text: "bar = the hour · strip = sessions working, darker = more · hatched = off, plain = on but idle, empty = not known",
-    })
-  );
-  hoursHead.appendChild(h("span", { class: "sp" }));
-  const unitSwitch = h("div", {
-    class: "stats-tabs stats-mode",
-    role: "group",
-    "aria-label": "What the bars measure",
-  });
-  hoursHead.appendChild(unitSwitch);
-  hoursCard.appendChild(hoursHead);
-
-  const legend = h("div", { class: "stats-act-legend" });
-  hoursCard.appendChild(legend);
-  const hoursBody = h("div", { class: "stats-act-hours-body" });
-  hoursCard.appendChild(hoursBody);
-
-  // The chart draws the hosts only. What Ollama counted beyond the sessions
-  // seatswap saw is one muted line under the lanes, and only when there is
-  // any: Ollama's account total is never a lane of its own.
-  if (ollama.otherTokens > 0) {
-    hoursCard.appendChild(
-      h("p", {
-        class: "stats-note",
-        text: `Ollama counted ${tokens(
-          ollama.otherTokens
-        )} more tokens in this range than the sessions seatswap saw (other machines, apps or Ollama's website).`,
-      })
-    );
-  }
-
-  const firstLane = lanes.find((lane) => lane.hours.length > 0);
-  const hourTimes = firstLane ? firstLane.hours.map((cell) => new Date(cell.t)) : [];
-
-  // The history's start marks the first hour a subscription value can exist:
-  // a record's account is the last live or switch event at or before it, and
-  // the history starts with the first one. The chart's API values and tokens
-  // need no account, so they exist before it and are not marked.
-  const historyMarks = [];
-  if (typeof env.historyStart === "string" && env.historyStart !== "" && hourTimes.length > 0) {
-    const at = new Date(env.historyStart);
-    if (Number.isNaN(at.getTime())) {
-      throw new Error(`invalid history start ${JSON.stringify(env.historyStart)}`);
-    }
-    if (at >= hourTimes[0]) {
-      historyMarks.push({
-        at,
-        label: `history from ${shortDate(at)} · no subscription value before`,
-      });
-    }
-  }
-
-  const days = [];
-  if (hourTimes.length > 0) {
-    let start = 0;
-    for (let index = 1; index <= hourTimes.length; index += 1) {
-      const sameDay =
-        index < hourTimes.length &&
-        hourTimes[index].toDateString() === hourTimes[start].toDateString();
-      if (sameDay) continue;
-      days.push({
-        label: `${WEEKDAYS[weekdayIndex(hourTimes[start])]} ${hourTimes[start].getDate()}`,
-        span: index - start,
-      });
-      start = index;
-    }
-  }
-
-  function paintLegend() {
-    clear(legend);
-    if (state.unit === "tokens") {
-      const models = new Set();
-      for (const lane of lanes) {
-        for (const cell of lane.hours) {
-          for (const [model] of cell.byModel) models.add(model);
-        }
-      }
-      for (const model of models) legend.appendChild(legendItem(modelColor(model), modelName(model), false));
-    } else {
-      legend.appendChild(
-        legendItem(
-          state.unit === "api" ? "var(--warn)" : "var(--pill-text)",
-          state.unit === "api" ? "API value of the hour" : "subscription value of the hour",
-          false
-        )
-      );
-    }
-    legend.appendChild(legendItem("var(--track)", "on, but idle", false));
-    legend.appendChild(legendItem("var(--text)", "off", true));
-  }
-
-  function hourTip(lane, cell) {
-    const lines = [`${lane.host} · ${hourText(cell.t)}`, stateOf(cell.state)];
-    const parts = [];
-    for (const [model, count] of cell.byModel) {
-      parts.push(`${modelName(model)} ${tokens(count)}`);
-    }
-    if (parts.length > 0) lines.push(parts.join(" · "));
-    else if (cell.state === "work") lines.push("no output tokens in this hour");
-    lines.push(
-      `${cell.sessions} session${cell.sessions === 1 ? "" : "s"}${
-        cell.topProject !== null && cell.topProject !== undefined
-          ? ` · most: ${cell.topProject}`
-          : ""
-      }`
-    );
-    lines.push(valueTip(cell.values, "subscription", "in this hour"));
-    lines.push(valueTip(cell.values, "api", "in this hour"));
-    return lines.join(" | ");
-  }
-
-  function paintHours() {
-    for (const button of unitSwitch.childNodes) {
-      const on = button.dataset && button.dataset.unit === state.unit;
-      button.classList.toggle("stats-tab-on", on);
-      button.setAttribute("aria-pressed", on ? "true" : "false");
-    }
-    paintLegend();
-    clear(hoursBody);
-    const hourLanes = lanes.map((lane) => ({
-      label: h("span", { text: lane.host }),
-      cells: lane.hours.map((cell) => ({
-        t: cell.t,
-        state: stateOf(cell.state),
-        stack: hourStack(cell, state.unit),
-        strip: cell.sessions,
-        tip: hourTip(lane, cell),
-      })),
-    }));
-    if (hourLanes.every((lane) => lane.cells.length === 0)) {
-      hoursBody.appendChild(emptyLine("no hour recorded on this host"));
-    } else {
-      hoursBody.appendChild(
-        hours({
-          lanes: hourLanes,
-          days,
-          marks: state.unit === "subscription" ? historyMarks : [],
-        })
-      );
-      for (const [index, lane] of lanes.entries()) {
-        if (lane.hours.length === 0) {
-          hoursBody.appendChild(
-            emptyLine(`no hour recorded on ${hourLanes[index].label.textContent}`)
-          );
-        }
-      }
-    }
-  }
-
-  for (const unit of UNITS) {
-    const button = h(
-      "button",
-      {
-        type: "button",
-        class: "stats-tab",
-        "aria-pressed": state.unit === unit.id ? "true" : "false",
-        onclick: () => {
-          state.unit = unit.id;
-          writeChoice(UNIT_KEY, unit.id);
-          paintHours();
-        },
-      },
-      unit.label
-    );
-    button.dataset.unit = unit.id;
-    unitSwitch.appendChild(button);
-  }
-  paintHours();
-
-  // -------------------------------------------------------------------------
-  // the bottom row: tokens per day and the waited minutes, the tabs
-  // -------------------------------------------------------------------------
-  const left = h("div", { class: "hcard stats-act-days-card" });
-  root.appendChild(left);
-  left.appendChild(
-    h("div", { class: "ch" }, [
-      h("span", { class: "t", text: "Tokens per day" }),
-      h("span", { class: "s", text: "output tokens · the last 14 days" }),
-    ])
-  );
-  const daysBody = h("div", { class: "stats-act-days-body" });
-  left.appendChild(daysBody);
-
-  const hosts = lanes.map((lane) => lane.host);
-  const dayRows = data.days;
-  const daySeries = hosts.map((host, index) => {
-    const values = dayRows.map((day) => {
-      const found = day.out.find(([name]) => name === host);
-      return found ? found[1] : 0;
-    });
-    return {
-      name: host,
-      color: hostColour(index),
-      values,
-      tip: (category, value) => `${category} | ${host}: ${tokens(value)} output tokens`,
-    };
-  });
-  if (dayRows.length > 0 && daySeries.length > 0) {
-    daysBody.appendChild(
-      bars({
-        categories: dayRows.map((day) => dayLabel(day.date)),
-        series: daySeries,
-      })
-    );
-  } else {
-    daysBody.appendChild(emptyLine("no session in the range"));
-  }
-
-  const waitedCard = h("div", { class: "stats-act-waited" });
-  waitedCard.appendChild(
-    h("div", { class: "ch" }, [
-      h("span", { class: "t", text: "Minutes sessions waited for you" }),
-      h("span", { class: "s", text: "per day" }),
-    ])
-  );
-  const waitedBody = h("div", { class: "stats-act-waited-body" });
-  waitedCard.appendChild(waitedBody);
-  left.appendChild(waitedCard);
-
-  if (data.waited.length > 0) {
-    waitedBody.appendChild(
-      bars({
-        categories: data.waited.map(([date]) => dayLabel(date)),
-        series: [
-          {
-            name: "waited",
-            color: "var(--warn)",
-            values: data.waited.map(([, minutes]) => Math.round(minutes * 10) / 10),
-            unit: "min",
-            tip: (category, value) => `${category} | ${value} minutes waited for you`,
-          },
-        ],
-      })
-    );
-  } else {
-    waitedBody.appendChild(emptyLine("no session waited for you in the range"));
-  }
-
-  const tabCard = h("div", { class: "hcard stats-act-tabs-card" });
-  root.appendChild(tabCard);
-  const tabSwitch = h("div", {
-    class: "stats-tabs stats-mode",
-    role: "tablist",
-    "aria-label": "Activity lists",
-  });
-  const tabBody = h("div", { class: "stats-act-tabbody" });
-  tabCard.appendChild(tabSwitch);
-  tabCard.appendChild(tabBody);
-
-  function tabButton(id, label) {
-    const button = h(
-      "button",
-      {
-        type: "button",
-        class: `stats-tab${state.tab === id ? " stats-tab-on" : ""}`,
-        role: "tab",
-        "aria-pressed": state.tab === id ? "true" : "false",
-        onclick: () => {
-          state.tab = id;
-          paintTab();
-        },
-      },
-      label
-    );
-    button.dataset.tab = id;
-    return button;
-  }
-
-  function weeksView() {
-    const view = h("div", { class: "stats-act-table" });
-    // The fixed columns shrink at 1000 px so the last one keeps the room the
-    // top project and its "running" tag need; the tag may take its own line.
-    view.style.setProperty(
-      "--stats-act-columns",
-      `minmax(44px, 62px) ${hosts
-        .map(() => "minmax(38px, 54px)")
-        .join(" ")} minmax(40px, 62px) minmax(52px, 76px) minmax(48px, 70px) minmax(34px, 46px) minmax(78px, 1fr)`
-    );
-    const head = h("div", { class: "stats-act-row stats-act-row-head" });
-    head.appendChild(h("span", { text: "Week" }));
-    for (const host of hosts) head.appendChild(h("span", { class: "n", text: host }));
-    for (const label of ["Tokens", "Subscription", "API", "Sessions", "Most tokens"]) {
-      head.appendChild(h("span", { class: "n", text: label }));
-    }
-    view.appendChild(head);
-    const weeks = [...data.weeks].reverse();
-    // No row at all means the range holds no tokens (`activity.rs`): one line
-    // instead of a week of zeros.
-    if (weeks.length === 0) {
-      view.appendChild(emptyLine("no work recorded in the range"));
-      return view;
-    }
-    for (const week of weeks) {
-      const row = h("div", { class: "stats-act-row" });
-      row.appendChild(h("span", { class: "mf", text: shortDate(week.week) }));
-      for (const host of hosts) {
-        const found = week.workingHours.find(([name]) => name === host);
-        row.appendChild(
-          h("span", {
-            class: "n",
-            text: found ? hoursText(found[1]) : "—",
-            title: found ? undefined : `no hour recorded on ${host} in this week`,
-          })
-        );
-      }
-      row.appendChild(
-        tokenCell(week.tokens, { class: "n", title: tokensTip(week.tokens) })
-      );
-      row.appendChild(
-        h("span", { class: "n", title: valueTip(week.values, "subscription") }, [
-          valueNode(week.values, "subscription", null),
-        ])
-      );
-      row.appendChild(
-        h("span", { class: "n", title: valueTip(week.values, "api") }, [
-          valueNode(week.values, "api", null),
-        ])
-      );
-      row.appendChild(h("span", { class: "n", text: String(week.sessions) }));
-      const top = h("span", {
-        class: "stats-act-top",
-        title: week.top ? `${week.top[0]} · ${week.top[1]}` : "no output tokens this week",
-      });
-      top.appendChild(
-        document.createTextNode(week.top ? `${week.top[0]} · ${week.top[1]}` : "—")
-      );
-      if (typeof week.running !== "boolean") {
-        throw new Error(`the week ${week.week} has no running flag`);
-      }
-      if (week.running) {
-        top.appendChild(h("span", { class: "stats-act-running", text: "running" }));
-      }
-      row.appendChild(top);
-      view.appendChild(row);
-    }
-    return view;
-  }
-
-  function largestView() {
-    const view = h("div", { class: "stats-act-table" });
-    view.style.setProperty(
-      "--stats-act-columns",
-      "minmax(0, 1fr) 96px 48px 58px 76px 70px 46px"
-    );
-    const head = h("div", { class: "stats-act-row stats-act-row-head" });
-    for (const label of ["Session", "Model", "Hours", "Tokens", "Subscription", "API", "Agents"]) {
-      head.appendChild(h("span", { class: label === "Session" ? "" : "n", text: label }));
-    }
-    view.appendChild(head);
-    if (data.largest.length === 0) {
-      view.appendChild(emptyLine("no session in the range"));
-      return view;
-    }
-    for (const session of data.largest) {
-      const row = h("div", { class: "stats-act-row" });
-      const name = h("span", { class: "stats-act-session" });
-      name.appendChild(h("span", { class: "stats-act-session-label" }, sessionName(session)));
-      name.appendChild(
-        h("span", {
-          class: "stats-act-session-sub",
-          text: `${session.project} · ${session.host}`,
-        })
-      );
-      row.appendChild(name);
-      row.appendChild(
-        h("span", {
-          text:
-            session.model === null || session.model === undefined
-              ? "—"
-              : modelName(session.model),
-          title:
-            session.model === null || session.model === undefined
-              ? "no model with output tokens in this session"
-              : undefined,
-        })
-      );
-      row.appendChild(
-        h("span", {
-          class: "n",
-          text: hoursText(session.workedHours),
-        })
-      );
-      row.appendChild(
-        tokenCell(session.tokens, { class: "n", title: tokensTip(session.tokens) })
-      );
-      row.appendChild(
-        h("span", { class: "n", title: valueTip(session.values, "subscription") }, [
-          valueNode(session.values, "subscription", null),
-        ])
-      );
-      row.appendChild(
-        h("span", { class: "n", title: valueTip(session.values, "api") }, [
-          valueNode(session.values, "api", null),
-        ])
-      );
-      const agentsKnown = session.agents !== null && session.agents !== undefined;
-      row.appendChild(
-        h("span", {
-          class: "n",
-          text: agentsKnown ? String(session.agents) : "—",
-          title: agentsKnown
-            ? undefined
-            : "the session is still running: its agents are counted when it ends",
-        })
-      );
-      view.appendChild(row);
-    }
-    return view;
-  }
-
-  function paintTab() {
-    clear(tabBody);
-    for (const button of tabSwitch.childNodes) {
-      const on = button.dataset && button.dataset.tab === state.tab;
-      button.classList.toggle("stats-tab-on", on);
-      button.setAttribute("aria-pressed", on ? "true" : "false");
-    }
-    tabBody.appendChild(state.tab === "weeks" ? weeksView() : largestView());
-  }
-
-  tabSwitch.appendChild(tabButton("weeks", "Per week"));
-  tabSwitch.appendChild(tabButton("largest", "Largest sessions"));
-  paintTab();
+  container.appendChild(page);
 }

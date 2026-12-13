@@ -1,193 +1,159 @@
-/* Statistics: the Activity page (ui/areas/statistics/activity.js). */
-/* ---------- Activity ---------- */
+/* Statistics: the Activity page (R13 Activity, A-2). */
 
 .stats-activity {
-  flex: 1 0 auto;
-  align-content: start;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  /* The bottom row takes at least the height its two charts need, so the taller
-     hour chart above never squeezes the waited chart's date labels out of the
-     card. */
-  grid-template-rows: auto auto minmax(min-content, 1fr);
-  gap: 12px;
-}
-
-.stats-activity-kpis-card,
-.stats-activity-hours-card {
-  grid-column: 1 / -1;
-}
-
-.stats-activity-hours-card {
-  /* The card's height at 1000 px, where its legend wraps: the KPI row and the
-     bottom row may not squeeze the mock-up's 213 px hour chart. */
-  min-height: 286.5px;
-}
-
-.stats-act-legend {
   display: flex;
-  flex-wrap: wrap;
+  flex-direction: column;
   gap: 10px;
-  align-items: center;
-  padding: 0 12px 4px;
+  min-width: 0;
+  flex: 0 0 auto;
 }
 
-.stats-legend-item {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
+.stats-page-stage:has(> .stats-activity) {
+  overflow-y: auto;
+}
+
+.stats-act-num {
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.stats-act-muted {
+  color: var(--muted);
+}
+
+.stats-act-tr {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   min-width: 0;
+}
+
+/* Six KPI tiles */
+.stats-activity .stats-kpis {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  padding: 6px 0;
+}
+
+.stats-activity .stats-kpi {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 4px 12px;
+}
+
+.stats-activity .stats-kpi + .stats-kpi {
+  border-left: 1px solid var(--border);
+}
+
+.stats-activity .stats-kpi-label {
   color: var(--muted);
   font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
   white-space: nowrap;
-}
-
-.stats-legend-box {
-  width: 11px;
-  height: 9px;
-  flex: 0 0 auto;
-  border-radius: 2px;
-  background: var(--stats-legend-color, var(--muted));
-}
-
-.stats-legend-box-hatch {
-  background: repeating-linear-gradient(
-    135deg,
-    var(--stats-legend-color, var(--muted)) 0 1px,
-    transparent 1px 3px
-  );
-  box-shadow: inset 0 0 0 1px var(--border);
-}
-
-.stats-legend-name {
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-/* The Activity legend wraps whole labels instead of cutting one: at 1000 px
-   the model list must stay readable. Scoped to this page's legend, so the
-   overview's own labels keep their rule. */
-.stats-act-legend .stats-legend-item {
-  flex: 0 0 auto;
+.stats-activity .stats-kpi-value {
+  color: var(--text);
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 22px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
-.stats-act-legend .stats-legend-name {
-  max-width: none;
-  overflow: visible;
-  text-overflow: clip;
+.stats-activity .stats-kpi-sub {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 15px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-.stats-act-hours-body {
-  flex: 1;
-  /* The chart's 213 px plus its 8 px bottom padding: the row above cannot
-     squeeze the hour chart below the mock-up's height. */
-  min-height: 221px;
-  display: flex;
-  padding: 0 12px 8px;
-}
-
-/* As tall as mock-up 3's chart (213 layout pixels: two lanes of 86.5px cells
-   and an 8px strip with the 3px gaps, plus the 14px day axis), so the last 7
-   days get the same room. The host name beside a lane wraps instead of being
-   cut off. */
-.stats-act-hours-body .chart-hours-cells {
-  min-height: 86.5px;
-}
-
-.stats-act-hours-body .chart-hours {
-  flex: 1 1 auto;
+/* Middle row: heat map + Hosts/Models card */
+.stats-act-mid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
+  gap: 10px;
+  align-items: stretch;
   min-width: 0;
-  /* The mock-up's 213 px for the two host lanes. More hosts grow the chart
-     instead of squeezing or clipping a lane; the card above the bottom row
-     grows with the chart. */
-  min-height: 213px;
 }
 
-.stats-act-hours-body .chart-hours-row {
-  grid-template-columns: 52px minmax(0, 1fr);
-}
-
-.stats-act-hours-body .chart-hours-label {
-  overflow: visible;
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
-
-.stats-act-days-card {
+.stats-act-heat-card,
+.stats-act-hm-card {
   display: flex;
   flex-direction: column;
-  min-height: 0;
+  min-width: 0;
 }
 
-.stats-act-days-body {
-  flex: 1 1 0;
-  min-height: 74px;
-  display: flex;
-  padding: 0 12px 4px;
-}
-
-.stats-act-waited {
-  flex: 0 0 auto;
+.stats-act-heat-body {
   display: flex;
   flex-direction: column;
-  border-top: 1px solid var(--border);
-}
-
-.stats-act-waited .ch {
-  padding: 4px 12px 2px;
-}
-
-.stats-act-waited-body {
-  height: 72px;
-  display: flex;
-  padding: 0 12px 6px;
-}
-
-.stats-act-tabs-card {
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-}
-
-.stats-act-tabs-card > .stats-tabs {
-  margin: 6px 12px 0;
-  flex: 0 0 auto;
-}
-
-.stats-act-tabbody {
+  gap: 8px;
+  padding: 2px 12px 10px;
   flex: 1;
-  min-height: 0;
-  overflow: auto;
-  padding: 0 12px 8px;
 }
 
-/* The KPI row wraps when its boxes do not fit (1000 px), so no label or value
-   is clipped and no label runs into the next box. "What it shows" is a
-   sentence, so its box takes more room than the number boxes beside it. */
-.stats-activity-kpis-card .stats-kpis {
+.stats-act-heat-body .chart-heat {
+  min-height: 168px;
+}
+
+.stats-act-heat-body .chart-heat-row:not(.chart-heat-axis) {
+  min-height: 18px;
+}
+
+.stats-act-heat-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   flex-wrap: wrap;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--muted);
 }
 
-.stats-activity-kpis-card .stats-kpi {
-  flex: 1 1 150px;
-}
-
-.stats-activity-kpis-card .stats-kpi.stats-act-what {
-  flex: 2 1 240px;
-}
-
-.stats-act-running {
+.stats-act-heat-legend {
   display: inline-flex;
   align-items: center;
-  height: 18px;
-  margin-left: 6px;
-  padding: 0 6px;
-  border-radius: 5px;
-  background: var(--track);
-  color: var(--muted);
-  font-size: 10px;
-  line-height: 14px;
-  vertical-align: middle;
-  white-space: nowrap;
+  gap: 6px;
+}
+
+.stats-act-heat-swatches {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.stats-act-heat-swatches > i {
+  display: block;
+  width: 12px;
+  height: 10px;
+  border-radius: 2px;
+}
+
+/* Hosts / Models card */
+.stats-act-hm-head {
+  gap: 8px;
+}
+
+.stats-activity .stats-mode {
+  background: var(--input);
+  border: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.stats-act-hm-body {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
 }
 
 .stats-act-table {
@@ -195,65 +161,114 @@
   flex-direction: column;
 }
 
-.stats-act-row {
-  display: grid;
-  grid-template-columns: var(--stats-act-columns, minmax(0, 1fr));
-  column-gap: 6px;
-  align-items: center;
-  min-height: 26px;
-  border-top: 1px solid var(--border);
-  font-size: 11px;
-}
-
-.stats-act-row > * {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.stats-act-row-head {
-  min-height: 18px;
-  border-top: 0;
+.stats-act-head {
   color: var(--muted);
-  font-size: 9px;
-  letter-spacing: 0.04em;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
   text-transform: uppercase;
+  padding-top: 5px;
+  padding-bottom: 5px;
 }
 
-.stats-act-session {
+.stats-act-host-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 56px 58px 68px;
+  column-gap: 8px;
+  align-items: center;
+  padding: 6px 12px;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+}
+
+.stats-act-model-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(60px, 1fr) 50px 58px;
+  column-gap: 8px;
+  align-items: center;
+  padding: 6px 12px;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+}
+
+.stats-act-section-lab {
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  margin-bottom: 4px;
+}
+
+.stats-act-l7 {
+  margin-top: auto;
+  padding: 10px 12px 10px;
+  border-top: 1px solid var(--border);
   display: flex;
   flex-direction: column;
-  justify-content: center;
-  min-width: 0;
-  line-height: 14px;
+  gap: 6px;
 }
 
-.stats-act-session-label {
+.stats-act-l7-row {
+  display: grid;
+  grid-template-columns: minmax(52px, 0.7fr) minmax(70px, 1fr) auto;
+  column-gap: 8px;
+  align-items: center;
+  font-size: 11.5px;
+  line-height: 16px;
+}
+
+.stats-act-l7-bar {
   display: flex;
-  align-items: baseline;
-  gap: 6px;
-  min-width: 0;
+  height: 10px;
+  border-radius: 5px;
+  overflow: hidden;
+  background: var(--track);
+}
+
+.stats-act-l7-bar > i {
+  display: block;
+  height: 100%;
+  min-width: 1px;
+}
+
+.stats-act-l7-work {
+  background: var(--focus);
+}
+
+.stats-act-l7-on {
+  background: color-mix(in oklab, var(--muted) 38%, transparent);
+}
+
+.stats-act-l7-off {
+  background: repeating-linear-gradient(
+    135deg,
+    color-mix(in oklab, var(--text) 16%, transparent) 0 1px,
+    transparent 1px 4px
+  );
+}
+
+.stats-act-l7-unknown {
+  background: transparent;
+}
+
+.stats-act-l7-sum {
   font-size: 11px;
 }
 
-.stats-act-session-sub {
-  color: var(--muted);
-  font-size: 9px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.stats-act-top {
-  display: flex;
-  flex-wrap: wrap;
+/* Largest sessions card */
+.stats-act-sess-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.7fr) minmax(0, 0.85fr) minmax(70px, 0.65fr) 54px 62px 68px 50px;
+  column-gap: 10px;
   align-items: center;
-  min-width: 0;
-  color: var(--muted);
+  padding: 6px 12px;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
 }
-
-.stats-act-top .stats-act-running {
-  flex: 0 0 auto;
-}
-
-

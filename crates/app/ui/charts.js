@@ -1139,18 +1139,28 @@ export function grid({ rows, headers } = {}) {
 
 // `values` is row-major, 7 rows of 24 columns, Monday first. The colour strength
 // is the value over the largest one. `tip(row, col, value)` writes the tooltip;
-// the page knows the weekday and hour names.
-export function heat({ rows = 7, cols = 24, values, tip } = {}) {
+// the page knows the weekday and hour names. Optional `right` adds one right-hand
+// text column per row (`{ head, headTip, rows: [{ text, className, tip }] }`)
+// using the chart's one tooltip.
+export function heat({ rows = 7, cols = 24, values, tip, right = null } = {}) {
   if (!Array.isArray(values)) throw new Error("heat needs a list of values");
   const expected = rows * cols;
   if (values.length !== expected) {
     throw new Error(`heat needs ${expected} values, got ${values.length}`);
   }
+  const hasRight = right !== null && right !== undefined;
+  if (hasRight) {
+    if (typeof right !== "object" || !Array.isArray(right.rows) || right.rows.length !== rows) {
+      throw new Error(`heat right column needs ${rows} rows`);
+    }
+  }
   let max = 0;
   for (const value of values) {
     if (finite(value) && value > max) max = value;
   }
-  const root = h("div", { class: "chart chart-heat" });
+  const root = h("div", {
+    class: `chart chart-heat${hasRight ? " chart-heat-has-right" : ""}`,
+  });
   root.style.setProperty("--chart-heat-columns", `repeat(${cols}, minmax(0, 1fr))`);
 
   const axis = h("div", { class: "chart-heat-row chart-heat-axis" });
@@ -1159,9 +1169,19 @@ export function heat({ rows = 7, cols = 24, values, tip } = {}) {
     axis.appendChild(
       h("span", {
         class: "chart-heat-hour",
-        text: col % 3 === 0 ? String(col) : "",
+        text: col % 3 === 0 ? String(col).padStart(2, "0") : "",
       })
     );
+  }
+  if (hasRight) {
+    const headEl = h("span", {
+      class: "chart-heat-right-head",
+      text: typeof right.head === "string" ? right.head : "",
+    });
+    if (typeof right.headTip === "string" && right.headTip !== "") {
+      attachTip(headEl, right.headTip);
+    }
+    axis.appendChild(headEl);
   }
   root.appendChild(axis);
 
@@ -1179,6 +1199,21 @@ export function heat({ rows = 7, cols = 24, values, tip } = {}) {
       });
       if (typeof tip === "function") attachTip(cell, tip(row, col, value));
       line.appendChild(cell);
+    }
+    if (hasRight) {
+      const entry = right.rows[row];
+      const cls =
+        entry && typeof entry.className === "string" && entry.className !== ""
+          ? `chart-heat-right ${entry.className}`
+          : "chart-heat-right";
+      const cellEl = h("span", {
+        class: cls,
+        text: entry && typeof entry.text === "string" ? entry.text : "",
+      });
+      if (entry && typeof entry.tip === "string" && entry.tip !== "") {
+        attachTip(cellEl, entry.tip);
+      }
+      line.appendChild(cellEl);
     }
     root.appendChild(line);
   }

@@ -718,6 +718,41 @@
   align-items: stretch;
 }
 
+.chart-heat-has-right .chart-heat-row {
+  grid-template-columns: 32px var(--chart-heat-columns, repeat(24, minmax(0, 1fr))) 68px;
+}
+
+.chart-heat-right-head,
+.chart-heat-right {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding-left: 6px;
+  font-size: 10.5px;
+  line-height: 14px;
+  color: var(--muted);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.chart-heat-right-head {
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.chart-heat-right-bad {
+  color: var(--danger);
+}
+
+.chart-heat-cell:focus-visible,
+.chart-heat-right:focus-visible,
+.chart-heat-right-head:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
 .chart-heat-day {
   display: flex;
   align-items: center;
