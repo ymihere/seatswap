@@ -895,7 +895,7 @@ pub(crate) fn no_plan_text(
 /// freshness is the same as no reading; the age is the oldest reading the
 /// situation kept, not the tick time its plan was built for.
 #[cfg(feature = "gui")]
-pub(crate) fn stats_forecast_at<Tz: TimeZone + Copy>(
+pub(crate) fn burn_forecast_at<Tz: TimeZone + Copy>(
     parts: &StatsParts,
     history: &HistoryDir,
     now: DateTime<Utc>,
@@ -1012,14 +1012,14 @@ pub(crate) async fn stats_subscriptions(
 
 #[cfg(feature = "gui")]
 #[tauri::command]
-pub(crate) async fn stats_forecast(
+pub(crate) async fn burn_forecast(
     state: State<'_, super::GuiState>,
 ) -> Result<Page<forecast::Forecast>, String> {
     let inputs = super::lock(&state.forecast).clone();
     let snapshot = state.snapshot()?;
     let no_plan = no_plan_text(snapshot.burn.as_ref(), &snapshot.views)?;
     stats_command(state, move |parts, history, now, offset| {
-        stats_forecast_at(parts, history, now, offset, inputs, no_plan)
+        burn_forecast_at(parts, history, now, offset, inputs, no_plan)
     })
     .await
 }
@@ -3040,7 +3040,7 @@ mod tests {
             extra_switches: 0,
             cost_h: None,
         };
-        let forecast = stats_forecast_at(
+        let forecast = burn_forecast_at(
             &parts,
             &tiny.history,
             now,
@@ -3051,7 +3051,7 @@ mod tests {
         .expect("the forecast");
         assert!(matches!(forecast, Page::Data(_)), "{forecast:?}");
 
-        let error = stats_forecast_at(
+        let error = burn_forecast_at(
             &parts,
             &tiny.history,
             now,
@@ -3243,7 +3243,7 @@ mod tests {
         };
 
         // A reading of this moment is a plan.
-        let fresh = stats_forecast_at(
+        let fresh = burn_forecast_at(
             &parts,
             &tiny.history,
             now,
@@ -3257,7 +3257,7 @@ mod tests {
         // A reading of half an hour ago is not: it is older than the
         // freshness the burn runtime itself uses.
         let old = now - Duration::minutes(seatswap_core::burn::FRESH_MIN + 10);
-        let error = stats_forecast_at(
+        let error = burn_forecast_at(
             &parts,
             &tiny.history,
             now,
@@ -3316,7 +3316,7 @@ mod tests {
         };
 
         let oldest = now - Duration::hours(2);
-        let error = stats_forecast_at(
+        let error = burn_forecast_at(
             &parts,
             &tiny.history,
             now,
@@ -3338,6 +3338,20 @@ mod tests {
         assert!(
             !commands.contains("stats_what_if"),
             "the what-if command is gone"
+        );
+    }
+
+    #[cfg(feature = "gui")]
+    #[test]
+    fn the_forecast_command_is_named_for_auto_burn() {
+        let commands = include_str!("mod.rs");
+        assert!(
+            commands.contains("window::burn_forecast"),
+            "burn_forecast must be registered in gui/mod.rs"
+        );
+        assert!(
+            !commands.contains("stats_forecast"),
+            "stats_forecast must be replaced by burn_forecast"
         );
     }
 

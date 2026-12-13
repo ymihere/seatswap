@@ -1,17 +1,19 @@
-// The statistics Forecast page's fixture: `stats_forecast`.
+// Auto-burn's plan fixture: `burn_forecast`.
 
 import {
   ACCOUNTS,
   HOUR,
   accountById,
+  resolveIds,
   round2,
+  statsEmpty,
   sum,
   viewOrder,
   weeklyPrice,
 } from "./stats-frame.js";
 
 // ---------------------------------------------------------------------------
-// Forecast (spec §3.4; data.py's forecast('slack') and forecast('stay'))
+// Burn plan (R14; data.py's forecast('slack') and forecast('stay'))
 // ---------------------------------------------------------------------------
 
 const FORECAST_NOW = Date.parse("2026-11-12T10:00:00.000Z");
@@ -29,13 +31,8 @@ const FORECAST_FULL = {
   PR: "2026-11-14T11:30:00.000Z",
 };
 const FORECAST_LOW = { LB: 86, AC: 90, PR: 97 };
-// The slack plan's switches and the same when switching only at 100 %
-// (data.py's forecast('slack') and forecast('stay')); "about N a day" is the
-// plan's own count over the forecast's seven days.
 const FORECAST_SWITCHES = 42;
 const FORECAST_SWITCHES_ONLY_WHEN_FULL = 11;
-// The slack plan's percent at each reset, and the same when switching only at
-// 100 % (data.py's forecast('slack') and forecast('stay')).
 const FORECAST_PLANNED_AT_RESET = { LB: 100, AC: 100, PR: 100 };
 const FORECAST_LAZY_AT_RESET = { LB: 90, AC: 80, PR: 100 };
 const FORECAST_RUNS = [
@@ -92,11 +89,9 @@ const FORECAST_RUNS = [
 ];
 
 // `?fixture=forecast-learning`: AC's rates are not known yet, and LB's are
-// assumed from its plan. AC's row has no expected percent and no money; LB's
-// expected percent is there. `?fixture=forecast-no-hours`: the rhythm has no
-// typical working hour yet, so the blocked-hours KPI is null with its reason.
-// `?fixture=forecast-unread`: no plan yet, AC still waits for its first reading
-// (`window.rs`'s `no_plan_text`).
+// assumed from its plan. `?fixture=forecast-no-hours`: the rhythm has no
+// typical working hour yet. `?fixture=forecast-unread`: no plan yet, AC still
+// waits for its first reading (`window.rs`'s `no_plan_text`).
 const FORECAST_NO_TYPICAL_HOUR = "no typical working hour yet";
 
 function forecastVariant() {
@@ -179,4 +174,10 @@ export function forecastPage() {
     to: FORECAST_TO,
     sentence: [...prefixes, "Enough for the week."].join(" "),
   };
+}
+
+export function burnForecast() {
+  resolveIds();
+  if (statsEmpty()) throw new Error(FORECAST_NO_PLAN);
+  return { data: forecastPage() };
 }

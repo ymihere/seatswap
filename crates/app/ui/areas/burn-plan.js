@@ -1,8 +1,7 @@
-// The Forecast page (spec §3.4; step-c3 Task 8, part 3): the four numbers and
-// the plan's sentence, each account's forecast, and the lanes of the next seven
-// days. The forecast is the live plan of every account and every host, so the
-// page asks `stats_forecast` without a query and the range, the chips and the
-// host do not change it. The page formats and draws the struct only.
+// Auto-burn's plan for the next 7 days (R14; moved from Statistics → Forecast):
+// the four numbers and the plan's sentence, each account's forecast, and the
+// lanes of the next seven days. It covers every account and host via
+// `burn_forecast`. The module formats and draws the struct only.
 
 import {
   WEEKDAYS,
@@ -12,23 +11,23 @@ import {
   accountView,
   amountNode,
   clear,
-  hoursText,
   emptyLine,
   errorMessage,
   h,
+  hoursText,
   isColor,
   kpi,
   percentText,
   shortPercent,
   weekdayIndex,
   weekdayTimeText,
-} from "../../common.js";
-import { lanes } from "../../charts.js";
+} from "../common.js";
+import { lanes } from "../charts.js";
 
-// The one error the page shows as a plain line: the plan does not exist before
+// The one error the plan shows as a plain line: the plan does not exist before
 // every account has a reading (`window.rs`'s `NO_PLAN`). It may go on after a
-// colon with the accounts that have none yet. Every other failure stays the
-// area's banner.
+// colon with the accounts that have none yet. Every other failure stays a
+// banner.
 const NO_PLAN = "the forecast needs a reading of every account first";
 
 function isNoPlan(text) {
@@ -73,10 +72,9 @@ function expectedReason(unknown) {
 export async function show(container, env) {
   let data;
   try {
-    data = await env.call("stats_forecast");
+    data = await env.call("burn_forecast");
   } catch (error) {
     const text = errorMessage(error);
-    if (error && error.name === "EmptyRange") throw error;
     if (!isNoPlan(text)) throw error;
     clear(container);
     container.appendChild(h("p", { class: "stats-empty stats-forecast-noplan", text }));
@@ -100,7 +98,9 @@ export async function show(container, env) {
   // -------------------------------------------------------------------------
   const kpisCard = h("div", { class: "hcard" });
   if (!Number.isFinite(data.kpis.switchesPerDay)) {
-    throw new Error(`the forecast's switches a day is not a number: ${JSON.stringify(data.kpis.switchesPerDay)}`);
+    throw new Error(
+      `the forecast's switches a day is not a number: ${JSON.stringify(data.kpis.switchesPerDay)}`
+    );
   }
   const kpis = h("div", { class: "stats-kpis" });
   kpis.appendChild(
@@ -223,9 +223,7 @@ export async function show(container, env) {
     bar.title = tip;
     row.appendChild(bar);
 
-    row.appendChild(
-      h("span", { class: "stats-fc-now-text", text: percentText(account.now) })
-    );
+    row.appendChild(h("span", { class: "stats-fc-now-text", text: percentText(account.now) }));
     row.appendChild(h("span", { class: "stats-fc-arrow", text: "→" }));
     row.appendChild(
       h("span", {
@@ -258,9 +256,7 @@ export async function show(container, env) {
         lazy.appendChild(document.createTextNode("— expires (its price is not known)"));
       }
     } else {
-      lazy.appendChild(
-        document.createTextNode(`only when full: — (${expectedReason(unknown)})`)
-      );
+      lazy.appendChild(document.createTextNode(`only when full: — (${expectedReason(unknown)})`));
     }
     row.appendChild(lazy);
 

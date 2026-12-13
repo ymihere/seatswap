@@ -5,7 +5,6 @@
 
 import { answer, resolveIds, statsEmpty, statsFrame } from "./fixture/stats-frame.js";
 import { activity } from "./fixture/stats-activity.js";
-import { FORECAST_NO_PLAN, forecastPage } from "./fixture/stats-forecast.js";
 import { overview, thisWeek } from "./fixture/stats-overview.js";
 import { projectDetail, projects } from "./fixture/stats-projects.js";
 import { rhythm } from "./fixture/stats-rhythm.js";
@@ -35,11 +34,6 @@ export function fixtureStats(command, args) {
       return answer(query, (value) => projectDetail(value, params.key));
     case "stats_subscriptions":
       return answer(query, subscriptions);
-    case "stats_forecast":
-      // The forecast never answers "empty": without a plan its one error is the
-      // plain line the page shows.
-      if (statsEmpty()) throw new Error(FORECAST_NO_PLAN);
-      return { data: forecastPage() };
     case "stats_rhythm":
       return answer(query, rhythm);
     case "stats_activity":

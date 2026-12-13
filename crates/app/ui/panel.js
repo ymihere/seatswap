@@ -637,10 +637,10 @@ function waitingTarget(sessions) {
 // The running sessions and the number that wait for you (spec §4.1). The strip
 // carries the same line while auto-burn has a view; the footer keeps it
 // otherwise. "N sessions" opens Sessions, "N waiting for you" Sessions at that
-// session, and "see the plan" Statistics' Forecast. The plan link shows only
+// session, and "see the plan" Settings → Auto-burn. The plan link shows only
 // while auto-burn has a plan: its view has measured something exactly when it
 // had a situation to plan from (`burn_rt.rs`), so a new install or an account
-// still waiting for its first reading has no link to an empty Forecast.
+// still waiting for its first reading has no link to an empty plan.
 function sessionsLineNode(sessions, className) {
   if (sessions.unavailable != null) {
     return h("span", { class: className, text: String(sessions.unavailable) });
@@ -659,7 +659,7 @@ function sessionsLineNode(sessions, className) {
   const burn = state.snapshot ? state.snapshot.burn : null;
   if (isObject(burn) && burn.measured != null) {
     line.appendChild(document.createTextNode(" · "));
-    line.appendChild(linkButton("see the plan", "statistics/forecast"));
+    line.appendChild(linkButton("see the plan", "settings/auto-burn"));
   }
   return line;
 }

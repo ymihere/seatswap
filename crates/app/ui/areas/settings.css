@@ -41,6 +41,21 @@
   flex-shrink: 0;
 }
 
+/* Auto-burn stacks two cards inside one scrolling pane (R14): each card keeps
+   its natural height and the stack scrolls as a whole. */
+.settings-stack {
+  gap: 12px;
+}
+
+.settings-stack > .settings-card {
+  height: auto;
+  flex: 0 0 auto;
+}
+
+.settings-stack > .settings-card > .settings-body {
+  overflow-y: visible;
+}
+
 /* One setting row and the error text under it; the rows keep the mock-up's
    dense 28 px height. */
 .set-row {

@@ -4,6 +4,7 @@
 
 import { PALETTE, clone, contrastText, hexToRgb, isColor, isObject } from "./common.js";
 import { fixtureStats } from "./fixture-stats.js";
+import { burnForecast } from "./fixture/burn-plan.js";
 import {
   fixtureEditProject,
   fixtureExpand,
@@ -1124,6 +1125,7 @@ export async function fixtureInvoke(command, args) {
   }
   console.log(`[fixture] ${command}`, args);
   if (String(command).startsWith("stats_")) return fixtureStats(command, args);
+  if (command === "burn_forecast") return burnForecast();
   const fixture = currentFixture();
   if (!fixture && command !== "fit_panel" && command !== "hide_panel") {
     throw new Error("fixture is not ready");

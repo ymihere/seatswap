@@ -1,5 +1,73 @@
-/* Statistics: the Forecast page (ui/areas/statistics/forecast.js). */
-/* ---------- Forecast ---------- */
+/* Settings → Auto-burn: the plan for the next 7 days (ui/areas/burn-plan.js). */
+/* ---------- Burn plan ---------- */
+
+.burn-plan-host {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 12px 10px;
+}
+
+.burn-plan-stage {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.burn-plan-host .stats-kpis {
+  display: flex;
+  align-items: flex-start;
+  gap: 0;
+  padding: 9px 4px 10px;
+  min-width: 0;
+}
+
+.burn-plan-host .stats-kpi {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 1px 12px;
+  border-left: 1px solid var(--border);
+}
+
+.burn-plan-host .stats-kpi:first-child {
+  border-left: 0;
+}
+
+.burn-plan-host .stats-kpi-label {
+  font-size: 10px;
+  line-height: 13px;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--muted);
+  white-space: normal;
+}
+
+.burn-plan-host .stats-kpi-value {
+  font-size: 19px;
+  line-height: 25px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.burn-plan-host .stats-kpi-value.stats-kpi-sentence-text {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 400;
+}
+
+.burn-plan-host .stats-kpi-sub {
+  font-size: 11px;
+  line-height: 15px;
+  color: var(--muted);
+}
 
 .stats-forecast {
   flex: 1;
@@ -32,8 +100,8 @@
 .stats-fc-row {
   display: grid;
   grid-template-columns:
-    132px minmax(120px, 1.4fr) 48px 14px 52px
-    minmax(168px, 1fr) minmax(150px, 1fr);
+    132px minmax(110px, 1.3fr) 44px 14px 48px
+    minmax(150px, 1fr) minmax(140px, 1fr);
   column-gap: 8px;
   align-items: center;
   min-height: 30px;
@@ -93,7 +161,7 @@
   white-space: nowrap;
 }
 
-/* The two text columns wrap instead of cutting their words at 1000 px. */
+/* The two text columns wrap instead of cutting their words at narrow widths. */
 .stats-fc-times,
 .stats-fc-lazy {
   min-width: 0;
@@ -114,3 +182,6 @@
   padding: 2px 12px 6px;
 }
 
+.stats-forecast-lanes-card > .stats-note {
+  padding: 2px 12px 10px;
+}

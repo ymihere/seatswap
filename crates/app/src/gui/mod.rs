@@ -304,7 +304,7 @@ pub(crate) fn run(
             window::stats_projects,
             window::stats_project_detail,
             window::stats_subscriptions,
-            window::stats_forecast,
+            window::burn_forecast,
             window::stats_activity,
             window::stats_frame,
             window::statusline_preview,

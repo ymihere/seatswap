@@ -8,6 +8,7 @@
 import {
   abbrLetterBoxes,
   applyTheme,
+  banner,
   clear,
   colorSwatches,
   contrastText,
@@ -30,6 +31,8 @@ import {
   switchControl,
   textInput,
 } from "../common.js";
+import { hideTip } from "../charts.js";
+import { show as showBurnPlan } from "./burn-plan.js";
 
 const GROUPS = [
   { id: "general", label: "General" },
@@ -109,6 +112,11 @@ const state = {
   callsError: null,
   callsLoaded: false,
   callsToken: 0,
+  // Auto-burn's plan for the next 7 days, loaded when Auto-burn opens and
+  // kept across live snapshot updates without flicker (R14).
+  burnPlanStage: null,
+  burnPlanLoaded: false,
+  burnPlanToken: 0,
   // The money view from the look-up thread, the price list under Providers,
   // and the request tokens that keep a slow reply from overwriting a newer one.
   money: null,
@@ -310,6 +318,9 @@ export async function render(container, context) {
     if (groupChanged || !state.skillLoaded) await loadSkillView();
     if (groupChanged || !state.callsLoaded) await loadCallsView();
   }
+  if (group === "auto-burn" && (groupChanged || !state.burnPlanLoaded)) {
+    await loadBurnPlan();
+  }
 
   // `clear` below builds a new group body, so a full redraw of the group drawn
   // before reads the old body's scroll here and hands it to `renderGroup`. A
@@ -371,6 +382,7 @@ export async function update(snapshot) {
   if (accountsChanged && group === "accounts") await loadProjects();
   if (state.right !== right || state.group !== group || focusInside(state.container)) return;
   renderGroup(right, group);
+  if (group === "auto-burn") void loadBurnPlan();
 }
 
 function groupButton(group, right) {
@@ -417,6 +429,7 @@ function groupScroll(right, top) {
 }
 
 function renderGroup(right, id, keptScroll) {
+  hideTip();
   // Read the old body before `clear`: a redraw of the group drawn before keeps
   // its position, another group starts at the top. `render` hands the position
   // on because it builds a new body before calling this.
@@ -435,8 +448,11 @@ function renderGroup(right, id, keptScroll) {
   }
   if (id === "general") right.appendChild(generalCard());
   else if (id === "accounts") right.appendChild(accountsCard());
-  else if (id === "auto-burn") right.appendChild(autoBurnCard());
-  else if (id === "notifications") right.appendChild(notificationsCard());
+  else if (id === "auto-burn") {
+    right.appendChild(
+      h("div", { class: "settings-body settings-stack" }, [autoBurnCard(), burnPlanCard()])
+    );
+  } else if (id === "notifications") right.appendChild(notificationsCard());
   else if (id === "projects") right.appendChild(projectsCard());
   else if (id === "providers") right.appendChild(providersCard());
   else if (id === "history") right.appendChild(historyCard());
@@ -3247,6 +3263,52 @@ function autoBurnCard() {
   );
 }
 
+async function callBurnForecast(command, args) {
+  const reply = await state.context.invoke(command, args || {});
+  if (!isObject(reply) || !Object.prototype.hasOwnProperty.call(reply, "data")) {
+    throw new Error(`${command} returned an unexpected reply`);
+  }
+  return reply.data;
+}
+
+async function loadBurnPlan() {
+  if (!state.context) return;
+  const token = ++state.burnPlanToken;
+  const stage = h("div", { class: "burn-plan-stage" });
+  const snapshot = isObject(state.snapshot) ? state.snapshot : {};
+  const settings = isObject(snapshot.settings) ? snapshot.settings : null;
+  try {
+    const env = {
+      call: callBurnForecast,
+      accounts: accountsOf(snapshot),
+      currency:
+        isObject(settings) && typeof settings.currency === "string" ? settings.currency : null,
+    };
+    await showBurnPlan(stage, env);
+  } catch (error) {
+    if (token !== state.burnPlanToken) return;
+    clear(stage);
+    stage.appendChild(banner("error", "⚠", errorMessage(error)));
+  }
+  if (token !== state.burnPlanToken) return;
+  state.burnPlanStage = stage;
+  state.burnPlanLoaded = true;
+  if (state.group === "auto-burn" && state.right) {
+    const host = state.right.querySelector(".burn-plan-host");
+    if (host) {
+      hideTip();
+      clear(host);
+      host.appendChild(stage);
+    }
+  }
+}
+
+function burnPlanCard() {
+  const host = h("div", { class: "burn-plan-host" });
+  if (state.burnPlanStage) host.appendChild(state.burnPlanStage);
+  return panel("The plan for the next 7 days", "", [host]);
+}
+
 // ---------------------------------------------------------------------------
 // Notifications
 // ---------------------------------------------------------------------------
@@ -3910,8 +3972,12 @@ function importRow() {
 // Leaving Settings gives the window's area its own scrolling back; the group
 // menu stayed fixed only while this page showed (item 27).
 export function unmount() {
+  hideTip();
   if (state.container) state.container.classList.remove("settings-fixed");
   state.drawnGroup = null;
+  state.burnPlanStage = null;
+  state.burnPlanLoaded = false;
+  state.burnPlanToken += 1;
   // The next mount asks the version again, once (R7).
   state.version = null;
   state.versionError = null;
