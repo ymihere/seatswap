@@ -1,10 +1,11 @@
-// The Statistics area of the large window (spec §3): the range, the accounts,
-// the host, the seven page tabs, and the pages under areas/statistics/. The
-// area only asks its commands and shows what they answer; a page module gets
-// `query`, `call`, the snapshot's `accounts`, `open`, and the currency the
-// snapshot's settings name. Plain ES2020, no framework.
+// The Statistics area of the large window (spec §3, R11–R12): the range, the
+// subscriptions, the host, the four page tabs, the shared notes block, and the
+// pages under areas/statistics/. Plain ES2020, no framework.
 
 import {
+  accountNameText,
+  amountNode,
+  amountText,
   banner,
   clear,
   contrastText,
@@ -27,19 +28,16 @@ const TAB_KEY = "seatswap.stats.tab";
 const RANGES = [
   { id: "thisWeek", label: "This week" },
   { id: "lastWeek", label: "Last week" },
-  { id: "days30", label: "30d" },
-  { id: "days90", label: "90d" },
-  { id: "months12", label: "12 mo" },
+  { id: "weeks5", label: "5 weeks" },
+  { id: "weeks13", label: "13 weeks" },
+  { id: "weeks52", label: "52 weeks" },
   { id: "all", label: "All" },
 ];
 
 const PAGES = [
   { id: "overview", title: "Overview" },
-  { id: "weeks", title: "Weeks" },
-  { id: "projects", title: "Projects" },
   { id: "subscriptions", title: "Subscriptions" },
-  { id: "forecast", title: "Forecast" },
-  { id: "rhythm", title: "Rhythm" },
+  { id: "projects", title: "Projects" },
   { id: "activity", title: "Activity" },
 ];
 const PAGE_IDS = PAGES.map((page) => page.id);
@@ -53,16 +51,18 @@ const state = {
   head: null,
   tabrow: null,
   errorHost: null,
+  notesHost: null,
   pageHost: null,
   accounts: [],
   hosts: null,
   historyStart: null,
   historyBytes: null,
+  loadSecs: null,
   hostError: null,
   choiceError: null,
   // A frame question of `refreshNewInstall` is under way.
   frameAsked: false,
-  range: "thisWeek",
+  range: "weeks5",
   excluded: new Set(),
   host: "*",
   page: "overview",
@@ -99,7 +99,7 @@ function newInstallNote() {
     h("p", { class: "stats-fresh-text", text: first }),
     h("p", {
       class: "stats-fresh-text",
-      text: "Then Activity and Rhythm fill in as you work, the weekly numbers once a first weekly window has ended.",
+      text: "Then Activity fills in as you work, the money once a first limit window is read.",
     }),
   ]);
 }
@@ -115,8 +115,8 @@ class EmptyRange extends Error {
 
 // The one list of views the frame and every page use: the stored accounts and,
 // after them, one view per provider subscription. A provider subscription's id
-// is its `account.acc`, the id its weeks and This-week rows carry. `price` is
-// the snapshot's monthly price, `null` when none is entered.
+// is its `account.acc`. `price` is the snapshot's monthly price, `null` when
+// none is entered.
 function accountsFrom(snapshot) {
   if (!isObject(snapshot)) return [];
   const views = [];
@@ -358,11 +358,18 @@ function renderFrame() {
   state.tabrow.appendChild(renderPageTabs());
   const spacer = h("span", { class: "sp" });
   state.tabrow.appendChild(spacer);
+  const metaParts = [];
   if (state.historyBytes !== null) {
+    metaParts.push(`history: ${historySizeText(state.historyBytes)}`);
+  }
+  if (typeof state.loadSecs === "number" && Number.isFinite(state.loadSecs)) {
+    metaParts.push(`page in ${state.loadSecs.toFixed(1)} s`);
+  }
+  if (metaParts.length > 0) {
     state.tabrow.appendChild(
       h("span", {
         class: "stats-history",
-        text: `history: ${historySizeText(state.historyBytes)}`,
+        text: metaParts.join(" · "),
       })
     );
   }
@@ -428,16 +435,213 @@ function selectTab(id) {
   void loadPage();
 }
 
-function open(tab) {
-  selectTab(tab);
+// ---------------------------------------------------------------------------
+// shared helpers handed to every page in `env` (U-1, R11, R12)
+// ---------------------------------------------------------------------------
+
+function mondayOf(date) {
+  const local = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+  const offset = (local.getDay() + 6) % 7;
+  local.setDate(local.getDate() - offset);
+  return local;
+}
+
+function rangeWordsFor(range, historyStart) {
+  switch (range) {
+    case "thisWeek":
+      return "this week";
+    case "lastWeek":
+      return "last week";
+    case "weeks5":
+      return "the 5 weeks";
+    case "weeks13":
+      return "the 13 weeks";
+    case "weeks52":
+      return "the 52 weeks";
+    case "all": {
+      if (typeof historyStart !== "string") return "all weeks";
+      const start = new Date(historyStart);
+      if (Number.isNaN(start.getTime())) return "all weeks";
+      const a = mondayOf(start);
+      const b = mondayOf(new Date());
+      const weeks = Math.max(1, Math.round((b.getTime() - a.getTime()) / (7 * 86400000)) + 1);
+      return weeks === 1 ? "this week" : `the ${weeks} weeks`;
+    }
+    default:
+      throw new Error(`unknown range ${JSON.stringify(range)}`);
+  }
+}
+
+function subscriptionAbbr(id) {
+  return accountNameText(state.accounts, id);
+}
+
+function formatWhole(value) {
+  return Number(value).toLocaleString("en-US");
+}
+
+function noteLines(notes, warnings) {
+  const lines = [];
+  if (isObject(notes)) {
+    if (Array.isArray(notes.neverRead)) {
+      for (const id of notes.neverRead) {
+        lines.push(`${subscriptionAbbr(id)} has a price and no usage reading yet: it is not in Paid.`);
+      }
+    }
+    if (Array.isArray(notes.withoutPrice)) {
+      for (const id of notes.withoutPrice) {
+        lines.push(`No price for ${subscriptionAbbr(id)}: it is not in the money.`);
+      }
+    }
+    if (Array.isArray(notes.unpricedModels)) {
+      for (const item of notes.unpricedModels) {
+        if (
+          !isObject(item) ||
+          typeof item.model !== "string" ||
+          item.model === "" ||
+          typeof item.tokens !== "number" ||
+          !Number.isSafeInteger(item.tokens) ||
+          item.tokens < 0
+        ) {
+          throw new Error(`invalid unpricedModels entry ${JSON.stringify(item)}`);
+        }
+        const unit = item.tokens === 1 ? "token" : "tokens";
+        lines.push(`No API price for ${item.model} (${formatWhole(item.tokens)} ${unit}): not in API value.`);
+      }
+    }
+  } else if (Array.isArray(notes)) {
+    for (const line of notes) {
+      if (typeof line !== "string") throw new Error(`invalid note ${JSON.stringify(line)}`);
+      if (line !== "") lines.push(line);
+    }
+  }
+  if (Array.isArray(warnings)) {
+    for (const warning of warnings) {
+      if (typeof warning !== "string") throw new Error(`invalid warning ${JSON.stringify(warning)}`);
+      if (warning !== "" && !lines.includes(warning)) lines.push(warning);
+    }
+  }
+  return lines;
+}
+
+function renderNotes(token, notes, warnings) {
+  if (token !== state.loadToken || !state.active || !state.notesHost) return;
+  clear(state.notesHost);
+  const lines = noteLines(notes, warnings);
+  for (const text of lines) {
+    state.notesHost.appendChild(h("p", { class: "stats-note", text }));
+  }
+}
+
+function makeAmount(currency) {
+  return function amount(value, options) {
+    const opts = isObject(options)
+      ? options
+      : typeof options === "string"
+        ? { reason: options }
+        : {};
+    if (value === null || value === undefined) {
+      const node = h("span", { text: "—" });
+      const reason =
+        typeof opts.reason === "string" && opts.reason !== ""
+          ? opts.reason
+          : typeof currency !== "string" || !/^[A-Z]{3}$/.test(currency)
+            ? "no currency set in Settings"
+            : "not available";
+      node.title = reason;
+      return node;
+    }
+    if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+      throw new Error(`invalid money amount ${String(value)}`);
+    }
+    if (opts.bare === true && typeof currency === "string" && /^[A-Z]{3}$/.test(currency)) {
+      const full = amountText(value, currency);
+      const suffix = ` ${currency}`;
+      const text = full.endsWith(suffix) ? full.slice(0, -suffix.length) : full;
+      return h("span", { text, title: full });
+    }
+    return amountNode(value, currency);
+  };
+}
+
+function makeMoneyBar(currency) {
+  return function moneyBar(split, options) {
+    if (!isObject(split)) {
+      throw new Error("moneyBar needs a Split object");
+    }
+    const opts = isObject(options) ? options : {};
+    for (const name of ["paid", "used", "expired", "open", "notRead", "extra"]) {
+      const num = split[name];
+      if (typeof num !== "number" || !Number.isFinite(num) || num < 0) {
+        throw new Error(`invalid split.${name}: ${JSON.stringify(num)}`);
+      }
+    }
+    const { paid, used, expired, open, notRead, extra } = split;
+    const neededScale = paid > 0 && extra > 0 ? 1 + extra / paid : 1;
+    let extraScale = neededScale;
+    if (opts.extraScale !== undefined) {
+      if (
+        typeof opts.extraScale !== "number" ||
+        !Number.isFinite(opts.extraScale) ||
+        opts.extraScale < 1
+      ) {
+        throw new Error(`invalid extraScale: ${JSON.stringify(opts.extraScale)}`);
+      }
+      if (neededScale > opts.extraScale + 1e-9) {
+        throw new Error(
+          `split extra ratio ${neededScale.toFixed(4)} exceeds extraScale ${opts.extraScale}`
+        );
+      }
+      extraScale = opts.extraScale;
+    }
+    const fmt = (v) => amountText(v, currency);
+    const tipParts = [`Paid ${fmt(paid)}`];
+    if (used > 0) tipParts.push(`Used ${fmt(used)}`);
+    if (expired > 0) tipParts.push(`Expired ${fmt(expired)}`);
+    if (open > 0) tipParts.push(`still open ${fmt(open)}`);
+    if (notRead > 0) tipParts.push(`not read ${fmt(notRead)}`);
+    if (extra > 0) tipParts.push(`Extra +${fmt(extra)}`);
+    const row = h("span", {
+      class: `stats-mrow${opts.big ? " stats-mrow-big" : ""}`,
+      title: tipParts.join(" · "),
+    });
+    const hasExtraSpace = extraScale > 1;
+    const bar = h("span", { class: "stats-mbar" });
+    bar.style.width = hasExtraSpace
+      ? `calc((100% - 3px) * ${(1 / extraScale).toFixed(6)})`
+      : "100%";
+    if (paid > 0) {
+      const segs = [
+        ["u", used, `Used ${fmt(used)}`],
+        ["e", expired, `Expired ${fmt(expired)}`],
+        ["o", open, `still open ${fmt(open)}`],
+        ["q", notRead, `not read ${fmt(notRead)}`],
+      ];
+      for (const [cls, val, tip] of segs) {
+        if (val <= 0) continue;
+        const part = h("i", { class: `stats-mbar-${cls}`, title: tip });
+        part.style.width = `${((val / paid) * 100).toFixed(2)}%`;
+        bar.appendChild(part);
+      }
+    }
+    row.appendChild(bar);
+    if (paid > 0 && extra > 0) {
+      const extraEl = h("span", {
+        class: "stats-mbar-x",
+        title: `Extra +${fmt(extra)}, outside Paid`,
+      });
+      extraEl.style.width = `calc((100% - 3px) * ${(extra / paid / extraScale).toFixed(6)})`;
+      row.appendChild(extraEl);
+    }
+    return row;
+  };
 }
 
 // ---------------------------------------------------------------------------
 // the commands
 // ---------------------------------------------------------------------------
 
-// A command's reply as it comes, asked with the page's query: for a command
-// that never says "nothing recorded" (the Overview's This-week card).
+// A command's reply as it comes, asked with the page's query.
 async function ask(command, extra) {
   const args = { query: state.query };
   if (isObject(extra)) Object.assign(args, extra);
@@ -509,8 +713,11 @@ async function loadPage() {
   if (!state.active || !state.pageHost) return;
   hideTip();
   const token = ++state.loadToken;
+  state.loadSecs = null;
   clear(state.errorHost);
+  if (state.notesHost) clear(state.notesHost);
   state.query = buildQuery();
+  renderFrame();
   showHostError();
   showChoiceError();
 
@@ -533,23 +740,30 @@ async function loadPage() {
     return;
   }
   if (token !== state.loadToken || !state.active) return;
+  const currency = pageCurrency();
+  const historyStart = typeof state.historyStart === "string" ? state.historyStart : null;
   const env = {
     query: state.query,
     call,
     ask,
     accounts: chosenAccounts(),
-    open,
-    currency: pageCurrency(),
-    historyStart: typeof state.historyStart === "string" ? state.historyStart : null,
+    currency,
+    historyStart,
+    rangeWords: rangeWordsFor(state.range, historyStart),
+    notes: (notes, warnings) => renderNotes(token, notes, warnings),
+    moneyBar: makeMoneyBar(currency),
+    amount: makeAmount(currency),
   };
   // A page draws into its own stage: a page that loses the race to a newer load
   // writes into a stage that is never shown, so it cannot leave half a page.
   const stage = h("div", { class: "stats-page-stage" });
+  const startedAt = performance.now();
   try {
     await module.show(stage, env);
   } catch (error) {
     if (token !== state.loadToken || !state.active) return;
     clear(state.pageHost);
+    if (state.notesHost) clear(state.notesHost);
     if (error && error.name === "EmptyRange") {
       state.pageHost.appendChild(h("p", { class: "stats-empty", text: errorMessage(error) }));
     } else {
@@ -558,6 +772,8 @@ async function loadPage() {
     return;
   }
   if (token !== state.loadToken || !state.active) return;
+  state.loadSecs = (performance.now() - startedAt) / 1000;
+  renderFrame();
   clear(state.pageHost);
   state.pageHost.appendChild(stage);
 }
@@ -572,10 +788,12 @@ function buildRoot(container) {
   state.head = h("div", { class: "stats-head" });
   state.tabrow = h("div", { class: "stats-tabrow" });
   state.errorHost = h("div", { class: "stats-errors" });
+  state.notesHost = h("div", { class: "stats-notes" });
   state.pageHost = h("div", { class: "stats-page" });
   root.appendChild(state.head);
   root.appendChild(state.tabrow);
   root.appendChild(state.errorHost);
+  root.appendChild(state.notesHost);
   root.appendChild(state.pageHost);
   container.appendChild(root);
   state.root = root;
@@ -621,7 +839,7 @@ export async function render(container, context) {
   state.accountKey = state.accounts.map((view) => view.id).join("\u0000");
   state.excluded = readExcluded(state.accounts);
   writeExcluded();
-  state.range = readChoice(RANGE_KEY, RANGES.map((range) => range.id), "thisWeek");
+  state.range = readChoice(RANGE_KEY, RANGES.map((range) => range.id), "weeks5");
   state.host = readChoice(HOST_KEY, (value) => typeof value === "string" && value !== "", "*");
   state.page = pageFromSub(context.sub) || readChoice(TAB_KEY, PAGE_IDS, "overview");
   state.query = buildQuery();
@@ -690,11 +908,13 @@ export function unmount() {
   state.head = null;
   state.tabrow = null;
   state.errorHost = null;
+  state.notesHost = null;
   state.pageHost = null;
   state.accounts = [];
   state.hosts = null;
   state.historyStart = null;
   state.historyBytes = null;
+  state.loadSecs = null;
   state.hostError = null;
   state.choiceError = null;
   state.excluded = new Set();

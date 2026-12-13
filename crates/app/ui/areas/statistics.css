@@ -192,8 +192,99 @@
   white-space: nowrap;
 }
 
-.stats-errors:empty {
+.stats-errors:empty,
+.stats-notes:empty {
   display: none;
+}
+
+.stats-notes {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--card);
+  flex-shrink: 0;
+}
+
+.stats-note {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 16px;
+}
+
+/* The one money bar for Split (U-1, R12): used, expired, still open, not read
+   inside Paid; extra drawn dashed beyond its end. */
+.stats-mrow {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  width: 100%;
+}
+
+.stats-mbar {
+  display: flex;
+  height: 8px;
+  border-radius: 4px;
+  overflow: hidden;
+  background: var(--track);
+  flex-shrink: 0;
+}
+
+.stats-mbar i {
+  display: block;
+  height: 100%;
+}
+
+.stats-mbar i + i {
+  border-left: 1px solid var(--card);
+}
+
+.stats-mbar-u,
+.stats-lg-u {
+  background: var(--focus);
+}
+
+.stats-mbar-e,
+.stats-lg-e {
+  background: repeating-linear-gradient(
+    135deg,
+    var(--danger) 0 3px,
+    color-mix(in oklab, var(--danger) 25%, transparent) 3px 6px
+  );
+}
+
+.stats-mbar-o,
+.stats-lg-o {
+  background: color-mix(in oklab, var(--muted) 35%, transparent);
+}
+
+.stats-mbar-q,
+.stats-lg-q {
+  background: repeating-linear-gradient(
+    90deg,
+    var(--warn) 0 2px,
+    transparent 2px 4px
+  );
+}
+
+.stats-mbar-x,
+.stats-lg-x {
+  display: block;
+  height: 8px;
+  border-radius: 4px;
+  border: 1px dashed var(--focus);
+  background: color-mix(in oklab, var(--focus) 14%, transparent);
+  flex-shrink: 0;
+}
+
+.stats-mrow-big .stats-mbar,
+.stats-mrow-big .stats-mbar-x {
+  height: 16px;
+  border-radius: 5px;
 }
 
 .stats-empty {
