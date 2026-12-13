@@ -3124,7 +3124,7 @@ mod tests {
         // One Claude account with finished weeks and the running Ollama
         // subscription: only the Claude row counts in the totals.
         let q = Query {
-            range: crate::stats::RangeKey::Days30,
+            range: crate::stats::RangeKey::Weeks5,
             accounts: vec![tiny.lb().id.clone(), "ollama".to_string()],
             host: None,
         };
@@ -3214,7 +3214,7 @@ mod tests {
 
         // Google alone: the total names Google's reason, not a missing week.
         let q = Query {
-            range: crate::stats::RangeKey::Days30,
+            range: crate::stats::RangeKey::Weeks5,
             accounts: vec!["sam@mail.example".to_string()],
             host: None,
         };

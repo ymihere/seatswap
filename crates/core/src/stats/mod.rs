@@ -32,7 +32,6 @@ pub mod overview;
 pub mod plans;
 pub mod projects;
 pub mod subscriptions;
-pub mod weeks;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StatsError {
@@ -126,15 +125,15 @@ pub(crate) fn windows_span(weeks: &[AccountWeek], range: &Range) -> Range {
     span
 }
 
-/// The range switch of the statistics area.
+/// The range switch of the statistics area (R11).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum RangeKey {
     ThisWeek,
     LastWeek,
-    Days30,
-    Days90,
-    Months12,
+    Weeks5,
+    Weeks13,
+    Weeks52,
     All,
 }
 
@@ -173,21 +172,19 @@ pub struct Ctx<'a, Tz: TimeZone + Copy = FixedOffset> {
     pub zone: Tz,
 }
 
-/// ThisWeek: Monday 00:00 local of this week .. now. LastWeek: the week before. Days30 / Days90 / Months12: from the
-/// Monday 00:00 of the week that holds now - 30 d / 90 d / 365 d .. now. All: from the Monday 00:00 local of the
-/// week that holds the first record .. now, so every page's first calendar week holds all its windows; when the
-/// history holds no record, from this week's Monday 00:00.
+/// ThisWeek: Monday 00:00 local of this week .. now. LastWeek: the week before.
+/// Weeks5 / Weeks13 / Weeks52: from the Monday 00:00 local of the week N - 1 weeks before the
+/// running week .. now (R11). All: from the Monday 00:00 local of the week that holds the first
+/// record .. now, so every page's first calendar week holds all its windows; when the history
+/// holds no record, from this week's Monday 00:00.
 pub fn range_of<Tz: TimeZone + Copy>(key: RangeKey, ctx: &Ctx<Tz>) -> Result<Range, StatsError> {
     let this_week = week_start(ctx.now, &ctx.zone);
     let (from, to) = match key {
         RangeKey::ThisWeek => (this_week, ctx.now),
         RangeKey::LastWeek => (previous_week_start(this_week, &ctx.zone), this_week),
-        RangeKey::Days30 => (week_start(ctx.now - Duration::days(30), &ctx.zone), ctx.now),
-        RangeKey::Days90 => (week_start(ctx.now - Duration::days(90), &ctx.zone), ctx.now),
-        RangeKey::Months12 => (
-            week_start(ctx.now - Duration::days(365), &ctx.zone),
-            ctx.now,
-        ),
+        RangeKey::Weeks5 => (weeks_before(this_week, 4, &ctx.zone), ctx.now),
+        RangeKey::Weeks13 => (weeks_before(this_week, 12, &ctx.zone), ctx.now),
+        RangeKey::Weeks52 => (weeks_before(this_week, 51, &ctx.zone), ctx.now),
         RangeKey::All => (
             first_record(ctx)?
                 .map(|first| week_start(first, &ctx.zone))
@@ -196,6 +193,12 @@ pub fn range_of<Tz: TimeZone + Copy>(key: RangeKey, ctx: &Ctx<Tz>) -> Result<Ran
         ),
     };
     Range::between(Some(from), Some(to)).map_err(StatsError::from)
+}
+
+/// Monday 00:00 local time `n` calendar weeks before the week holding `week`.
+fn weeks_before<Tz: TimeZone + Copy>(week: DateTime<Utc>, n: i64, zone: &Tz) -> DateTime<Utc> {
+    let monday = week.with_timezone(zone).date_naive() - Duration::weeks(n);
+    local_date_start(monday, zone)
 }
 
 /// The instant a local wall-clock time starts at: one that does not exist (a
@@ -496,26 +499,6 @@ pub(crate) fn account_weeks_so_far<Tz: TimeZone + Copy>(
     ))
 }
 
-/// The chosen accounts' weekly windows still running at `ctx.now`
-/// ([`Valuer::running_windows`]), one account week each, wherever their
-/// midpoint lies: the windows Overview's This-week card shows, whatever range
-/// the page has. Claude's accounts alone: a provider subscription's running
-/// week is that card's provider row, not an account row. Each is priced at its
-/// own midpoint like any account week; its use is the use so far (`final −
-/// from`) and it has expired nothing yet.
-pub(crate) fn running_account_weeks<Tz: TimeZone + Copy>(
-    ctx: &Ctx<Tz>,
-    q: &Query,
-    valuer: &Valuer,
-) -> Vec<AccountWeek> {
-    let running = valuer
-        .running_windows(ctx.now)
-        .into_iter()
-        .filter(|window| Company::of_account(&window.account) == Company::Anthropic)
-        .map(|window| (window, true));
-    weeks_of_windows(ctx, &Range::ALL, q, valuer, running)
-}
-
 /// One month of an Ollama subscription (decision P-2 9): the share of the
 /// month's credits used, the money of that use and the money the finished month
 /// left unused.
@@ -577,60 +560,6 @@ pub fn subscription_months<Tz: TimeZone + Copy>(
             }
         })
         .collect())
-}
-
-/// What a range that holds now says about the chosen accounts' running weekly
-/// windows that count in a week it does not show: a window counts in the week
-/// of its midpoint, and a running window's midpoint lies within three and a
-/// half days of now, so it can count in last week or in next week. One
-/// sentence per such week, last week first, e.g. `AC's running weekly window
-/// counts in last week, the week that holds its middle.`; empty when the range
-/// does not hold now or every running window counts in one of its weeks.
-pub(crate) fn running_elsewhere<Tz: TimeZone + Copy>(
-    ctx: &Ctx<Tz>,
-    range: &Range,
-    q: &Query,
-    valuer: &Valuer,
-) -> Vec<String> {
-    if ctx.now < range.from || ctx.now > range.to {
-        return Vec::new();
-    }
-    let this_week = week_start(ctx.now, &ctx.zone);
-    // Last week's and next week's running windows, by account name.
-    let mut before: Vec<String> = Vec::new();
-    let mut after: Vec<String> = Vec::new();
-    for window in valuer.running_windows(ctx.now) {
-        if !account_chosen(ctx, q, Some(&window.account)) {
-            continue;
-        }
-        let Some(midpoint) = window_midpoint(&window) else {
-            continue;
-        };
-        let week = week_start(midpoint, &ctx.zone);
-        let name = account_abbr(ctx, &window.account);
-        if midpoint < range.from && week < this_week {
-            before.push(name);
-        } else if week >= range.to && week > this_week {
-            after.push(name);
-        }
-    }
-    let sentence = |names: &[String], when: &str| match names {
-        [one] => format!(
-            "{one}'s running weekly window counts in {when}, the week that holds its middle."
-        ),
-        _ => format!(
-            "The running weekly windows of {} count in {when}, the week that holds their middle.",
-            join_names(names)
-        ),
-    };
-    let mut sentences = Vec::new();
-    if !before.is_empty() {
-        sentences.push(sentence(&before, "last week"));
-    }
-    if !after.is_empty() {
-        sentences.push(sentence(&after, "next week"));
-    }
-    sentences
 }
 
 /// The account weeks of `windows` (each with whether it still runs): the
@@ -1065,6 +994,7 @@ pub(crate) fn top_three(mut items: Vec<(String, f64)>) -> Vec<(String, f64)> {
 /// others' shares. A project without a priced API part is left out, as is a
 /// total whose API value is unknown or 0: a share of nothing is no share.
 /// `by_project` and `total` are sums of [`Values::of`].
+#[cfg_attr(not(test), allow(dead_code))] // used again by O-1 (WeekRow.projects)
 pub(crate) fn api_shares(
     by_project: BTreeMap<String, Values>,
     total: &Values,
@@ -1977,9 +1907,9 @@ pub(crate) mod tests {
         assert_eq!(last_week.from, utc("2026-11-09T00:00:00Z"));
         assert_eq!(last_week.to, utc("2026-11-16T00:00:00Z"));
 
-        let days30 = range_of(RangeKey::Days30, &ctx).unwrap();
-        assert_eq!(days30.from, utc("2026-10-19T00:00:00Z"));
-        assert_eq!(days30.to, tiny.now);
+        let weeks5 = range_of(RangeKey::Weeks5, &ctx).unwrap();
+        assert_eq!(weeks5.from, utc("2026-10-19T00:00:00Z"));
+        assert_eq!(weeks5.to, tiny.now);
     }
 
     #[test]
@@ -2752,8 +2682,8 @@ pub(crate) mod tests {
         assert_eq!(last_week.from, utc("2026-11-08T23:00:00Z"));
         assert_eq!(last_week.to, utc("2026-11-15T23:00:00Z"));
 
-        let days30 = range_of(RangeKey::Days30, &ctx).unwrap();
-        assert_eq!(days30.from, utc("2026-10-18T23:00:00Z"));
+        let weeks5 = range_of(RangeKey::Weeks5, &ctx).unwrap();
+        assert_eq!(weeks5.from, utc("2026-10-18T23:00:00Z"));
     }
 
     /// The hours are counted by the minute: 30 working minutes are half an
@@ -3663,6 +3593,108 @@ pub(crate) mod tests {
         assert!(
             api_shares(by_project, &zero_total).is_empty(),
             "a share of a known 0 is no share"
+        );
+    }
+
+    /// `weeks5` is five calendar weeks on every weekday (Monday morning to
+    /// Sunday night), `weeks13` thirteen, `weeks52` fifty-two (R11, Review Focus 6).
+    #[test]
+    fn five_weeks_are_five_calendar_weeks_on_every_weekday() {
+        let tiny = tiny();
+        // Mon 16 Nov 2026 .. Sun 22 Nov 2026, each weekday at 08:00 UTC.
+        for day in 0..7 {
+            let now = utc("2026-11-16T08:00:00Z") + Duration::days(day);
+            let ctx = Ctx { now, ..tiny.ctx() };
+            for (key, expected) in [
+                (RangeKey::Weeks5, 5),
+                (RangeKey::Weeks13, 13),
+                (RangeKey::Weeks52, 52),
+            ] {
+                let range = range_of(key, &ctx).expect("week range");
+                let columns = week_columns(&range, &ctx.zone);
+                assert_eq!(
+                    columns.len(),
+                    expected,
+                    "day +{day} ({now}) with {key:?}: got {} columns",
+                    columns.len()
+                );
+                assert_eq!(range.to, now);
+            }
+        }
+    }
+
+    /// Across a daylight-saving change, `weeks5` / `weeks13` / `weeks52` still
+    /// start at Monday 00:00 local time on both sides of the change.
+    #[test]
+    fn week_ranges_keep_monday_midnight_across_a_clock_change() {
+        let tiny = tiny();
+        // After the spring-forward change (last Sunday of March 2026 = 29 Mar, +02:00):
+        // Mon 30 Mar 2026 09:00 local (+02:00) = 07:00 UTC.
+        // 4 weeks back lands on Mon 2 Mar 2026 00:00 +01:00 = 2026-03-01T23:00:00Z.
+        let spring_ctx = Ctx {
+            now: utc("2026-03-30T07:00:00Z"),
+            ..ctx_with(&tiny, SummerZone)
+        };
+        for (key, expected) in [
+            (RangeKey::Weeks5, 5),
+            (RangeKey::Weeks13, 13),
+            (RangeKey::Weeks52, 52),
+        ] {
+            let range = range_of(key, &spring_ctx).expect("spring week range");
+            let local_start = range.from.with_timezone(&SummerZone);
+            assert_eq!(local_start.weekday().num_days_from_monday(), 0, "{key:?}");
+            assert_eq!(local_start.time(), NaiveTime::MIN, "{key:?}");
+            assert_eq!(week_columns(&range, &SummerZone).len(), expected, "{key:?}");
+        }
+        let w5 = range_of(RangeKey::Weeks5, &spring_ctx).expect("weeks5 across spring");
+        assert_eq!(w5.from, utc("2026-03-01T23:00:00Z"));
+        assert_eq!(
+            w5.from
+                .with_timezone(&SummerZone)
+                .offset()
+                .local_minus_utc(),
+            3600
+        );
+        assert_eq!(
+            w5.to.with_timezone(&SummerZone).offset().local_minus_utc(),
+            7200
+        );
+
+        // Across the fall-back change (last Sunday of October 2026 = 25 Oct, +01:00):
+        // Mon 26 Oct 2026 09:00 local (+01:00) = 08:00 UTC.
+        // 4 weeks back lands on Mon 28 Sep 2026 00:00 +02:00 = 2026-09-27T22:00:00Z.
+        let fall_ctx = Ctx {
+            now: utc("2026-10-26T08:00:00Z"),
+            ..ctx_with(&tiny, FallZone)
+        };
+        for (key, expected) in [
+            (RangeKey::Weeks5, 5),
+            (RangeKey::Weeks13, 13),
+            (RangeKey::Weeks52, 52),
+        ] {
+            let range = range_of(key, &fall_ctx).expect("fall week range");
+            let local_start = range.from.with_timezone(&FallZone);
+            assert_eq!(local_start.weekday().num_days_from_monday(), 0, "{key:?}");
+            assert_eq!(local_start.time(), NaiveTime::MIN, "{key:?}");
+            assert_eq!(week_columns(&range, &FallZone).len(), expected, "{key:?}");
+        }
+        let fall_w5 = range_of(RangeKey::Weeks5, &fall_ctx).expect("weeks5 across fall");
+        assert_eq!(fall_w5.from, utc("2026-09-27T22:00:00Z"));
+        assert_eq!(
+            fall_w5
+                .from
+                .with_timezone(&FallZone)
+                .offset()
+                .local_minus_utc(),
+            7200
+        );
+        assert_eq!(
+            fall_w5
+                .to
+                .with_timezone(&FallZone)
+                .offset()
+                .local_minus_utc(),
+            3600
         );
     }
 }

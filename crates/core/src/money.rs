@@ -1856,19 +1856,6 @@ impl Valuer {
         running
     }
 
-    /// The newest running month of `account` at `now`: Ollama's credits period,
-    /// or `None` when no reading of the account names a month that still runs.
-    pub(crate) fn running_month(
-        &self,
-        account: &AccountRef,
-        now: DateTime<Utc>,
-    ) -> Option<MonthWindow> {
-        self.month_windows(account)
-            .into_iter()
-            .filter(|month| month.end > now)
-            .max_by_key(|month| month.last_sample)
-    }
-
     /// Every month of an Ollama subscription that the history holds, finished
     /// and running, oldest end first: the use of the credits, the money of that
     /// use at the month's price, and why the money is missing.

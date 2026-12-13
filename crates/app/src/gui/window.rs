@@ -47,7 +47,7 @@ use seatswap_core::projects::{self, ProjectId};
 use seatswap_core::providers;
 #[cfg(feature = "gui")]
 use seatswap_core::stats::{
-    self, activity, forecast, overview, plans, projects as stats_projects, weeks, Ctx, Empty, Query,
+    self, activity, forecast, overview, plans, projects as stats_projects, Ctx, Empty, Query,
 };
 #[cfg(feature = "gui")]
 use seatswap_core::store::{
@@ -817,63 +817,6 @@ pub(crate) fn stats_overview_at<Tz: TimeZone + Copy>(
     })
 }
 
-/// The Overview's This-week card. It ignores the query's range, so it never
-/// says "nothing recorded" and does not go through [`stats_page`]: without a
-/// running window its lists are empty and the page says so itself.
-#[cfg(feature = "gui")]
-pub(crate) fn stats_this_week_at<Tz: TimeZone + Copy>(
-    parts: &StatsParts,
-    history: &HistoryDir,
-    now: DateTime<Utc>,
-    zone: Tz,
-    query: &Query,
-) -> Result<overview::ThisWeek, String> {
-    overview::this_week_card(&parts.ctx(history, now, zone), query)
-        .map_err(|error| error.to_string())
-}
-
-#[cfg(feature = "gui")]
-pub(crate) fn stats_weeks_at<Tz: TimeZone + Copy>(
-    parts: &StatsParts,
-    history: &HistoryDir,
-    now: DateTime<Utc>,
-    zone: Tz,
-    query: &Query,
-) -> Result<Page<weeks::WeeksPage>, String> {
-    stats_page(parts, history, now, zone, query, |ctx| {
-        weeks::weeks(ctx, query)
-    })
-}
-
-#[cfg(feature = "gui")]
-pub(crate) fn stats_week_summary_at<Tz: TimeZone + Copy>(
-    parts: &StatsParts,
-    history: &HistoryDir,
-    now: DateTime<Utc>,
-    zone: Tz,
-    query: &Query,
-    week: DateTime<Utc>,
-) -> Result<Page<weeks::WeekSummary>, String> {
-    stats_page(parts, history, now, zone, query, |ctx| {
-        weeks::week_summary(ctx, query, week)
-    })
-}
-
-#[cfg(feature = "gui")]
-pub(crate) fn stats_window_detail_at<Tz: TimeZone + Copy>(
-    parts: &StatsParts,
-    history: &HistoryDir,
-    now: DateTime<Utc>,
-    zone: Tz,
-    query: &Query,
-    account_id: &str,
-    end: DateTime<Utc>,
-) -> Result<Page<weeks::WindowDetail>, String> {
-    stats_page(parts, history, now, zone, query, |ctx| {
-        weeks::window_detail(ctx, account_id, end)
-    })
-}
-
 #[cfg(feature = "gui")]
 pub(crate) fn stats_projects_at<Tz: TimeZone + Copy>(
     parts: &StatsParts,
@@ -974,19 +917,6 @@ pub(crate) fn stats_forecast_at<Tz: TimeZone + Copy>(
 }
 
 #[cfg(feature = "gui")]
-pub(crate) fn stats_rhythm_at<Tz: TimeZone + Copy>(
-    parts: &StatsParts,
-    history: &HistoryDir,
-    now: DateTime<Utc>,
-    zone: Tz,
-    query: &Query,
-) -> Result<Page<activity::RhythmPage>, String> {
-    stats_page(parts, history, now, zone, query, |ctx| {
-        activity::rhythm(ctx, query)
-    })
-}
-
-#[cfg(feature = "gui")]
 pub(crate) fn stats_activity_at<Tz: TimeZone + Copy>(
     parts: &StatsParts,
     history: &HistoryDir,
@@ -1045,57 +975,6 @@ pub(crate) async fn stats_overview(
 
 #[cfg(feature = "gui")]
 #[tauri::command]
-pub(crate) async fn stats_this_week(
-    state: State<'_, super::GuiState>,
-    query: Query,
-) -> Result<overview::ThisWeek, String> {
-    stats_command(state, move |parts, history, now, offset| {
-        stats_this_week_at(parts, history, now, offset, &query)
-    })
-    .await
-}
-
-#[cfg(feature = "gui")]
-#[tauri::command]
-pub(crate) async fn stats_weeks(
-    state: State<'_, super::GuiState>,
-    query: Query,
-) -> Result<Page<weeks::WeeksPage>, String> {
-    stats_command(state, move |parts, history, now, offset| {
-        stats_weeks_at(parts, history, now, offset, &query)
-    })
-    .await
-}
-
-#[cfg(feature = "gui")]
-#[tauri::command]
-pub(crate) async fn stats_week_summary(
-    state: State<'_, super::GuiState>,
-    query: Query,
-    week: DateTime<Utc>,
-) -> Result<Page<weeks::WeekSummary>, String> {
-    stats_command(state, move |parts, history, now, offset| {
-        stats_week_summary_at(parts, history, now, offset, &query, week)
-    })
-    .await
-}
-
-#[cfg(feature = "gui")]
-#[tauri::command]
-pub(crate) async fn stats_window_detail(
-    state: State<'_, super::GuiState>,
-    query: Query,
-    account_id: String,
-    end: DateTime<Utc>,
-) -> Result<Page<weeks::WindowDetail>, String> {
-    stats_command(state, move |parts, history, now, offset| {
-        stats_window_detail_at(parts, history, now, offset, &query, &account_id, end)
-    })
-    .await
-}
-
-#[cfg(feature = "gui")]
-#[tauri::command]
 pub(crate) async fn stats_projects(
     state: State<'_, super::GuiState>,
     query: Query,
@@ -1141,18 +1020,6 @@ pub(crate) async fn stats_forecast(
     let no_plan = no_plan_text(snapshot.burn.as_ref(), &snapshot.views)?;
     stats_command(state, move |parts, history, now, offset| {
         stats_forecast_at(parts, history, now, offset, inputs, no_plan)
-    })
-    .await
-}
-
-#[cfg(feature = "gui")]
-#[tauri::command]
-pub(crate) async fn stats_rhythm(
-    state: State<'_, super::GuiState>,
-    query: Query,
-) -> Result<Page<activity::RhythmPage>, String> {
-    stats_command(state, move |parts, history, now, offset| {
-        stats_rhythm_at(parts, history, now, offset, &query)
     })
     .await
 }
@@ -3109,44 +2976,11 @@ mod tests {
 
         let overview =
             stats_overview_at(&parts, &tiny.history, now, offset, &query).expect("the overview");
-        match overview {
-            Page::Data(overview) => {
-                // The history counts the two finished weeks' 120 EUR and the
-                // running windows' use so far (LB 30 %, AC 40 %, 25.38 EUR);
-                // the card still shows the two windows.
-                assert!(
-                    (overview.kpis.used - 145.3846).abs() < 0.001,
-                    "used {}",
-                    overview.kpis.used
-                );
-            }
-            Page::Empty(empty) => panic!("the tiny history is not empty: {empty:?}"),
-        }
-        let card =
-            stats_this_week_at(&parts, &tiny.history, now, offset, &query).expect("the card");
-        let running: Vec<f64> = card.accounts.iter().map(|account| account.used).collect();
-        assert_eq!(running, vec![30.0, 40.0]);
+        assert!(
+            matches!(overview, Page::Data(_)),
+            "the tiny history is not empty: {overview:?}"
+        );
 
-        assert!(stats_weeks_at(&parts, &tiny.history, now, offset, &query).is_ok());
-        assert!(stats_week_summary_at(
-            &parts,
-            &tiny.history,
-            now,
-            offset,
-            &query,
-            "2026-11-09T00:00:00Z".parse().expect("a week")
-        )
-        .is_ok());
-        assert!(stats_window_detail_at(
-            &parts,
-            &tiny.history,
-            now,
-            offset,
-            &query,
-            &tiny.accounts[0].id,
-            "2026-11-09T17:00:00Z".parse().expect("a window end")
-        )
-        .is_ok());
         assert!(stats_projects_at(&parts, &tiny.history, now, offset, &query).is_ok());
         assert!(stats_project_detail_at(
             &parts,
@@ -3158,7 +2992,6 @@ mod tests {
         )
         .is_ok());
         assert!(stats_subscriptions_at(&parts, &tiny.history, now, offset, &query).is_ok());
-        assert!(stats_rhythm_at(&parts, &tiny.history, now, offset, &query).is_ok());
         assert!(stats_activity_at(&parts, &tiny.history, now, offset, &query).is_ok());
 
         let inputs = Inputs {
@@ -3329,6 +3162,13 @@ mod tests {
             host: None,
         };
 
+        let before = stats_overview_at(&parts, &tiny.history, tiny.now, tiny.offset, &query)
+            .expect("the overview before the second write");
+        assert!(
+            matches!(before, Page::Data(_)),
+            "the tiny history is not empty"
+        );
+
         // The second write into the same folder must not add a second copy of
         // every record: it is refused.
         let error = fixture::write(dir.path())
@@ -3336,14 +3176,12 @@ mod tests {
             .expect("the second fixture is refused");
         assert!(error.ends_with("is not empty"), "{error}");
 
-        let overview = stats_overview_at(&parts, &tiny.history, tiny.now, tiny.offset, &query)
-            .expect("the overview");
-        let Page::Data(overview) = overview else {
-            panic!("the tiny history is not empty");
-        };
+        let after = stats_overview_at(&parts, &tiny.history, tiny.now, tiny.offset, &query)
+            .expect("the overview after the refused write");
         assert_eq!(
-            overview.kpis.switches.user, 1,
-            "the switches are counted twice"
+            serde_json::to_value(&after).expect("after as JSON"),
+            serde_json::to_value(&before).expect("before as JSON"),
+            "the refused write changed the overview answer"
         );
     }
 
@@ -3503,60 +3341,22 @@ mod tests {
         );
     }
 
-    /// The This-week card ignores the range: on the accounts' first day, last
-    /// week holds no record and the Overview says "nothing recorded yet", but
-    /// the card still lists the two weekly windows running now.
     #[cfg(feature = "gui")]
     #[test]
-    fn an_empty_range_still_has_the_this_week_card() {
-        let dir = tempfile::tempdir().expect("a temp folder");
-        let tiny = fixture::write(dir.path()).expect("the tiny fixture");
-        // A history of today's usage readings only: the fixture's two.
-        let readings = tiny
-            .history
-            .read_claude::<seatswap_core::history::Sample>(
-                &seatswap_core::history::Range::ALL,
-                &seatswap_core::history::Hosts::All,
-            )
-            .expect("the fixture's readings");
-        let today: Vec<_> = readings
-            .records
-            .into_iter()
-            .map(|hosted| hosted.record)
-            .filter(|sample| sample.t > tiny.now - Duration::days(1))
-            .collect();
-        assert_eq!(today.len(), 2, "LB's and AC's reading of today");
-        let first_day = tempfile::tempdir().expect("a second temp folder");
-        let history = HistoryDir::at(first_day.path(), "atlas");
-        history.append_many(&today).expect("today's readings");
-
-        let app = AppPaths::at(dir.path());
-        let parts = stats_ctx_parts(&app, &history).expect("the statistics parts");
-        let query = Query {
-            range: RangeKey::LastWeek,
-            accounts: Vec::new(),
-            host: None,
-        };
-        let overview = stats_overview_at(&parts, &history, tiny.now, tiny.offset, &query)
-            .expect("the overview command");
-        assert!(
-            matches!(overview, Page::Empty(_)),
-            "last week holds no record: {overview:?}"
-        );
-        let card = stats_this_week_at(&parts, &history, tiny.now, tiny.offset, &query)
-            .expect("the card command");
-        let running: Vec<(&str, f64)> = card
-            .accounts
-            .iter()
-            .map(|account| (account.id.as_str(), account.used))
-            .collect();
-        assert_eq!(
-            running,
-            vec![
-                (tiny.accounts[0].id.as_str(), 30.0),
-                (tiny.accounts[1].id.as_str(), 40.0)
-            ]
-        );
+    fn the_gone_commands_are_not_registered() {
+        let commands = include_str!("mod.rs");
+        for gone in [
+            "stats_this_week",
+            "stats_weeks",
+            "stats_week_summary",
+            "stats_window_detail",
+            "stats_rhythm",
+        ] {
+            assert!(
+                !commands.contains(gone),
+                "{gone} is gone and must not be registered"
+            );
+        }
     }
 
     /// A range with no record says "nothing recorded yet" on every page, not
@@ -3589,32 +3389,6 @@ mod tests {
                 .expect("the overview command"),
         );
         assert_empty(
-            stats_weeks_at(&parts, &tiny.history, now, offset, &query).expect("the weeks command"),
-        );
-        assert_empty(
-            stats_week_summary_at(
-                &parts,
-                &tiny.history,
-                now,
-                offset,
-                &query,
-                "2026-12-07T00:00:00Z".parse().expect("this week"),
-            )
-            .expect("the week summary command"),
-        );
-        assert_empty(
-            stats_window_detail_at(
-                &parts,
-                &tiny.history,
-                now,
-                offset,
-                &query,
-                &tiny.accounts[0].id,
-                "2026-11-09T17:00:00Z".parse().expect("a window end"),
-            )
-            .expect("the window detail command"),
-        );
-        assert_empty(
             stats_projects_at(&parts, &tiny.history, now, offset, &query)
                 .expect("the projects command"),
         );
@@ -3632,10 +3406,6 @@ mod tests {
         assert_empty(
             stats_subscriptions_at(&parts, &tiny.history, now, offset, &query)
                 .expect("the subscriptions command"),
-        );
-        assert_empty(
-            stats_rhythm_at(&parts, &tiny.history, now, offset, &query)
-                .expect("the rhythm command"),
         );
         assert_empty(
             stats_activity_at(&parts, &tiny.history, now, offset, &query)
