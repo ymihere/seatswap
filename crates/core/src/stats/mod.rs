@@ -439,6 +439,7 @@ pub fn account_weeks<Tz: TimeZone + Copy>(
         ctx.accounts,
         ctx.provider_subscriptions,
         ctx.warnings,
+        &ctx.zone,
     )?;
     account_weeks_valued(ctx, range, q, &valuer)
 }
@@ -537,6 +538,7 @@ pub fn subscription_months<Tz: TimeZone + Copy>(
         ctx.accounts,
         ctx.provider_subscriptions,
         ctx.warnings,
+        &ctx.zone,
     )?;
     Ok(valuer
         .month_windows(account)
@@ -1996,6 +1998,7 @@ pub(crate) mod tests {
             &tiny.accounts,
             &[],
             &tiny.warnings,
+            &tiny.offset,
         )
         .expect("a valuer");
         let tokens = tiny
@@ -2130,6 +2133,7 @@ pub(crate) mod tests {
             ctx.accounts,
             &[],
             ctx.warnings,
+            &ctx.zone,
         )
         .expect("the valuer");
 
@@ -3202,6 +3206,7 @@ pub(crate) mod tests {
                 &tiny.accounts,
                 &tiny.provider_subscriptions,
                 &RefCell::new(Vec::new()),
+                &tiny.offset,
             )
             .expect("a valuer");
             for record in [&first, &second] {

@@ -361,6 +361,7 @@ pub(crate) fn subscriptions_in<Tz: TimeZone + Copy>(
         ctx.accounts,
         ctx.provider_subscriptions,
         ctx.warnings,
+        &ctx.zone,
     )?;
     let weeks = account_weeks_valued(ctx, range, q, &valuer)?;
     let subjects = chosen_subjects(ctx, q);

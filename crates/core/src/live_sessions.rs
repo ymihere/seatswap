@@ -2258,6 +2258,7 @@ mod tests {
             accounts,
             &[],
             &std::cell::RefCell::new(Vec::new()),
+            &chrono::Utc,
         )
         .expect("a valuer")
     }
@@ -3350,6 +3351,7 @@ mod tests {
             api_currency: Some("EUR".to_string()),
             api_missing: None,
             subscription_missing: None,
+            week: None,
         };
         let usd = Valued {
             api: Some(2.0),
@@ -3360,6 +3362,7 @@ mod tests {
             api_currency: Some("USD".to_string()),
             api_missing: None,
             subscription_missing: None,
+            week: None,
         };
         let values = Values::of(&[eur, usd], &settings_eur(), &Fx::default(), Utc::now());
 
@@ -3965,6 +3968,7 @@ mod tests {
                 api_currency: Some("USD".to_string()),
                 api_missing: None,
                 subscription_missing: None,
+                week: None,
             }],
             &settings,
             &Fx::default(),
@@ -4532,6 +4536,7 @@ mod tests {
             subscription_missing: Some(crate::money::Missing::NoPrice {
                 model: "claude-x".to_string(),
             }),
+            week: None,
         };
         let priced = Valued {
             api: Some(2.0),
@@ -4542,6 +4547,7 @@ mod tests {
             api_currency: Some("EUR".to_string()),
             api_missing: None,
             subscription_missing: None,
+            week: None,
         };
         let values = Values::of(
             &[missing, priced],
@@ -4825,6 +4831,7 @@ mod tests {
                 api_currency: Some("EUR".to_string()),
                 api_missing: None,
                 subscription_missing: None,
+                week: None,
             },
             Valued {
                 api: Some(3.0),
@@ -4835,6 +4842,7 @@ mod tests {
                 api_currency: Some("EUR".to_string()),
                 api_missing: None,
                 subscription_missing: None,
+                week: None,
             },
             Valued {
                 api: None,
@@ -4849,6 +4857,7 @@ mod tests {
                 subscription_missing: Some(crate::money::Missing::NoPrice {
                     model: "claude-x".to_string(),
                 }),
+                week: None,
             },
         ];
         let settings = settings_eur();

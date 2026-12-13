@@ -535,6 +535,7 @@ fn valuer<Tz: TimeZone + Copy>(ctx: &Ctx<Tz>, range: &Range) -> Result<Valuer, S
         ctx.accounts,
         ctx.provider_subscriptions,
         ctx.warnings,
+        &ctx.zone,
     )?)
 }
 

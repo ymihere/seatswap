@@ -10,7 +10,8 @@ use std::io;
 use std::path::PathBuf;
 
 use chrono::{
-    DateTime, Datelike, Duration, Months, NaiveDate, NaiveDateTime, Timelike, Utc, Weekday,
+    DateTime, Datelike, Duration, Months, NaiveDate, NaiveDateTime, TimeZone, Timelike, Utc,
+    Weekday,
 };
 use serde::{Deserialize, Serialize};
 
@@ -72,6 +73,10 @@ pub enum MoneyError {
     Lock(#[from] LockError),
     #[error("{currency}'s dollar rate {rate} is not a number above 0")]
     BadRate { currency: String, rate: f64 },
+    #[error("the used percent {percent} is not a finite number of 0 or more")]
+    BadPercent { percent: f64 },
+    #[error("the period price {price} is not a finite number of 0 or more")]
+    BadPrice { price: f64 },
     #[error("the range {from} .. {to} lies too close to the end of time to read its windows")]
     RangeTooWide {
         from: DateTime<Utc>,
@@ -1031,10 +1036,95 @@ pub fn api_usd(record: &TokenRecord, prices: &Prices) -> Option<f64> {
     )
 }
 
+/// One week's share of a monthly price: `monthly * 12 / 52` (R2).
+pub fn week_price(monthly: f64) -> f64 {
+    monthly * 12.0 / 52.0
+}
+
 /// The money value of one percent of one week of an account: monthly price ×
 /// 12 / 52 / 100 (spec §1.4).
 pub fn percent_value(monthly_price: f64) -> f64 {
-    monthly_price * 12.0 / 52.0 / 100.0
+    week_price(monthly_price) / 100.0
+}
+
+/// The six money pieces of a paid period or a sum of periods (R1, R3):
+/// `paid = used + expired + open + not_read` always; `extra` stands outside
+/// `paid`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Split {
+    pub paid: f64,
+    pub used: f64,
+    pub expired: f64,
+    pub open: f64,
+    pub not_read: f64,
+    pub extra: f64,
+}
+
+impl std::ops::AddAssign for Split {
+    fn add_assign(&mut self, rhs: Self) {
+        self.paid += rhs.paid;
+        self.used += rhs.used;
+        self.expired += rhs.expired;
+        self.open += rhs.open;
+        self.not_read += rhs.not_read;
+        self.extra += rhs.extra;
+    }
+}
+
+/// How much of a period's limit was used, in percent summed over its windows (R3).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Use {
+    NotRead,
+    Finished(f64),
+    Running(f64),
+}
+
+/// The one money rule (R3): turn a period's price and use into its money pieces.
+/// A non-finite or negative price or percent is an error, never clamped.
+pub fn split(period_price: f64, used: Use) -> Result<Split, MoneyError> {
+    if !period_price.is_finite() || period_price < 0.0 {
+        return Err(MoneyError::BadPrice {
+            price: period_price,
+        });
+    }
+    let price = if period_price == 0.0 {
+        0.0
+    } else {
+        period_price
+    };
+    match used {
+        Use::NotRead => Ok(Split {
+            paid: price,
+            used: 0.0,
+            expired: 0.0,
+            open: 0.0,
+            not_read: price,
+            extra: 0.0,
+        }),
+        Use::Finished(percent) | Use::Running(percent) => {
+            if !percent.is_finite() || percent < 0.0 {
+                return Err(MoneyError::BadPercent { percent });
+            }
+            let p = if percent == 0.0 { 0.0 } else { percent };
+            let used_money = p.min(100.0) / 100.0 * price;
+            let extra = (p - 100.0).max(0.0) / 100.0 * price;
+            let rest = price - used_money;
+            let (expired, open) = match used {
+                Use::Finished(_) => (rest, 0.0),
+                Use::Running(_) => (0.0, rest),
+                Use::NotRead => (0.0, 0.0),
+            };
+            Ok(Split {
+                paid: price,
+                used: used_money,
+                expired,
+                open,
+                not_read: 0.0,
+                extra,
+            })
+        }
+    }
 }
 
 /// The money of one weekly window, in the display currency: a full window is
@@ -1091,9 +1181,6 @@ pub enum Missing {
     },
     PriceWithoutCurrency,
     NoReading,
-    UnpricedInWeek {
-        model: String,
-    },
     /// Ollama's reading names no credits month, so there is no allowance to
     /// take a share of.
     NoMonthlyAllowance,
@@ -1123,12 +1210,6 @@ impl std::fmt::Display for Missing {
                 "the account's price was entered before a currency was set; enter it again",
             ),
             Missing::NoReading => f.write_str("no reading of that week's usage"),
-            Missing::UnpricedInWeek { model } => {
-                write!(
-                    f,
-                    "that week also has tokens of {model}, which has no price"
-                )
-            }
             Missing::NoMonthlyAllowance => f.write_str("no monthly allowance in Ollama's reading"),
             Missing::NoWeekReading => f.write_str("no reading of this week's usage"),
             Missing::NoMonthReading => f.write_str("no reading of this month's usage"),
@@ -1169,6 +1250,52 @@ pub struct Valued {
     pub api_missing: Option<Missing>,
     /// Why `subscription` is `None`; `None` when it has a value.
     pub subscription_missing: Option<Missing>,
+    /// The calendar week of the record's paid period (R5); `None` when the
+    /// record belongs to no paid period.
+    pub week: Option<DateTime<Utc>>,
+}
+
+/// One window inside a [`PaidPeriod`] (R2).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PeriodWindow {
+    pub start: DateTime<Utc>,
+    pub end: DateTime<Utc>,
+    pub used: f64,
+    pub running: bool,
+    pub reset: bool,
+    pub plan: Option<String>,
+}
+
+/// One subscription and one calendar week with at least one booked window (R2).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PaidPeriod {
+    pub account: AccountRef,
+    pub week: DateTime<Utc>,
+    pub kind: LimitKind,
+    pub windows: Vec<PeriodWindow>,
+    pub running: bool,
+    pub used: f64,
+    pub price: Result<f64, Missing>,
+    pub uncertain: bool,
+}
+
+/// The four history reads [`Valuer::build`] makes, so a caller that reads the
+/// history once (such as `stats::book`) can hand them directly to
+/// [`Valuer::from_reads`].
+pub struct ValuerReads {
+    pub windows: Vec<Hosted<WindowRecord>>,
+    pub samples: Vec<Hosted<Sample>>,
+    pub events: Vec<Hosted<Event>>,
+    pub tokens: Vec<Hosted<TokenRecord>>,
+}
+
+/// Internal storage for one [`PaidPeriod`] inside [`Valuer`]: its public
+/// summary, its [`split`] money pieces, and the sum of priced API USD of every
+/// token record in its windows.
+struct PeriodEntry {
+    period: PaidPeriod,
+    split: Result<Split, Missing>,
+    api_sum: f64,
 }
 
 /// One subscription's window, with what its records are split by: a Claude
@@ -1191,12 +1318,16 @@ struct WeekWindow {
     percent: Option<f64>,
     /// Whether `used` came from a finished [`WindowRecord`].
     finished: bool,
+    reset: bool,
+    plan: Option<String>,
+    uncertain: bool,
     last_sample: Option<DateTime<Utc>>,
-    /// The sum of [`api_usd`] of every record of this account in this window.
+    /// The sum of [`api_usd`] of every priced record of this account in this
+    /// window.
     api_sum: f64,
-    /// The first record of this account in this window that has tokens but no
-    /// price, in read order: no subscription value of the window can be split.
-    unpriced: Option<String>,
+    /// The [`PaidPeriod`] this window was booked into (`None` for a sample
+    /// window superseded by an early reset or lacking a reading).
+    period: Option<usize>,
 }
 
 /// One month of an Ollama subscription (decision P-2 9): the use of the
@@ -1248,6 +1379,9 @@ pub struct Valuer {
     /// Each account's windows, by their place in `windows`, in the order they
     /// were added: a lookup reads only the account's own windows.
     account_windows: HashMap<AccountRef, Vec<usize>>,
+    /// Every paid period with a window among the reads, sorted by week then
+    /// account (R2).
+    periods: Vec<PeriodEntry>,
     /// For each reset window, the reading it began at, by the account, the
     /// limit kind and that reading's time: the `from` of the running window it
     /// opened.
@@ -1412,7 +1546,7 @@ impl Valuer {
     // The eight inputs are the valuer's whole context; a parameter struct no
     // caller shares would only hide them (decision P-2 1).
     #[allow(clippy::too_many_arguments)]
-    pub fn build(
+    pub fn build<Tz: TimeZone + Copy>(
         history: &HistoryDir,
         range: &Range,
         prices: &Prices,
@@ -1421,6 +1555,7 @@ impl Valuer {
         accounts: &[Account],
         provider_subscriptions: &[ProviderSubscription],
         warnings: &RefCell<Vec<String>>,
+        zone: &Tz,
     ) -> Result<Valuer, MoneyError> {
         let widened = Range {
             from: range
@@ -1449,14 +1584,48 @@ impl Valuer {
         let tokens = keep_warnings(warnings, || {
             history.read::<TokenRecord>(&widened, &Hosts::All)
         })?;
+        let reads = ValuerReads {
+            windows: windows.records,
+            samples: samples.records,
+            events: events.records,
+            tokens: tokens.records,
+        };
+        Self::from_reads(
+            &reads,
+            range,
+            prices,
+            fx,
+            settings,
+            accounts,
+            provider_subscriptions,
+            warnings,
+            zone,
+        )
+    }
 
+    /// Build a [`Valuer`] from history reads a caller already holds (R15).
+    /// Groups every active window into [`PaidPeriod`]s by calendar week in
+    /// `zone` (R2), values each period through [`split`] (R3), and splits each
+    /// period's Used money across its priced token records (R5).
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_reads<Tz: TimeZone + Copy>(
+        reads: &ValuerReads,
+        range: &Range,
+        prices: &Prices,
+        fx: &Fx,
+        settings: &Settings,
+        accounts: &[Account],
+        provider_subscriptions: &[ProviderSubscription],
+        warnings: &RefCell<Vec<String>>,
+        zone: &Tz,
+    ) -> Result<Valuer, MoneyError> {
         // The OpenAI subscriptions `accounts.json` stores: a host without a
         // `providerSwitch` uses the one of them when there is exactly one
         // (decision P-2 2). Neither a window nor a sample of the read range
         // decides this, so a record's subscription does not depend on the
         // page's range.
         let openai_accounts = openai_subscriptions(provider_subscriptions);
-        let provider_timelines = provider_switch_timelines(&events.records);
+        let provider_timelines = provider_switch_timelines(&reads.events);
 
         // A reset window says where the window that began at the reset started:
         // the first reading of the same limit at or after the reset. That
@@ -1467,7 +1636,7 @@ impl Valuer {
         // week and Ollama's month both use the rule.
         let mut window_starts: HashMap<AccountRef, BTreeMap<(String, DateTime<Utc>), f64>> =
             HashMap::new();
-        for hosted in &windows.records {
+        for hosted in &reads.windows {
             let record = &hosted.record;
             let Some(kind) = valued_kind(&record.account, &record.k, record.m.as_deref()) else {
                 continue;
@@ -1484,12 +1653,20 @@ impl Valuer {
                     .map(|limit| (sample.record.t, limit.p))
             };
             // The samples are sorted by time: the first one at or after the
-            // reset is the earliest.
-            let after = samples
-                .records
+            // reset (within one window span of the reset, so an old reset from
+            // all-time windows cannot attach to a later range's samples) is the
+            // earliest.
+            let max_span = Duration::days(if is_month_kind(&kind) {
+                LONGEST_WINDOW_DAYS
+            } else {
+                7
+            });
+            let after = reads
+                .samples
                 .partition_point(|sample| sample.record.t < record.end);
-            let first = samples.records[after..]
+            let first = reads.samples[after..]
                 .iter()
+                .take_while(|sample| sample.record.t - record.end < max_span)
                 .filter(|sample| sample.record.account == record.account)
                 .find_map(start_of);
             if let Some((t, percent)) = first {
@@ -1510,7 +1687,7 @@ impl Valuer {
             .filter(AccountRef::is_claude)
             .collect();
         let mut readings: HashMap<AccountRef, Vec<Reading>> = HashMap::new();
-        for hosted in &samples.records {
+        for hosted in &reads.samples {
             let account = &hosted.record.account;
             if !stored_anthropic.contains(account) {
                 continue;
@@ -1528,12 +1705,13 @@ impl Valuer {
         }
 
         let mut valuer = Valuer {
-            timelines: timelines(&events.records),
+            timelines: timelines(&reads.events),
             provider_timelines,
             openai_accounts,
             readings,
             windows: Vec::new(),
             account_windows: HashMap::new(),
+            periods: Vec::new(),
             window_starts,
             price_changes: BTreeMap::new(),
             stored_prices: accounts
@@ -1559,7 +1737,21 @@ impl Valuer {
             fx: fx.clone(),
             settings: settings.clone(),
         };
-        for hosted in &windows.records {
+        for hosted in &reads.events {
+            if let EventKind::PriceChanged {
+                account,
+                amount,
+                currency,
+            } = &hosted.record.kind
+            {
+                valuer
+                    .price_changes
+                    .entry(account.clone())
+                    .or_default()
+                    .push((hosted.record.t, *amount, currency.clone()));
+            }
+        }
+        for hosted in &reads.windows {
             // Only a window of the page's own range is named (its midpoint in
             // `range`, as the weeks list places it), not one of the neighbouring
             // weeks the widened read takes in for valuing.
@@ -1576,28 +1768,173 @@ impl Valuer {
             }
             valuer.finished_window(&hosted.record)?;
         }
-        for hosted in &samples.records {
+        for hosted in &reads.samples {
             valuer.sample_window(&hosted.record)?;
         }
         valuer.sample_windows_used();
-        for hosted in &events.records {
-            if let EventKind::PriceChanged {
-                account,
-                amount,
-                currency,
-            } = &hosted.record.kind
-            {
-                valuer
-                    .price_changes
-                    .entry(account.clone())
-                    .or_default()
-                    .push((hosted.record.t, *amount, currency.clone()));
-            }
-        }
-        for hosted in &tokens.records {
+        valuer.build_periods(range.to, zone)?;
+        for hosted in &reads.tokens {
             valuer.add_to_window(hosted, prices);
         }
         Ok(valuer)
+    }
+
+    /// Every paid period with a window among the reads, sorted by calendar week
+    /// then account (R2).
+    pub fn periods(&self) -> Vec<PaidPeriod> {
+        self.periods
+            .iter()
+            .map(|entry| entry.period.clone())
+            .collect()
+    }
+
+    /// Whether an unfinished sample window `idx` was superseded by a reset or a
+    /// newer window before its `end` arrived (so it is a pre-reset ghost, not an
+    /// active window).
+    fn sample_window_superseded(&self, idx: usize) -> bool {
+        let window = &self.windows[idx];
+        if window.finished {
+            return false;
+        }
+        let Some(last_sample) = window.last_sample else {
+            return true;
+        };
+        let jitter = Duration::seconds(60);
+        let Some(own) = self.account_windows.get(&window.account) else {
+            return false;
+        };
+        for &other_idx in own {
+            if other_idx == idx {
+                continue;
+            }
+            let other = &self.windows[other_idx];
+            if other.kind != window.kind {
+                continue;
+            }
+            if other.finished {
+                if other.reset
+                    && other.start <= last_sample + jitter
+                    && last_sample < other.end
+                    && other.end + jitter < window.end
+                {
+                    return true;
+                }
+            } else if let Some(other_last) = other.last_sample {
+                if other_last > last_sample && other_last + jitter < window.end {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// Group every active window into [`PaidPeriod`]s by calendar week in `zone`
+    /// and subscription, price each period at its last window's midpoint, and
+    /// compute its [`Split`] through [`split`] (R2, R3).
+    fn build_periods<Tz: TimeZone + Copy>(
+        &mut self,
+        range_end: DateTime<Utc>,
+        zone: &Tz,
+    ) -> Result<(), MoneyError> {
+        type PeriodKey = (DateTime<Utc>, AccountRef, String);
+        let mut groups: BTreeMap<PeriodKey, (LimitKind, Vec<usize>)> = BTreeMap::new();
+        for idx in 0..self.windows.len() {
+            let window = &self.windows[idx];
+            if window.used.is_none() {
+                continue;
+            }
+            if !window.finished && self.sample_window_superseded(idx) {
+                continue;
+            }
+            let week = if is_month_kind(&window.kind) {
+                crate::stats::week_start(window.end, zone)
+            } else {
+                let midpoint = window.start + (window.end - window.start) / 2;
+                crate::stats::week_start(midpoint, zone)
+            };
+            groups
+                .entry((
+                    week,
+                    window.account.clone(),
+                    window.kind.as_api().to_string(),
+                ))
+                .or_insert_with(|| (window.kind.clone(), Vec::new()))
+                .1
+                .push(idx);
+        }
+
+        let mut periods = Vec::with_capacity(groups.len());
+        for ((week, account, _), (kind, mut indices)) in groups {
+            indices.sort_by(|&a, &b| {
+                let wa = &self.windows[a];
+                let wb = &self.windows[b];
+                wa.end.cmp(&wb.end).then_with(|| wa.start.cmp(&wb.start))
+            });
+            let mut period_windows = Vec::with_capacity(indices.len());
+            let mut used = 0.0;
+            let mut uncertain = false;
+            for &idx in &indices {
+                let w = &self.windows[idx];
+                let w_used = w.used.unwrap_or(0.0);
+                if !w_used.is_finite() || w_used < 0.0 {
+                    return Err(MoneyError::BadPercent { percent: w_used });
+                }
+                let w_running = !w.finished && w.end > range_end;
+                used += w_used;
+                uncertain |= w.uncertain;
+                period_windows.push(PeriodWindow {
+                    start: w.start,
+                    end: w.end,
+                    used: w_used,
+                    running: w_running,
+                    reset: w.reset,
+                    plan: w.plan.clone(),
+                });
+            }
+            let Some(last) = period_windows.last() else {
+                continue;
+            };
+            let running = last.running;
+            let monthly = self.window_price(&account, last.start, last.end);
+            let price = monthly.map(|m| {
+                if is_month_kind(&kind) {
+                    m
+                } else {
+                    week_price(m)
+                }
+            });
+            let period_split = match &price {
+                Ok(period_price) => {
+                    let use_kind = if running {
+                        Use::Running(used)
+                    } else {
+                        Use::Finished(used)
+                    };
+                    Ok(split(*period_price, use_kind)?)
+                }
+                Err(missing) => Err(missing.clone()),
+            };
+            let period_idx = periods.len();
+            for &idx in &indices {
+                self.windows[idx].period = Some(period_idx);
+            }
+            periods.push(PeriodEntry {
+                period: PaidPeriod {
+                    account,
+                    week,
+                    kind,
+                    windows: period_windows,
+                    running,
+                    used,
+                    price,
+                    uncertain,
+                },
+                split: period_split,
+                api_sum: 0.0,
+            });
+        }
+        self.periods = periods;
+        Ok(())
     }
 
     /// The index of the account's window of `kind` that ends like `end`, adding
@@ -1631,15 +1968,19 @@ impl Valuer {
             from: None,
             percent: None,
             finished: false,
+            reset: false,
+            plan: None,
+            uncertain: false,
             last_sample: None,
             api_sum: 0.0,
-            unpriced: None,
+            period: None,
         });
         self.windows.len() - 1
     }
 
-    /// The account's first window of `kind`, in the order they were added, that
-    /// holds `at` (`start <= at < end`).
+    /// The account's first active window of `kind`, in the order they were
+    /// added, that holds `at` (`start <= at < end`). Skips sample windows that
+    /// were superseded by an early reset (`period.is_none()`).
     fn window_holding(
         &self,
         account: &AccountRef,
@@ -1652,7 +1993,10 @@ impl Valuer {
             .copied()
             .find(|index| {
                 let window = &self.windows[*index];
-                window.kind == *kind && window.start <= at && at < window.end
+                window.period.is_some()
+                    && window.kind == *kind
+                    && window.start <= at
+                    && at < window.end
             })
     }
 
@@ -1681,6 +2025,9 @@ impl Valuer {
         // has already named it in the warnings.
         window.used = Some(window_used(record).unwrap_or(0.0));
         window.finished = true;
+        window.reset = record.reset;
+        window.plan = record.plan.clone();
+        window.uncertain = record.uncertain;
         window.last_sample = Some(record.last_sample);
         Ok(())
     }
@@ -1789,13 +2136,10 @@ impl Valuer {
         let Some(index) = self.window_holding(&account, &kind, record.t) else {
             return;
         };
-        match api_usd(record, prices) {
-            Some(usd) => self.windows[index].api_sum += usd,
-            None => {
-                let window = &mut self.windows[index];
-                if window.unpriced.is_none() {
-                    window.unpriced = Some(record.model.clone());
-                }
+        if let Some(usd) = api_usd(record, prices) {
+            self.windows[index].api_sum += usd;
+            if let Some(period_idx) = self.windows[index].period {
+                self.periods[period_idx].api_sum += usd;
             }
         }
     }
@@ -2008,6 +2352,15 @@ impl Valuer {
         // its 0 US dollars), never NoAccount. A provider record takes its share
         // of its own subscription's window, and without a price that share is
         // missing with its reason while the API value stays (Review Focus 5).
+        let kind = match company {
+            Company::Anthropic | Company::OpenAI | Company::Google => LimitKind::WeeklyAll,
+            Company::Ollama => monthly_credits(),
+        };
+        let period_idx = account
+            .as_ref()
+            .and_then(|acc| self.window_holding(acc, &kind, record.t))
+            .and_then(|index| self.windows[index].period);
+        let week = period_idx.map(|idx| self.periods[idx].period.week);
         let no_tokens = record.input == 0 && record.out == 0 && record.cw == 0 && record.cr == 0;
         let (subscription, subscription_missing) = if no_tokens {
             (Some(0.0), None)
@@ -2021,12 +2374,6 @@ impl Valuer {
                 ),
                 (Some(_), None) => (None, Some(account_missing.unwrap_or(Missing::NoAccount))),
                 (Some(usd), Some(account)) => {
-                    let kind = match company {
-                        Company::Anthropic | Company::OpenAI | Company::Google => {
-                            LimitKind::WeeklyAll
-                        }
-                        Company::Ollama => monthly_credits(),
-                    };
                     match self.subscription(account, &kind, record.t, usd) {
                         Ok(value) => (Some(value), None),
                         Err(missing) => (None, Some(missing)),
@@ -2043,6 +2390,7 @@ impl Valuer {
             api_currency,
             api_missing,
             subscription_missing,
+            week,
         }
     }
 
@@ -2073,29 +2421,19 @@ impl Valuer {
         // keeps "that week", OpenAI says "this week" and Ollama "this month"
         // (decision P-2 7).
         let no_reading = self.no_reading(account);
-        let window = self
+        let period_idx = self
             .window_holding(account, kind, at)
-            .map(|index| &self.windows[index])
-            .ok_or(no_reading.clone())?;
-        let used = window.used.ok_or(no_reading)?;
-        let price = self.window_price(&window.account, window.start, window.end)?;
-        if let Some(model) = &window.unpriced {
-            return Err(Missing::UnpricedInWeek {
-                model: model.clone(),
-            });
-        }
-        // The week has no API value to split (all its prices are 0, or it holds
-        // only records without tokens): this record's share is 0.
-        if window.api_sum <= 0.0 {
+            .and_then(|index| self.windows[index].period)
+            .ok_or(no_reading)?;
+        let entry = &self.periods[period_idx];
+        let period_split = entry.split.as_ref().map_err(Clone::clone)?;
+        // The period has no priced API value to split (all its prices are 0, or
+        // it holds only records without tokens): this record's share is 0.
+        if entry.api_sum <= 0.0 {
             return Ok(0.0);
         }
-        // One percent of a week is a week's share of the monthly price; one
-        // percent of Ollama's month is a hundredth of it (decision P-2 3).
-        let used_money = match kind {
-            LimitKind::WeeklyAll => window_money(price, used).used,
-            _ => month_money(price, used).used,
-        };
-        Ok(usd / window.api_sum * used_money)
+        // R5: a record's money is its share of its paid period's Used money.
+        Ok(usd / entry.api_sum * period_split.used)
     }
 
     /// The price of the window from `start` to `end`: the account's price at
@@ -2597,6 +2935,7 @@ pub(crate) mod tests {
             &[],
             &[],
             &RefCell::new(Vec::new()),
+            &Utc,
         )
         .expect("a valuer");
         let flash = valuer.value(
@@ -2792,6 +3131,7 @@ pub(crate) mod tests {
             &[],
             &[],
             &RefCell::new(Vec::new()),
+            &Utc,
         )
         .expect("a valuer");
 
@@ -3144,6 +3484,7 @@ pub(crate) mod tests {
             &stored_three(),
             &[],
             &RefCell::new(Vec::new()),
+            &Utc,
         )
         .expect("a valuer")
     }
@@ -3739,6 +4080,7 @@ pub(crate) mod tests {
             &[account],
             &[],
             &RefCell::new(Vec::new()),
+            &Utc,
         )
         .expect("a valuer");
 
@@ -3783,6 +4125,7 @@ pub(crate) mod tests {
             &[account_with_price(Some(140.0))],
             &[],
             &RefCell::new(Vec::new()),
+            &Utc,
         )
         .expect("a valuer");
 
@@ -3823,6 +4166,7 @@ pub(crate) mod tests {
             &[account_with_price(Some(140.0))],
             &[],
             &warnings,
+            &Utc,
         )
         .expect("a valuer");
 
@@ -3855,6 +4199,7 @@ pub(crate) mod tests {
             &[account_with_price(Some(200.0))],
             &[],
             &RefCell::new(Vec::new()),
+            &Utc,
         )
         .expect("a valuer");
 
@@ -3905,6 +4250,7 @@ pub(crate) mod tests {
             &[account_with_price(Some(140.0))],
             &[],
             &RefCell::new(Vec::new()),
+            &Utc,
         )
         .expect("a valuer");
 
@@ -3951,6 +4297,7 @@ pub(crate) mod tests {
             &[account],
             &[],
             &RefCell::new(Vec::new()),
+            &Utc,
         )
         .expect("a valuer");
 
@@ -3987,6 +4334,7 @@ pub(crate) mod tests {
             &[account],
             &[],
             &RefCell::new(Vec::new()),
+            &Utc,
         )
         .expect("a valuer");
 
@@ -4015,6 +4363,7 @@ pub(crate) mod tests {
             &[account],
             &[],
             &RefCell::new(Vec::new()),
+            &Utc,
         )
         .expect("a valuer");
 
@@ -4059,6 +4408,7 @@ pub(crate) mod tests {
             &[account],
             &[],
             &RefCell::new(Vec::new()),
+            &Utc,
         )
         .expect("a valuer");
 
@@ -4258,6 +4608,7 @@ pub(crate) mod tests {
             &[account_with_price(Some(180.0))],
             &[],
             &RefCell::new(Vec::new()),
+            &Utc,
         )
         .expect("a valuer");
         let sum = valuer.value("atlas", &opus).subscription.expect("a value")
@@ -4404,6 +4755,7 @@ pub(crate) mod tests {
                 &[account_with_price(None)],
                 &[],
                 &RefCell::new(Vec::new()),
+                &Utc,
             )
             .expect("a valuer")
         };
@@ -4474,21 +4826,26 @@ pub(crate) mod tests {
             &[account_with_price(Some(140.0))],
             &[],
             &RefCell::new(Vec::new()),
+            &Utc,
         )
         .expect("a valuer");
 
         let value = valuer.value("atlas", &opus);
-        assert_eq!(
-            value.subscription, None,
-            "the priced records must not share the unpriced one's tokens"
+        let used = 0.80 * week_price(140.0);
+        assert!(
+            (value.subscription.expect("opus keeps its share") - 0.75 * used).abs() < 1e-9,
+            "an unpriced model in the same week no longer blocks priced records (R5)"
         );
+        assert_eq!(value.subscription_missing, None);
+        assert_eq!(value.api, Some(30.0), "the API value is still known");
+        let unknown_value = valuer.value("atlas", &unknown);
+        assert_eq!(unknown_value.subscription, None);
         assert_eq!(
-            value.subscription_missing,
-            Some(Missing::UnpricedInWeek {
+            unknown_value.subscription_missing,
+            Some(Missing::NoPrice {
                 model: "claude-unknown".to_string()
             })
         );
-        assert_eq!(value.api, Some(30.0), "the API value is still known");
     }
 
     #[test]
@@ -4519,6 +4876,7 @@ pub(crate) mod tests {
             &[account_with_price(Some(140.0))],
             &[],
             &RefCell::new(Vec::new()),
+            &Utc,
         )
         .expect("a valuer");
 
@@ -4584,6 +4942,7 @@ pub(crate) mod tests {
                 &[account_with_price(Some(140.0))],
                 &[],
                 &RefCell::new(Vec::new()),
+                &Utc,
             )
             .expect("a valuer")
             .value("atlas", &opus)
@@ -4632,6 +4991,7 @@ pub(crate) mod tests {
                 std::slice::from_ref(&account),
                 &[],
                 &RefCell::new(Vec::new()),
+                &Utc,
             )
             .expect("a valuer")
             .value("atlas", &opus)
@@ -4681,6 +5041,7 @@ pub(crate) mod tests {
             &[account],
             &[],
             &RefCell::new(Vec::new()),
+            &Utc,
         )
         .expect("a valuer");
 
@@ -4716,6 +5077,7 @@ pub(crate) mod tests {
             &[account_with_price(Some(140.0))],
             &[],
             &RefCell::new(Vec::new()),
+            &Utc,
         )
         .expect("a valuer");
 
@@ -4772,13 +5134,6 @@ pub(crate) mod tests {
             Missing::NoMonthReading.to_string(),
             "no reading of this month's usage"
         );
-        assert_eq!(
-            Missing::UnpricedInWeek {
-                model: "claude-unknown".to_string()
-            }
-            .to_string(),
-            "that week also has tokens of claude-unknown, which has no price"
-        );
     }
 
     #[test]
@@ -4804,6 +5159,7 @@ pub(crate) mod tests {
                 &[],
                 &[],
                 &RefCell::new(Vec::new()),
+                &Utc,
             )
             .expect("a valuer")
             .value("atlas", &opus)
@@ -4856,6 +5212,7 @@ pub(crate) mod tests {
             &[],
             &[],
             &RefCell::new(Vec::new()),
+            &Utc,
         )
         .expect("a valuer")
         .value("atlas", &opus);
@@ -5120,6 +5477,7 @@ pub(crate) mod tests {
             &without.accounts,
             &[],
             &RefCell::new(Vec::new()),
+            &Utc,
         )
         .expect("the valuer");
         let after = Valuer::build(
@@ -5131,6 +5489,7 @@ pub(crate) mod tests {
             &with.accounts,
             &[],
             &RefCell::new(Vec::new()),
+            &Utc,
         )
         .expect("the valuer");
 
@@ -5150,7 +5509,6 @@ pub(crate) mod tests {
                         window.finished,
                         window.last_sample,
                         window.api_sum,
-                        window.unpriced.clone(),
                     )
                 })
                 .collect::<Vec<_>>()
@@ -5214,6 +5572,7 @@ pub(crate) mod tests {
             &[],
             &[subscription(&account, "OA", None)],
             &RefCell::new(Vec::new()),
+            &Utc,
         )
         .expect("a valuer");
 
@@ -5276,6 +5635,7 @@ pub(crate) mod tests {
             &[],
             &[subscription(&account, "OA", None)],
             &RefCell::new(Vec::new()),
+            &Utc,
         )
         .expect("a valuer");
 
@@ -5350,6 +5710,7 @@ pub(crate) mod tests {
                 &[],
                 &two,
                 &RefCell::new(Vec::new()),
+                &Utc,
             )
             .expect("a valuer");
             let value = valuer.value("atlas", &record);
@@ -5369,6 +5730,7 @@ pub(crate) mod tests {
                 &[],
                 &one,
                 &RefCell::new(Vec::new()),
+                &Utc,
             )
             .expect("a valuer");
             let value = valuer.value("atlas", &record);
@@ -5422,6 +5784,7 @@ pub(crate) mod tests {
             &[],
             &stored,
             &RefCell::new(Vec::new()),
+            &Utc,
         )
         .expect("a valuer");
 
@@ -5546,6 +5909,7 @@ pub(crate) mod tests {
             &[account_with_price(Some(140.0))],
             &[],
             &RefCell::new(Vec::new()),
+            &Utc,
         )
         .expect("a valuer");
 
@@ -5621,6 +5985,7 @@ pub(crate) mod tests {
             &[account_with_price(Some(140.0))],
             &[],
             &RefCell::new(Vec::new()),
+            &Utc,
         )
         .expect("a valuer");
 
@@ -5654,13 +6019,6 @@ pub(crate) mod tests {
         assert!(
             (api_sum - 40.0).abs() < 1e-9,
             "the week's API sum is the Claude records' alone, got {api_sum}"
-        );
-        assert!(
-            valuer
-                .windows
-                .iter()
-                .all(|window| window.unpriced.is_none()),
-            "a worker record made the week unpriced"
         );
     }
 
@@ -5709,6 +6067,7 @@ pub(crate) mod tests {
             &[account_with_price(Some(140.0))],
             &[],
             &RefCell::new(Vec::new()),
+            &Utc,
         )
         .expect("a valuer");
 
@@ -5761,6 +6120,7 @@ pub(crate) mod tests {
             &[account_with_price(Some(140.0))],
             &[],
             &RefCell::new(Vec::new()),
+            &Utc,
         )
         .expect("a valuer");
 
@@ -5828,6 +6188,7 @@ pub(crate) mod tests {
             &[account_with_price(Some(140.0))],
             &[],
             &RefCell::new(Vec::new()),
+            &Utc,
         )
         .expect("a valuer");
 
@@ -5901,6 +6262,7 @@ pub(crate) mod tests {
             &[account_with_price(Some(140.0))],
             &[],
             &RefCell::new(Vec::new()),
+            &Utc,
         )
         .expect("a valuer");
 
@@ -5927,6 +6289,485 @@ pub(crate) mod tests {
         assert!(
             (open.api_sum - finished.api_sum).abs() < 1e-9,
             "one record each, not both in the running window"
+        );
+    }
+
+    #[test]
+    fn split_keeps_paid_equal_to_its_parts() {
+        let price = week_price(180.0);
+        for (label, used, exp_used, exp_expired, exp_open, exp_not_read, exp_extra) in [
+            (
+                "finished 37%",
+                Use::Finished(37.0),
+                0.37 * price,
+                0.63 * price,
+                0.0,
+                0.0,
+                0.0,
+            ),
+            (
+                "running 37%",
+                Use::Running(37.0),
+                0.37 * price,
+                0.0,
+                0.63 * price,
+                0.0,
+                0.0,
+            ),
+            ("not read", Use::NotRead, 0.0, 0.0, 0.0, price, 0.0),
+            (
+                "finished 148%",
+                Use::Finished(148.0),
+                price,
+                0.0,
+                0.0,
+                0.0,
+                0.48 * price,
+            ),
+            (
+                "finished 100%",
+                Use::Finished(100.0),
+                price,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+            ),
+        ] {
+            let s = split(price, used).expect(label);
+            assert!((s.paid - price).abs() < 1e-9, "{label}: paid {}", s.paid);
+            assert!((s.used - exp_used).abs() < 1e-9, "{label}: used {}", s.used);
+            assert!(
+                (s.expired - exp_expired).abs() < 1e-9,
+                "{label}: expired {}",
+                s.expired
+            );
+            assert!((s.open - exp_open).abs() < 1e-9, "{label}: open {}", s.open);
+            assert!(
+                (s.not_read - exp_not_read).abs() < 1e-9,
+                "{label}: not_read {}",
+                s.not_read
+            );
+            assert!(
+                (s.extra - exp_extra).abs() < 1e-9,
+                "{label}: extra {}",
+                s.extra
+            );
+            let sum = s.used + s.expired + s.open + s.not_read;
+            assert!(
+                (s.paid - sum).abs() < 1e-9,
+                "{label}: paid {} != parts {sum}",
+                s.paid
+            );
+        }
+    }
+
+    #[test]
+    fn split_refuses_a_percent_that_is_not_a_number_or_below_zero() {
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -0.01, -100.0] {
+            assert!(
+                split(40.0, Use::Finished(bad)).is_err(),
+                "Finished({bad}) must fail"
+            );
+            assert!(
+                split(40.0, Use::Running(bad)).is_err(),
+                "Running({bad}) must fail"
+            );
+        }
+        for bad_price in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -1.0] {
+            assert!(
+                split(bad_price, Use::Finished(50.0)).is_err(),
+                "price {bad_price} must fail"
+            );
+            assert!(
+                split(bad_price, Use::NotRead).is_err(),
+                "NotRead price {bad_price} must fail"
+            );
+        }
+    }
+
+    /// LB, 180 EUR a month: a reset window at 100 % and a second at 48 % with
+    /// midpoints in one calendar week -> one period, used = 41.5385,
+    /// extra = 19.9385, expired = 0 (Review Focus 1).
+    #[test]
+    fn a_week_above_one_hundred_percent_puts_the_rest_into_extra() {
+        let dir = tempdir().expect("tempdir");
+        let history = HistoryDir::at(dir.path(), "atlas");
+        let lb_acc = lb();
+        let mut lb_stored = account_with_price(Some(180.0));
+        lb_stored.price_currency = Some("EUR".to_string());
+        lb_stored.account_uuid = lb_acc.acc.clone();
+        lb_stored.organization_uuid = lb_acc.org.clone();
+        lb_stored.abbr = "LB".to_string();
+
+        // Week of Mon 9 Nov 2026:
+        // Window 1 (reset): Mon 9 Nov 00:00 .. Thu 12 Nov 00:00 (midpoint Tue 10 Nov 12:00), 100 %
+        // Window 2 (ordinary): Thu 12 Nov 00:00 .. Mon 16 Nov 00:00 (midpoint Sat 14 Nov 00:00), 48 %
+        let mut w1 = WindowRecord {
+            account: lb_acc.clone(),
+            k: LimitKind::WeeklyAll,
+            m: None,
+            start: Some(utc("2026-11-09T00:00:00Z")),
+            end: utc("2026-11-12T00:00:00Z"),
+            final_percent: 100.0,
+            lost: None,
+            last_sample: utc("2026-11-11T23:55:00Z"),
+            plan: Some("Max".to_string()),
+            uncertain: false,
+            reset: true,
+            from: None,
+        };
+        let w2 = WindowRecord {
+            account: lb_acc.clone(),
+            k: LimitKind::WeeklyAll,
+            m: None,
+            start: Some(utc("2026-11-12T00:00:00Z")),
+            end: utc("2026-11-16T00:00:00Z"),
+            final_percent: 48.0,
+            lost: Some(52.0),
+            last_sample: utc("2026-11-15T23:55:00Z"),
+            plan: Some("Max".to_string()),
+            uncertain: false,
+            reset: false,
+            from: None,
+        };
+        w1.lost = None;
+        history.append_many(&[w1, w2]).expect("two windows");
+
+        let valuer = Valuer::build(
+            &history,
+            &range("2026-11-09T00:00:00Z", "2026-11-16T00:00:00Z"),
+            &priced_prices(utc("2026-11-01T00:00:00Z")),
+            &empty_fx(),
+            &settings_eur(),
+            &[lb_stored],
+            &[],
+            &RefCell::new(Vec::new()),
+            &Utc,
+        )
+        .expect("a valuer");
+
+        let periods = valuer.periods();
+        assert_eq!(periods.len(), 1, "one paid period for the calendar week");
+        let period = &periods[0];
+        assert_eq!(period.account, lb_acc);
+        assert_eq!(period.week, utc("2026-11-09T00:00:00Z"));
+        assert_eq!(period.windows.len(), 2);
+        assert!(!period.running);
+        assert!((period.used - 148.0).abs() < 1e-9);
+        let price = period.price.clone().expect("period price");
+        let s = split(price, Use::Finished(period.used)).expect("split");
+        assert!((s.used - 41.5385).abs() < 0.0001, "used {}", s.used);
+        assert!((s.extra - 19.9385).abs() < 0.0001, "extra {}", s.extra);
+        assert_eq!(s.expired, 0.0);
+        assert_eq!(s.open, 0.0);
+        assert_eq!(s.not_read, 0.0);
+        assert!((s.paid - 41.5385).abs() < 0.0001, "paid {}", s.paid);
+    }
+
+    /// The same week with records in both windows: the records' money sums to
+    /// 41.5385 (Used), not 61.4770 (Used + Extra) (Review Focus 1).
+    #[test]
+    fn record_money_of_a_period_adds_up_to_its_used_money() {
+        let dir = tempdir().expect("tempdir");
+        let history = HistoryDir::at(dir.path(), "atlas");
+        let lb_acc = lb();
+        let mut lb_stored = account_with_price(Some(180.0));
+        lb_stored.price_currency = Some("EUR".to_string());
+        lb_stored.account_uuid = lb_acc.acc.clone();
+        lb_stored.organization_uuid = lb_acc.org.clone();
+        lb_stored.abbr = "LB".to_string();
+
+        history
+            .append(&live(utc("2026-11-08T00:00:00Z"), Some(lb_acc.clone())))
+            .expect("live LB");
+        let w1 = WindowRecord {
+            account: lb_acc.clone(),
+            k: LimitKind::WeeklyAll,
+            m: None,
+            start: Some(utc("2026-11-09T00:00:00Z")),
+            end: utc("2026-11-12T00:00:00Z"),
+            final_percent: 100.0,
+            lost: None,
+            last_sample: utc("2026-11-11T23:55:00Z"),
+            plan: Some("Max".to_string()),
+            uncertain: false,
+            reset: true,
+            from: None,
+        };
+        let w2 = WindowRecord {
+            account: lb_acc.clone(),
+            k: LimitKind::WeeklyAll,
+            m: None,
+            start: Some(utc("2026-11-12T00:00:00Z")),
+            end: utc("2026-11-16T00:00:00Z"),
+            final_percent: 48.0,
+            lost: Some(52.0),
+            last_sample: utc("2026-11-15T23:55:00Z"),
+            plan: Some("Max".to_string()),
+            uncertain: false,
+            reset: false,
+            from: None,
+        };
+        history.append_many(&[w1, w2]).expect("two windows");
+
+        let r1 = token(
+            utc("2026-11-10T10:00:00Z"),
+            "claude-opus-5-5",
+            0,
+            1_500_000,
+            0,
+            0,
+        );
+        let r2 = token(
+            utc("2026-11-14T10:00:00Z"),
+            "claude-opus-5-5",
+            0,
+            500_000,
+            0,
+            0,
+        );
+        history
+            .append_many(&[r1.clone(), r2.clone()])
+            .expect("records");
+
+        let valuer = Valuer::build(
+            &history,
+            &range("2026-11-09T00:00:00Z", "2026-11-16T00:00:00Z"),
+            &priced_prices(utc("2026-11-01T00:00:00Z")),
+            &empty_fx(),
+            &settings_eur(),
+            &[lb_stored],
+            &[],
+            &RefCell::new(Vec::new()),
+            &Utc,
+        )
+        .expect("a valuer");
+
+        let v1 = valuer.value("atlas", &r1);
+        let v2 = valuer.value("atlas", &r2);
+        assert_eq!(v1.week, Some(utc("2026-11-09T00:00:00Z")));
+        assert_eq!(v2.week, Some(utc("2026-11-09T00:00:00Z")));
+        let m1 = v1.subscription.expect("r1 subscription money");
+        let m2 = v2.subscription.expect("r2 subscription money");
+        let used = week_price(180.0);
+        assert!((m1 + m2 - used).abs() < 1e-9, "sum {} != {used}", m1 + m2);
+        assert!((m1 + m2 - 41.5385).abs() < 0.0001);
+        assert!((m1 - 0.75 * used).abs() < 1e-9, "r1 {m1}");
+        assert!((m2 - 0.25 * used).abs() < 1e-9, "r2 {m2}");
+    }
+
+    /// Two tokens of `qwen-local` beside priced Claude records: the Claude
+    /// records share the whole Used; the local record has `NoPrice` (Review Focus 4).
+    #[test]
+    fn a_record_without_a_model_price_takes_no_share_and_blocks_no_other() {
+        let (history, _dir, opus, haiku, prices) = two_records();
+        history
+            .append(&price_changed(
+                utc("2026-11-06T00:00:00Z"),
+                Some(140.0),
+                Some("EUR"),
+            ))
+            .expect("the account's price");
+        let local = token(utc("2026-11-10T12:00:00Z"), "qwen-local", 0, 2, 0, 0);
+        let unpriced_claude = token(utc("2026-11-10T12:30:00Z"), "claude-no-price", 0, 100, 0, 0);
+        history
+            .append_many(&[local.clone(), unpriced_claude.clone()])
+            .expect("unpriced records");
+        history
+            .append(&weekly_window(
+                utc("2026-11-07T00:00:00Z"),
+                utc("2026-11-14T00:00:00Z"),
+                80.0,
+            ))
+            .expect("a finished window");
+
+        let valuer = Valuer::build(
+            &history,
+            &range("2026-11-10T00:00:00Z", "2026-11-11T00:00:00Z"),
+            &prices,
+            &empty_fx(),
+            &settings_eur(),
+            &[account_with_price(Some(140.0))],
+            &[],
+            &RefCell::new(Vec::new()),
+            &Utc,
+        )
+        .expect("a valuer");
+
+        let v_opus = valuer.value("atlas", &opus);
+        let v_haiku = valuer.value("atlas", &haiku);
+        let v_local = valuer.value("atlas", &local);
+        let v_claude = valuer.value("atlas", &unpriced_claude);
+        let used = 0.80 * week_price(140.0);
+        assert!((v_opus.subscription.expect("opus") - 0.75 * used).abs() < 1e-9);
+        assert!((v_haiku.subscription.expect("haiku") - 0.25 * used).abs() < 1e-9);
+        assert_eq!(v_local.subscription, None);
+        assert_eq!(
+            v_local.subscription_missing,
+            Some(Missing::NoPrice {
+                model: "qwen-local".to_string()
+            })
+        );
+        assert_eq!(
+            v_local.api_missing,
+            Some(Missing::NoPrice {
+                model: "qwen-local".to_string()
+            })
+        );
+        assert_eq!(v_claude.subscription, None);
+        assert_eq!(
+            v_claude.subscription_missing,
+            Some(Missing::NoPrice {
+                model: "claude-no-price".to_string()
+            })
+        );
+    }
+
+    /// Ollama, 20 EUR, ends Tue 10 Nov 2026 22:07 UTC -> week of Mon 9 Nov, price 20.
+    #[test]
+    fn a_month_is_booked_to_the_week_its_end_lies_in() {
+        let dir = tempdir().expect("tempdir");
+        let history = HistoryDir::at(dir.path(), "atlas");
+        let ollama = ollama_subscription();
+        let end = utc("2026-11-10T22:07:00Z");
+        history
+            .append(&WindowRecord {
+                account: ollama.clone(),
+                k: monthly_credits(),
+                m: None,
+                start: Some(utc("2026-10-10T22:07:00Z")),
+                end,
+                final_percent: 65.0,
+                lost: None,
+                last_sample: end - Duration::minutes(5),
+                plan: Some("Cloud".to_string()),
+                uncertain: false,
+                reset: false,
+                from: None,
+            })
+            .expect("Ollama month");
+
+        let valuer = Valuer::build(
+            &history,
+            &range("2026-11-01T00:00:00Z", "2026-11-16T00:00:00Z"),
+            &Prices::default(),
+            &empty_fx(),
+            &settings_eur(),
+            &[],
+            &[subscription(&ollama, "OL", Some(20.0))],
+            &RefCell::new(Vec::new()),
+            &Utc,
+        )
+        .expect("a valuer");
+
+        let periods = valuer.periods();
+        assert_eq!(periods.len(), 1);
+        assert_eq!(periods[0].account, ollama);
+        assert_eq!(periods[0].kind, monthly_credits());
+        assert_eq!(periods[0].week, utc("2026-11-09T00:00:00Z"));
+        assert_eq!(periods[0].price, Ok(20.0));
+        assert!(!periods[0].running);
+        assert!((periods[0].used - 65.0).abs() < 1e-9);
+    }
+
+    /// Two windows whose midpoints fall in two calendar weeks are two paid
+    /// periods; a reset window alone in its week is finished (`running = false`).
+    #[test]
+    fn two_windows_in_two_weeks_are_two_periods() {
+        let dir = tempdir().expect("tempdir");
+        let history = HistoryDir::at(dir.path(), "atlas");
+        let mut w1 = weekly_window(
+            utc("2026-11-02T00:00:00Z"),
+            utc("2026-11-05T00:00:00Z"),
+            60.0,
+        );
+        w1.reset = true;
+        w1.lost = None;
+        let w2 = weekly_window(
+            utc("2026-11-09T00:00:00Z"),
+            utc("2026-11-16T00:00:00Z"),
+            80.0,
+        );
+        history.append_many(&[w1, w2]).expect("two windows");
+
+        let mut ac_stored = account_with_price(Some(140.0));
+        ac_stored.price_currency = Some("EUR".to_string());
+        let valuer = Valuer::build(
+            &history,
+            &range("2026-11-02T00:00:00Z", "2026-11-16T00:00:00Z"),
+            &Prices::default(),
+            &empty_fx(),
+            &settings_eur(),
+            &[ac_stored],
+            &[],
+            &RefCell::new(Vec::new()),
+            &Utc,
+        )
+        .expect("a valuer");
+
+        let periods = valuer.periods();
+        assert_eq!(periods.len(), 2);
+        assert_eq!(periods[0].week, utc("2026-11-02T00:00:00Z"));
+        assert!(!periods[0].running);
+        assert!(periods[0].windows[0].reset);
+        let p0 = periods[0].price.clone().expect("p0 price");
+        let s0 = split(p0, Use::Finished(periods[0].used)).expect("split p0");
+        assert!((s0.expired - 0.40 * p0).abs() < 1e-9, "unused part expires");
+
+        assert_eq!(periods[1].week, utc("2026-11-09T00:00:00Z"));
+        assert!(!periods[1].running);
+        assert!((periods[1].used - 80.0).abs() < 1e-9);
+    }
+
+    /// A price change between two windows of one week: the period takes the
+    /// price at its last window's midpoint.
+    #[test]
+    fn a_period_takes_the_price_at_its_last_windows_midpoint() {
+        let dir = tempdir().expect("tempdir");
+        let history = HistoryDir::at(dir.path(), "atlas");
+        history
+            .append_many(&[
+                price_changed(utc("2026-11-01T00:00:00Z"), Some(140.0), Some("EUR")),
+                price_changed(utc("2026-11-12T12:00:00Z"), Some(200.0), Some("EUR")),
+            ])
+            .expect("price changes");
+        let mut w1 = weekly_window(
+            utc("2026-11-09T00:00:00Z"),
+            utc("2026-11-12T00:00:00Z"),
+            50.0,
+        );
+        w1.reset = true;
+        w1.lost = None;
+        let w2 = weekly_window(
+            utc("2026-11-12T00:00:00Z"),
+            utc("2026-11-16T00:00:00Z"),
+            30.0,
+        );
+        history
+            .append_many(&[w1, w2])
+            .expect("two windows in one week");
+
+        let valuer = Valuer::build(
+            &history,
+            &range("2026-11-09T00:00:00Z", "2026-11-16T00:00:00Z"),
+            &Prices::default(),
+            &empty_fx(),
+            &settings_eur(),
+            &[account_with_price(Some(200.0))],
+            &[],
+            &RefCell::new(Vec::new()),
+            &Utc,
+        )
+        .expect("a valuer");
+
+        let periods = valuer.periods();
+        assert_eq!(periods.len(), 1);
+        assert_eq!(periods[0].windows.len(), 2);
+        let price = periods[0].price.clone().expect("period price");
+        assert!(
+            (price - week_price(200.0)).abs() < 1e-9,
+            "expected week_price(200), got {price}"
         );
     }
 }

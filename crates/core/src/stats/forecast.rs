@@ -148,6 +148,7 @@ pub fn forecast<Tz: TimeZone + Copy>(
         ctx.accounts,
         ctx.provider_subscriptions,
         ctx.warnings,
+        &ctx.zone,
     )?;
 
     // The stored account of every input account, in the input order. A plan

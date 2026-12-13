@@ -726,6 +726,7 @@ mod tests {
             ctx_tiny.accounts,
             ctx_tiny.provider_subscriptions,
             ctx_tiny.warnings,
+            &ctx_tiny.zone,
         )
         .expect("the valuer");
         let periods = periods_for_chosen(&ctx_tiny, &all(), &valuer).expect("the periods");

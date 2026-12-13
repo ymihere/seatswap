@@ -172,6 +172,7 @@ pub(crate) fn overview_in<Tz: TimeZone + Copy>(
         ctx.accounts,
         ctx.provider_subscriptions,
         ctx.warnings,
+        &ctx.zone,
     )?;
     let weeks_so_far = account_weeks_so_far(ctx, range, q, &valuer)?;
     let spans = blocked_spans(ctx, range, q, Company::Anthropic)?;
@@ -965,9 +966,11 @@ mod tests {
             first.projects
         );
         assert_eq!(first.projects[0].0, "atlas");
+        // Under R5 both windows (62 % reset + 30 % ordinary = 92 %) form one
+        // paid period, and this sole priced record carries its whole Used money.
         assert!(
-            close(first.projects[0].1, 41.538_461_5 * 0.62),
-            "the token's share of the first window's 62 %: {}",
+            close(first.projects[0].1, 41.538_461_5 * 0.92),
+            "the token's share of the period's 92 %: {}",
             first.projects[0].1
         );
     }

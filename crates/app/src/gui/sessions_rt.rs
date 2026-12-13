@@ -723,6 +723,7 @@ fn build_pricing(
         &file.accounts,
         &file.provider_subscriptions,
         &RefCell::new(Vec::new()),
+        &chrono::Local,
     )
     .map_err(|error| format!("the values cannot be read: {error}"))?;
     Ok((valuer, file.settings.clone(), prices, fx))

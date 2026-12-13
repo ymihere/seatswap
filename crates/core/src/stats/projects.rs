@@ -194,6 +194,7 @@ pub(crate) fn projects_page_in<Tz: TimeZone + Copy>(
         ctx.accounts,
         ctx.provider_subscriptions,
         ctx.warnings,
+        &ctx.zone,
     )?;
     let weeks = account_weeks_valued(ctx, range, q, &valuer)?;
     let read = keep_warnings(ctx.warnings, || {
@@ -619,6 +620,7 @@ pub(crate) fn project_detail_in<Tz: TimeZone + Copy>(
         ctx.accounts,
         ctx.provider_subscriptions,
         ctx.warnings,
+        &ctx.zone,
     )?;
     let read = keep_warnings(ctx.warnings, || {
         ctx.history.read::<TokenRecord>(range, &Hosts::All)
@@ -1576,7 +1578,7 @@ mod tests {
         );
         assert!(
             page.notes.iter().any(|note| note
-                == "4,000,000 tokens have no subscription value: no price for claude-x; that week also has tokens of claude-x, which has no price."),
+                == "1,000,000 tokens have no subscription value: no price for claude-x."),
             "notes: {:#?}",
             page.notes
         );
@@ -2245,16 +2247,16 @@ mod tests {
         let acme = org("acme");
         let ac = subscription(&tiny.ac().id);
         let lb = subscription(&tiny.lb().id);
-        let reason = "that week also has tokens of claude-x, which has no price";
+        let reason = "no price for claude-x";
 
         assert_eq!(
             matrix.cells[sam][ac], None,
-            "the cell of the account whose week has no value is unknown"
+            "the cell of the account whose week has an unpriced record is partial and shown unknown"
         );
         assert!(
             close(
                 matrix.row_totals[sam].subscription.expect("the known part"),
-                74.769
+                74.769 + 29.077
             ),
             "the row keeps its known part: {:?}",
             matrix.row_totals[sam]
@@ -2272,7 +2274,7 @@ mod tests {
                 matrix.column_totals[ac]
                     .subscription
                     .expect("the known part"),
-                16.154
+                16.154 + 29.077
             ),
             "the column keeps its known part: {:?}",
             matrix.column_totals[ac]
@@ -2284,7 +2286,7 @@ mod tests {
         assert!(
             close(
                 matrix.total.subscription.expect("the known part"),
-                74.769 + 16.154
+                74.769 + 16.154 + 29.077
             ),
             "the grand total keeps its known part: {:?}",
             matrix.total
