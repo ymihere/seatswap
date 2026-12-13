@@ -477,6 +477,7 @@ pub(crate) fn account_weeks_valued<Tz: TimeZone + Copy>(
 /// before), so it never moves to another week when it finishes. Its use is
 /// the use so far (`final − from`), it offers one week's price like any window
 /// and it expires nothing ([`week_lost_percent`]); its week is `running`.
+#[allow(dead_code)] // removed in X-1
 pub(crate) fn account_weeks_so_far<Tz: TimeZone + Copy>(
     ctx: &Ctx<Tz>,
     range: &Range,
@@ -661,6 +662,7 @@ fn weeks_of_windows<Tz: TimeZone + Copy>(
 /// stored accounts in [`Ctx::accounts`] order, then accounts no longer stored
 /// by id. These are the accounts left out of a money sum; a priced week of the
 /// same account still counts.
+#[allow(dead_code)] // removed in X-1
 pub(crate) fn accounts_without_price<Tz: TimeZone + Copy>(
     ctx: &Ctx<Tz>,
     weeks: &[AccountWeek],
@@ -712,6 +714,7 @@ impl SwitchCounts {
 
 /// The `Switch` events of `range`, only of `host` when it is set, by their
 /// `by`.
+#[allow(dead_code)] // removed in X-1
 pub(crate) fn switch_counts(
     events: &[Hosted<Event>],
     range: &Range,
@@ -764,6 +767,7 @@ pub(crate) fn week_columns<Tz: TimeZone + Copy>(range: &Range, zone: &Tz) -> Vec
 
 /// The blocked hours of `spans` per calendar week: delegates to
 /// [`blocked::blocked_by_week`] until X-1 removes the old callers.
+#[allow(dead_code)] // removed in X-1
 pub(crate) fn blocked_by_week<Tz: TimeZone + Copy>(
     spans: &[BlockedSpan],
     rhythm: &Rhythm,
@@ -844,6 +848,7 @@ pub(crate) fn finished_windows(week: &AccountWeek) -> usize {
 /// The money an account week's windows offered: one week's price for each
 /// window, so a week a reset split offers two. Every share of the offered weeks
 /// divides by this; a week's `paid` itself stays one week's price.
+#[allow(dead_code)] // removed in X-1
 pub(crate) fn offered_money(week: &AccountWeek, money: &WindowMoney) -> f64 {
     money.paid * week.windows.len() as f64
 }
@@ -852,12 +857,14 @@ pub(crate) fn offered_money(week: &AccountWeek, money: &WindowMoney) -> f64 {
 /// without a running window. The Expired share divides by this: a running
 /// window has expired nothing yet, and counting its offer would make the share
 /// shrink while it runs.
+#[allow(dead_code)] // removed in X-1
 pub(crate) fn offered_finished_money(week: &AccountWeek, money: &WindowMoney) -> f64 {
     money.paid * finished_windows(week) as f64
 }
 
 /// `part` as a percent of `offered`: the one rule of the Used and Expired
 /// shares (`None` when nothing was offered).
+#[allow(dead_code)] // removed in X-1
 pub(crate) fn percent_of_offered(part: f64, offered: f64) -> Option<f64> {
     (offered > 0.0).then_some(part / offered * 100.0)
 }
@@ -977,7 +984,6 @@ pub(crate) fn top_three(mut items: Vec<(String, f64)>) -> Vec<(String, f64)> {
 /// others' shares. A project without a priced API part is left out, as is a
 /// total whose API value is unknown or 0: a share of nothing is no share.
 /// `by_project` and `total` are sums of [`Values::of`].
-#[cfg_attr(not(test), allow(dead_code))] // used again by O-1 (WeekRow.projects)
 pub(crate) fn api_shares(
     by_project: BTreeMap<String, Values>,
     total: &Values,
@@ -1859,12 +1865,13 @@ pub(crate) mod tests {
             .find(|week| week.week == utc("2026-11-09T00:00:00Z"))
             .expect("the week of 9 Nov");
         let used = week
-            .accounts
+            .cells
             .iter()
-            .find(|account| account.id == tiny.lb().id)
+            .find(|cell| cell.subscription == tiny.lb().id)
             .expect("LB's week")
-            .used
-            .expect("LB's week has a price");
+            .money
+            .expect("LB's week has a price")
+            .used;
 
         let window = tiny
             .windows

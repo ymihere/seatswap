@@ -2159,6 +2159,7 @@ impl Valuer {
     /// reset began it at (the `from` its use is counted with), `lastSample` that
     /// reading's time; it has no `lost` (nothing expired yet) and is no reset.
     /// Sorted by end, then account.
+    #[allow(dead_code)] // removed in X-1
     pub(crate) fn running_windows(&self, now: DateTime<Utc>) -> Vec<WindowRecord> {
         let mut newest: BTreeMap<&AccountRef, (&WeekWindow, DateTime<Utc>, f64)> = BTreeMap::new();
         for window in &self.windows {
