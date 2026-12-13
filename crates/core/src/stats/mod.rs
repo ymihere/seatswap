@@ -25,9 +25,11 @@ use crate::projects::{Projects, ProjectsLogRecord};
 use crate::store::{Account, ProviderSubscription, Settings};
 
 pub mod activity;
+pub mod book;
 #[cfg(any(test, feature = "fixtures"))]
 pub mod fixture;
 pub mod forecast;
+pub mod ledger;
 pub mod overview;
 pub mod plans;
 pub mod projects;
@@ -1331,25 +1333,34 @@ pub fn empty<Tz: TimeZone + Copy>(
     }))
 }
 
-fn earliest<R: Record>(
-    warnings: &RefCell<Vec<String>>,
+fn earliest_claude<R: Record>(
     history: &HistoryDir,
-    range: &Range,
+    hosts: &[String],
 ) -> Result<Option<DateTime<Utc>>, HistoryError> {
-    let read = keep_warnings(warnings, || history.read_claude::<R>(range, &Hosts::All))?;
-    Ok(read.records.first().map(|hosted| hosted.record.at()))
+    let mut earliest: Option<DateTime<Utc>> = None;
+    for host in hosts {
+        if let Some(at) = history.first_where::<R>(host, Record::is_claude)? {
+            earliest = Some(earliest.map_or(at, |first| first.min(at)));
+        }
+    }
+    Ok(earliest)
 }
 
-fn first_record<Tz: TimeZone + Copy>(ctx: &Ctx<Tz>) -> Result<Option<DateTime<Utc>>, StatsError> {
-    let range = Range::ALL;
+pub(crate) fn first_record<Tz: TimeZone + Copy>(
+    ctx: &Ctx<Tz>,
+) -> Result<Option<DateTime<Utc>>, StatsError> {
+    let mut hosts = ctx.history.hosts()?;
+    if !hosts.iter().any(|host| host == ctx.history.host()) {
+        hosts.push(ctx.history.host().to_string());
+    }
     let found = [
-        earliest::<Sample>(ctx.warnings, ctx.history, &range)?,
-        earliest::<WindowRecord>(ctx.warnings, ctx.history, &range)?,
-        earliest::<Event>(ctx.warnings, ctx.history, &range)?,
-        earliest::<TokenRecord>(ctx.warnings, ctx.history, &range)?,
-        earliest::<SessionRecord>(ctx.warnings, ctx.history, &range)?,
-        earliest::<UpRecord>(ctx.warnings, ctx.history, &range)?,
-        earliest::<ProjectsLogRecord>(ctx.warnings, ctx.history, &range)?,
+        earliest_claude::<Sample>(ctx.history, &hosts)?,
+        earliest_claude::<WindowRecord>(ctx.history, &hosts)?,
+        earliest_claude::<Event>(ctx.history, &hosts)?,
+        earliest_claude::<TokenRecord>(ctx.history, &hosts)?,
+        earliest_claude::<SessionRecord>(ctx.history, &hosts)?,
+        earliest_claude::<UpRecord>(ctx.history, &hosts)?,
+        earliest_claude::<ProjectsLogRecord>(ctx.history, &hosts)?,
     ];
     Ok(found.into_iter().flatten().min())
 }
