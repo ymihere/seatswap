@@ -116,7 +116,6 @@ struct Subject {
 
 impl Ledger {
     /// Build the ledger for `weeks` from `valuer`'s all-time paid periods.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn build<Tz: TimeZone + Copy>(
         ctx: &Ctx<Tz>,
         q: &Query,

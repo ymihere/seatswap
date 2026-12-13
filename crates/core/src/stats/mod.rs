@@ -1,8 +1,8 @@
-//! The statistics pages (spec §3.1–§3.6, §3.9): what the history, the prices
-//! and the projects mean for a chosen range. Everything here only reads.
+//! The statistics pages (R1–R15): what the history, the prices and the
+//! projects mean for a chosen range. Everything here only reads.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use chrono::{
     DateTime, Datelike, Duration, FixedOffset, MappedLocalTime, NaiveDate, NaiveDateTime, TimeZone,
@@ -10,17 +10,18 @@ use chrono::{
 };
 use serde::{Deserialize, Serialize};
 
+#[cfg(test)]
 use crate::api::LimitKind;
-use crate::burn::{Rhythm, RHYTHM_WEEKS};
 use crate::history::{
-    AccountRef, By, Event, EventKind, HistoryDir, HistoryError, Hosted, Hosts, Range, Record,
-    Sample, SessionRecord, TokenRecord, UpRecord, WindowRecord,
+    AccountRef, Event, EventKind, HistoryDir, HistoryError, Hosts, Range, Record, Sample,
+    SessionRecord, TokenRecord, UpRecord, WindowRecord,
 };
+#[cfg(test)]
+use crate::history::{By, Hosted};
 use crate::live_sessions::Values;
-use crate::money::{
-    no_openai_login_warning, window_money, Company, Fx, Missing, MoneyError, Prices, Valued,
-    Valuer, WindowMoney,
-};
+#[cfg(test)]
+use crate::money::Valuer;
+use crate::money::{Fx, MoneyError, Prices, Valued};
 use crate::projects::{Projects, ProjectsLogRecord};
 use crate::store::{Account, ProviderSubscription, Settings};
 
@@ -58,20 +59,6 @@ pub(crate) fn add_opt_value(current: &mut Option<Values>, next: &Values) {
     *current = Some(sum);
 }
 
-/// Add `next` to one key's value, through [`Values::sum`].
-#[allow(dead_code)] // removed in X-1
-pub(crate) fn add_value<K: Ord>(values: &mut BTreeMap<K, Values>, key: K, next: &Values) {
-    match values.get_mut(&key) {
-        Some(current) => {
-            let sum = Values::sum(&[current, next]);
-            *current = sum;
-        }
-        None => {
-            values.insert(key, next.clone());
-        }
-    }
-}
-
 /// One half's value when it is full, else `None` with the half's reason. A
 /// share, ratio or percent is computed only from halves that are not partial
 /// (R3): a partial half is a known lower bound, and a quotient of a lower bound
@@ -99,35 +86,6 @@ pub(crate) fn full_half(
 /// all. A whole whose priced part is `None` or 0 gives no shares.
 pub(crate) fn priced_api(values: &Values) -> Option<f64> {
     values.api
-}
-
-/// The span of one account week: from the start of its first window to the end
-/// of its last one. A week may hold several windows after a reset.
-pub(crate) fn week_span(week: &AccountWeek) -> Range {
-    // `window` is the last of `windows`; starting from it keeps the span right
-    // without assuming `windows` is filled.
-    let from = week
-        .windows
-        .iter()
-        .map(WindowRecord::weekly_start)
-        .fold(week.window.weekly_start(), DateTime::min);
-    Range {
-        from,
-        to: week.window.end,
-    }
-}
-
-/// The range that covers every account week whole, widened from `range` so a
-/// ratio divides a window by its own span.
-#[allow(dead_code)] // removed in X-1
-pub(crate) fn windows_span(weeks: &[AccountWeek], range: &Range) -> Range {
-    let mut span = *range;
-    for week in weeks {
-        let week = week_span(week);
-        span.from = span.from.min(week.from);
-        span.to = span.to.max(week.to);
-    }
-    span
 }
 
 /// The range switch of the statistics area (R11).
@@ -362,38 +320,11 @@ pub fn frame(history: &HistoryDir) -> Result<StatsFrame, StatsError> {
     })
 }
 
-/// The weekly windows of one account whose midpoints fall in one calendar week.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AccountWeek {
-    pub week: DateTime<Utc>,
-    pub account: AccountRef,
-    /// Every weekly window of the account whose midpoint falls in this
-    /// calendar week, oldest end first: the finished ones, and with
-    /// [`account_weeks_so_far`] the running one last.
-    pub windows: Vec<WindowRecord>,
-    /// The last of `windows` is still running ([`Valuer::running_windows`]):
-    /// its use is the use so far and it has expired nothing yet.
-    pub running: bool,
-    /// The last of `windows`: the window whose end, lost percent and plan the
-    /// week shows.
-    pub window: WindowRecord,
-    /// The sum of the windows' use: each window's `final` minus its `from`
-    /// (absent = 0). It may pass 100 after a reset.
-    pub used: f64,
-    /// The account's monthly price at the last window's midpoint, in the display
-    /// currency, from the [`EventKind::PriceChanged`] events of the history;
-    /// `None` when `price_missing` says why there is none.
-    pub price: Option<f64>,
-    /// Why `price` is `None`; `None` when it has a value.
-    pub price_missing: Option<Missing>,
-}
-
 /// The use of one window: its `final` percent minus its `from` (absent = 0).
 /// A reset window starts at 0, so its use is its final percent. `None` when the
 /// window ends below its start: such a window adds nothing to the week's use,
 /// and every caller counts no use for it (the page names it with the warning
-/// [`account_weeks_valued`] adds).
+/// [`warn_window_below_start`] adds).
 pub(crate) fn window_used(window: &WindowRecord) -> Option<f64> {
     let from = window.from.unwrap_or(0.0);
     if window.final_percent < from {
@@ -427,275 +358,8 @@ pub(crate) fn warn_window_below_start(warnings: &RefCell<Vec<String>>, window: &
     }
 }
 
-/// Every finished weekly_all window whose midpoint lies in the range, of the chosen accounts, any host; if several
-/// hosts recorded the same window (same account and end), the one with the latest lastSample. One entry per account
-/// and calendar week: every window whose midpoint falls in that week is kept in `windows`, oldest first.
-pub fn account_weeks<Tz: TimeZone + Copy>(
-    ctx: &Ctx<Tz>,
-    range: &Range,
-    q: &Query,
-) -> Result<Vec<AccountWeek>, StatsError> {
-    let valuer = Valuer::build(
-        ctx.history,
-        range,
-        ctx.prices,
-        ctx.fx,
-        ctx.settings,
-        ctx.accounts,
-        ctx.provider_subscriptions,
-        ctx.warnings,
-        &ctx.zone,
-    )?;
-    account_weeks_valued(ctx, range, q, &valuer)
-}
-
-/// [`account_weeks`] with a [`Valuer`] the caller already built for the same
-/// range, so a page that values token records too builds only one. One entry
-/// per account and calendar week: every window whose midpoint falls in that
-/// week is kept in `windows`, oldest first; `used` sums their use and `window`
-/// is the last. The windows are every company's: a Claude account's week and an
-/// OpenAI or Google subscription's `weekly_all` week (an Ollama subscription counts per
-/// month, [`subscription_months`]). A page that serves Claude's accounts alone
-/// leaves the provider weeks out by [`Company::of_account`].
-pub(crate) fn account_weeks_valued<Tz: TimeZone + Copy>(
-    ctx: &Ctx<Tz>,
-    range: &Range,
-    q: &Query,
-    valuer: &Valuer,
-) -> Result<Vec<AccountWeek>, StatsError> {
-    let windows = keep_warnings(ctx.warnings, || {
-        ctx.history.finished_windows(&Range::ALL, &Hosts::All)
-    })?;
-    let finished = windows
-        .records
-        .into_iter()
-        .map(|hosted| (hosted.record, false));
-    Ok(weeks_of_windows(ctx, range, q, valuer, finished))
-}
-
-/// [`account_weeks_valued`] with the weekly windows still running at
-/// `ctx.now` ([`Valuer::running_windows`]): each is placed by its midpoint like
-/// a finished window (its end is the known reset, its start seven days
-/// before), so it never moves to another week when it finishes. Its use is
-/// the use so far (`final − from`), it offers one week's price like any window
-/// and it expires nothing ([`week_lost_percent`]); its week is `running`.
-#[allow(dead_code)] // removed in X-1
-pub(crate) fn account_weeks_so_far<Tz: TimeZone + Copy>(
-    ctx: &Ctx<Tz>,
-    range: &Range,
-    q: &Query,
-    valuer: &Valuer,
-) -> Result<Vec<AccountWeek>, StatsError> {
-    let windows = keep_warnings(ctx.warnings, || {
-        ctx.history.finished_windows(&Range::ALL, &Hosts::All)
-    })?;
-    let finished = windows
-        .records
-        .into_iter()
-        .map(|hosted| (hosted.record, false));
-    let running = valuer
-        .running_windows(ctx.now)
-        .into_iter()
-        .map(|window| (window, true));
-    Ok(weeks_of_windows(
-        ctx,
-        range,
-        q,
-        valuer,
-        finished.chain(running),
-    ))
-}
-
-/// One month of an Ollama subscription (decision P-2 9): the share of the
-/// month's credits used, the money of that use and the money the finished month
-/// left unused.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MonthValued {
-    pub start: DateTime<Utc>,
-    pub end: DateTime<Utc>,
-    /// The share of the month's credits used, in percent: the newest reading's
-    /// percent minus the reading a reset began the month at.
-    pub used_percent: f64,
-    /// The money of `used_percent` at the subscription's price for the month;
-    /// `None` without a price, never 0.
-    pub money: Option<f64>,
-    /// The money the finished month left unused; `Some(0.0)` while the month
-    /// runs, because it has expired nothing yet; `None` without a price.
-    pub expired: Option<f64>,
-}
-
-/// The finished and running months of the Ollama subscription `account` that
-/// overlap `range`, oldest end first (decision P-2 9). An Ollama subscription
-/// counts per month, not per week: `used_percent` is the share of the credits
-/// used, not a week's use. Like every page function it takes a range, and
-/// [`Valuer::build`] reads every month that overlaps it whole (decision P-2 2).
-pub fn subscription_months<Tz: TimeZone + Copy>(
-    ctx: &Ctx<Tz>,
-    range: &Range,
-    account: &AccountRef,
-) -> Result<Vec<MonthValued>, StatsError> {
-    let valuer = Valuer::build(
-        ctx.history,
-        range,
-        ctx.prices,
-        ctx.fx,
-        ctx.settings,
-        ctx.accounts,
-        ctx.provider_subscriptions,
-        ctx.warnings,
-        &ctx.zone,
-    )?;
-    Ok(valuer
-        .month_windows(account)
-        .into_iter()
-        .filter(|month| month.end > range.from && month.start < range.to)
-        .map(|month| {
-            let running = month.end > ctx.now;
-            let (money, expired) = match month.money {
-                Some(money) => (
-                    Some(money.used),
-                    Some(if running { 0.0 } else { money.expired }),
-                ),
-                None => (None, None),
-            };
-            MonthValued {
-                start: month.start,
-                end: month.end,
-                used_percent: month.used,
-                money,
-                expired,
-            }
-        })
-        .collect())
-}
-
-/// The account weeks of `windows` (each with whether it still runs): the
-/// weekly_all windows of the chosen accounts whose midpoint lies in the range,
-/// grouped by account and calendar week, oldest end first, each week priced at
-/// its last window.
-fn weeks_of_windows<Tz: TimeZone + Copy>(
-    ctx: &Ctx<Tz>,
-    range: &Range,
-    q: &Query,
-    valuer: &Valuer,
-    windows: impl IntoIterator<Item = (WindowRecord, bool)>,
-) -> Vec<AccountWeek> {
-    let mut windows: Vec<(WindowRecord, bool)> = windows.into_iter().collect();
-    // A running window ends after every finished one of its account; the
-    // stable sort keeps the finished list's own order (by end, then account).
-    windows.sort_by(|a, b| {
-        a.0.end
-            .cmp(&b.0.end)
-            .then_with(|| a.0.account.cmp(&b.0.account))
-    });
-    let mut weeks: Vec<AccountWeek> = Vec::new();
-    for (window, running) in windows {
-        // A subscription's week ([`crate::money::valued_kind`]): the week of
-        // every model, or the one week a provider's subscription is valued by.
-        let valued = crate::money::valued_kind(&window.account, &window.k, window.m.as_deref());
-        if valued != Some(LimitKind::WeeklyAll) {
-            continue;
-        }
-        let Some(midpoint) = window_midpoint(&window) else {
-            continue;
-        };
-        // The range chooses a window whose midpoint's calendar week is one of
-        // its weeks. A finished window's midpoint lies before now, so for a
-        // range that ends now or on a Monday this is "its midpoint lies in the
-        // range"; a running window's midpoint may still lie ahead in the week
-        // that holds now.
-        let week = week_start(midpoint, &ctx.zone);
-        if midpoint < range.from || week >= range.to {
-            continue;
-        }
-        if !account_chosen(ctx, q, Some(&window.account)) {
-            continue;
-        }
-        let used = match window_used(&window) {
-            Some(used) => used,
-            None => {
-                // A window that ends below its start adds nothing. The text is
-                // the one `Valuer::build` uses for the same window: a page that
-                // runs both shows it once.
-                warn_window_below_start(ctx.warnings, &window);
-                0.0
-            }
-        };
-        match weeks
-            .iter_mut()
-            .find(|kept| kept.account == window.account && kept.week == week)
-        {
-            Some(kept) => {
-                kept.used += used;
-                kept.running = running;
-                kept.window = window.clone();
-                kept.windows.push(window);
-            }
-            None => {
-                let account = window.account.clone();
-                let last = window.clone();
-                weeks.push(AccountWeek {
-                    week,
-                    account,
-                    windows: vec![window],
-                    window: last,
-                    running,
-                    used,
-                    price: None,
-                    price_missing: None,
-                });
-            }
-        }
-    }
-    for week in &mut weeks {
-        let (price, price_missing) =
-            match valuer.window_price(&week.account, week.window.weekly_start(), week.window.end) {
-                Ok(price) => (Some(price), None),
-                Err(missing) => (None, Some(missing)),
-            };
-        week.price = price;
-        week.price_missing = price_missing;
-    }
-    weeks
-}
-
-/// The ids of the accounts with at least one account week without a price:
-/// stored accounts in [`Ctx::accounts`] order, then accounts no longer stored
-/// by id. These are the accounts left out of a money sum; a priced week of the
-/// same account still counts.
-#[allow(dead_code)] // removed in X-1
-pub(crate) fn accounts_without_price<Tz: TimeZone + Copy>(
-    ctx: &Ctx<Tz>,
-    weeks: &[AccountWeek],
-) -> Vec<String> {
-    let mut ids: Vec<String> = ctx
-        .accounts
-        .iter()
-        .filter(|account| {
-            let reference = AccountRef::of(account);
-            weeks
-                .iter()
-                .any(|week| week.account == reference && week.price.is_none())
-        })
-        .map(|account| account.id.clone())
-        .collect();
-    let mut removed: Vec<String> = weeks
-        .iter()
-        .filter(|week| {
-            week.price.is_none()
-                && Company::of_account(&week.account) == Company::Anthropic
-                && stored_account(ctx, &week.account).is_none()
-        })
-        .map(|week| account_id(ctx, &week.account))
-        .collect();
-    removed.sort();
-    removed.dedup();
-    ids.extend(removed);
-    ids
-}
-
 /// The switches of the range by who made them.
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SwitchCounts {
@@ -706,17 +370,15 @@ pub struct SwitchCounts {
     pub external: u32,
 }
 
+#[cfg(test)]
 impl SwitchCounts {
-    /// Every kind of switch added up. `u32` is what each kind counts; a range
-    /// with more than `u32::MAX` switches of one kind is not a practical case.
     pub fn total(&self) -> u32 {
         self.user + self.cli + self.auto + self.agent + self.external
     }
 }
 
-/// The `Switch` events of `range`, only of `host` when it is set, by their
-/// `by`.
-#[allow(dead_code)] // removed in X-1
+/// The `Switch` events of `range`, only of `host` when it is set, by their `by`.
+#[cfg(test)]
 pub(crate) fn switch_counts(
     events: &[Hosted<Event>],
     range: &Range,
@@ -765,148 +427,6 @@ pub(crate) fn week_columns<Tz: TimeZone + Copy>(range: &Range, zone: &Tz) -> Vec
         week = next_week_start(week, zone);
     }
     columns
-}
-
-/// The blocked hours of `spans` per calendar week: delegates to
-/// [`blocked::blocked_by_week`] until X-1 removes the old callers.
-#[allow(dead_code)] // removed in X-1
-pub(crate) fn blocked_by_week<Tz: TimeZone + Copy>(
-    spans: &[BlockedSpan],
-    rhythm: &Rhythm,
-    zone: &Tz,
-) -> BTreeMap<DateTime<Utc>, f64> {
-    blocked::blocked_by_week(spans, rhythm, zone)
-}
-
-/// The blocked hours of `spans` per local weekday: delegates to
-/// [`blocked::blocked_by_weekday`] until X-1 removes the old callers.
-#[allow(dead_code)] // removed in X-1
-pub(crate) fn blocked_by_weekday<Tz: TimeZone + Copy>(
-    spans: &[BlockedSpan],
-    rhythm: &Rhythm,
-    zone: &Tz,
-) -> [f64; 7] {
-    blocked::blocked_by_weekday(spans, rhythm, zone)
-}
-
-/// The money of `used` and `expired` percent of one week's `price`.
-#[allow(dead_code)] // removed in X-1
-pub(crate) fn money_at(price: f64, used: f64, expired: f64) -> WindowMoney {
-    let paid = window_money(price, 100.0).paid;
-    let percent_value = paid / 100.0;
-    WindowMoney {
-        used: used * percent_value,
-        paid,
-        expired: expired * percent_value,
-    }
-}
-
-/// The money of one account week from its price and its windows: `paid` is one
-/// week's price, `used` is `week.used` percent of it (which may pass 100), and
-/// `expired` is every window's `lost` percent added ([`week_lost_percent`]).
-/// A reset window's absent `lost` means nothing expired. `None` without a price.
-#[allow(dead_code)] // removed in X-1
-pub(crate) fn money_of(week: &AccountWeek) -> Result<Option<WindowMoney>, StatsError> {
-    let Some(price) = week.price else {
-        return Ok(None);
-    };
-    let expired = week_lost_percent(week)?;
-    Ok(Some(money_at(price, week.used, expired)))
-}
-
-/// The `lost` percent of a weekly window. A reset window has no `lost` because
-/// nothing expired then; any other window without it is an error, because
-/// seatswap writes it.
-#[allow(dead_code)] // removed in X-1
-pub(crate) fn lost_percent(window: &WindowRecord) -> Result<f64, StatsError> {
-    match window.lost {
-        Some(lost) => Ok(lost),
-        None if window.reset => Ok(0.0),
-        None => Err(StatsError::Message(format!(
-            "the weekly window of {} ending {} has no lost percent; seatswap always writes it",
-            window.account.acc, window.end
-        ))),
-    }
-}
-
-/// The share of one account week that expired: every window's `lost` added, so
-/// a week with two ordinary windows counts both. A reset window counts nothing
-/// ([`lost_percent`]), and neither does a running window (the last one of a
-/// `running` week): it has expired nothing yet.
-#[allow(dead_code)] // removed in X-1
-pub(crate) fn week_lost_percent(week: &AccountWeek) -> Result<f64, StatsError> {
-    let mut expired = 0.0;
-    for window in &week.windows[..finished_windows(week)] {
-        expired += lost_percent(window)?;
-    }
-    Ok(expired)
-}
-
-/// How many of an account week's windows have finished: all of them, or all
-/// but the last of a `running` week.
-pub(crate) fn finished_windows(week: &AccountWeek) -> usize {
-    if week.running {
-        week.windows.len().saturating_sub(1)
-    } else {
-        week.windows.len()
-    }
-}
-
-/// The money an account week's windows offered: one week's price for each
-/// window, so a week a reset split offers two. Every share of the offered weeks
-/// divides by this; a week's `paid` itself stays one week's price.
-#[allow(dead_code)] // removed in X-1
-pub(crate) fn offered_money(week: &AccountWeek, money: &WindowMoney) -> f64 {
-    money.paid * week.windows.len() as f64
-}
-
-/// The money an account week's finished windows offered: [`offered_money`]
-/// without a running window. The Expired share divides by this: a running
-/// window has expired nothing yet, and counting its offer would make the share
-/// shrink while it runs.
-#[allow(dead_code)] // removed in X-1
-pub(crate) fn offered_finished_money(week: &AccountWeek, money: &WindowMoney) -> f64 {
-    money.paid * finished_windows(week) as f64
-}
-
-/// `part` as a percent of `offered`: the one rule of the Used and Expired
-/// shares (`None` when nothing was offered).
-#[allow(dead_code)] // removed in X-1
-pub(crate) fn percent_of_offered(part: f64, offered: f64) -> Option<f64> {
-    (offered > 0.0).then_some(part / offered * 100.0)
-}
-
-/// The account week of `account` whose windows hold `t`: a record belongs to
-/// the week when it lies in any of its windows, not only in the last one.
-pub(crate) fn week_of_record<'a>(
-    weeks: &'a [AccountWeek],
-    account: &AccountRef,
-    t: DateTime<Utc>,
-) -> Option<&'a AccountWeek> {
-    weeks.iter().find(|week| {
-        &week.account == account
-            && week
-                .windows
-                .iter()
-                .any(|window| window.weekly_start() <= t && t < window.end)
-    })
-}
-
-/// The output tokens of each account's records whose window is one of its
-/// account weeks, keyed by the account and the calendar week of that window.
-#[allow(dead_code)] // removed in X-1
-pub(crate) fn output_by_account_week<'a>(
-    weeks: &[AccountWeek],
-    records: impl IntoIterator<Item = (&'a AccountRef, &'a TokenRecord)>,
-) -> BTreeMap<(AccountRef, DateTime<Utc>), u64> {
-    let mut by_week: BTreeMap<(AccountRef, DateTime<Utc>), u64> = BTreeMap::new();
-    for (account, record) in records {
-        let Some(week) = week_of_record(weeks, account, record.t) else {
-            continue;
-        };
-        *by_week.entry((account.clone(), week.week)).or_insert(0) += record.out;
-    }
-    by_week
 }
 
 /// The id a page writes for `reference`: the stored account's id, or the
@@ -1131,9 +651,6 @@ pub struct BlockedSpan {
     pub to: DateTime<Utc>,
     /// The working hours of the span (the rhythm's hours count).
     pub hours: f64,
-    /// The part of `hours` in which another auto-burn account was usable and
-    /// had a finished weekly window running that ended with something expired.
-    pub avoidable_hours: f64,
 }
 
 /// `None` when the range holds a reading; else what to show instead of a page.
@@ -1141,165 +658,6 @@ pub struct BlockedSpan {
 #[serde(rename_all = "camelCase")]
 pub struct Empty {
     pub recording_since: Option<DateTime<Utc>>,
-}
-
-/// The blocked time of one company in the range (decision P-2 5): the
-/// company's own blocks inside that company's working hours. Claude's accounts
-/// count only while the blocked account was the live one, any limit kind; their
-/// avoidable hours are auto-burn's. OpenAI's `session` and `weekly_all` blocks
-/// count only while the blocked subscription was the one in use on the block's
-/// host (the `providerSwitch` rule of decision P-2 2); Ollama has one
-/// subscription, so its `monthly_credits` block always counts, and Google's
-/// readings are of the account agy was signed in to, but each of its limits
-/// counts one model group, so none blocks the whole account; no caller asks
-/// for Google's yet, because a company without recorded work has no blocked
-/// hours. No sum across companies.
-pub fn blocked_spans<Tz: TimeZone + Copy>(
-    ctx: &Ctx<Tz>,
-    range: &Range,
-    q: &Query,
-    company: Company,
-) -> Result<Vec<BlockedSpan>, StatsError> {
-    let events = keep_warnings(ctx.warnings, || {
-        ctx.history.read::<Event>(&Range::ALL, &Hosts::All)
-    })?;
-    let block_events: Vec<Hosted<Event>> = events
-        .records
-        .iter()
-        .filter(|hosted| match &hosted.record.kind {
-            EventKind::Blocked { account, k, m } | EventKind::Unblocked { account, k, m } => {
-                Company::of_account(account) == company
-                    && blocks_whole_account(company, k, m.as_deref())
-            }
-            _ => false,
-        })
-        .cloned()
-        .collect();
-    let intervals = blocked::block_intervals(&block_events, range.to);
-    let mut weekly = Vec::new();
-    let windows = keep_warnings(ctx.warnings, || {
-        ctx.history.finished_windows(&Range::ALL, &Hosts::All)
-    })?;
-    for hosted in windows.records {
-        if hosted.record.k == LimitKind::WeeklyAll
-            && Company::of_account(&hosted.record.account) == Company::Anthropic
-        {
-            weekly.push(hosted);
-        }
-    }
-    let rhythm = working_rhythm(ctx, range, company)?;
-    if company == Company::Anthropic {
-        let mut spans = blocked::claude_spans_from(ctx, range, q, &events.records, &rhythm);
-        for span in &mut spans {
-            span.avoidable_hours = avoidable_hours(
-                ctx,
-                &span.host,
-                &span.account,
-                Range {
-                    from: span.from,
-                    to: span.to,
-                },
-                &intervals,
-                &weekly,
-                &rhythm,
-            );
-        }
-        return Ok(spans);
-    }
-    // OpenAI's blocks follow the one rule that names a record's subscription
-    // (legacy path kept until X-1 removes per-company blocked hours).
-    let provider_timelines = crate::money::provider_switch_timelines(&events.records);
-    let openai_stored = crate::money::openai_subscriptions(ctx.provider_subscriptions);
-
-    let mut spans = Vec::new();
-    let mut warned_openai_hosts: BTreeSet<String> = BTreeSet::new();
-    for host in blocked::hosts_of(q, &block_events) {
-        for (interval_host, account, blocked_from, blocked_to) in &intervals {
-            if interval_host != &host {
-                continue;
-            }
-            if !account_chosen(ctx, q, Some(account)) {
-                continue;
-            }
-            let start = (*blocked_from).max(range.from);
-            let end = (*blocked_to).min(range.to);
-            if start >= end {
-                continue;
-            }
-            let mut points = vec![start];
-            if company == Company::OpenAI {
-                if let Some(timeline) = provider_timelines.get(&host) {
-                    points.extend(timeline.changes_between(start, end));
-                }
-            }
-            points.push(end);
-            points.sort_unstable();
-            points.dedup();
-            for pair in points.windows(2) {
-                let (from, to) = (pair[0], pair[1]);
-                if from >= to {
-                    continue;
-                }
-                let in_use = match company {
-                    Company::OpenAI => {
-                        match crate::money::openai_subscription_at(
-                            &provider_timelines,
-                            &openai_stored,
-                            &host,
-                            from,
-                        ) {
-                            Ok(subscription) => &subscription == account,
-                            Err(_) => {
-                                if warned_openai_hosts.insert(host.clone()) {
-                                    ctx.warnings.borrow_mut().push(no_openai_login_warning(
-                                        &format!("block of {}", account_abbr(ctx, account)),
-                                        &host,
-                                        from,
-                                    ));
-                                }
-                                false
-                            }
-                        }
-                    }
-                    Company::Ollama | Company::Google | Company::Anthropic => true,
-                };
-                if !in_use {
-                    continue;
-                }
-                spans.push(BlockedSpan {
-                    host: host.clone(),
-                    account: account.clone(),
-                    from,
-                    to,
-                    hours: blocked::working_hours(from, to, &rhythm, &ctx.zone),
-                    avoidable_hours: 0.0,
-                });
-            }
-        }
-    }
-    spans.sort_by(|a, b| {
-        a.from
-            .cmp(&b.from)
-            .then_with(|| a.host.cmp(&b.host))
-            .then_with(|| a.account.cmp(&b.account))
-    });
-    Ok(spans)
-}
-
-/// Whether a limit of `company` blocks the whole account when it is at 100 %
-/// (decision P-2 5): every kind for Claude (today's rule); for OpenAI and
-/// Google the 5 h session and the week of every model
-/// ([`crate::api::blocks_whole_account`]: Google has neither, its limits count
-/// one model group each); Ollama's credits month.
-fn blocks_whole_account(company: Company, kind: &LimitKind, model: Option<&str>) -> bool {
-    match company {
-        Company::Anthropic => true,
-        Company::OpenAI | Company::Google => crate::api::blocks_whole_account(kind, model),
-        Company::Ollama => matches!(
-            kind,
-            LimitKind::Other(name) if name == "monthly_credits"
-        ),
-    }
 }
 
 /// Whether the history holds no record in the range; then the page says since
@@ -1392,127 +750,6 @@ pub(crate) fn stored_subscription<'a, Tz: TimeZone + Copy>(
     ctx.provider_subscriptions
         .iter()
         .find(|subscription| &subscription.account == reference)
-}
-
-/// The working hours of one company in the range (decision P-2 5): the hours of
-/// the week whose value in the rhythm of the four weeks before `range.to` is
-/// above 0, learned from the token records of that company's models alone. No
-/// sum across companies: a company's blocked time counts in its own working
-/// hours only.
-pub(crate) fn working_rhythm<Tz: TimeZone + Copy>(
-    ctx: &Ctx<Tz>,
-    range: &Range,
-    company: Company,
-) -> Result<Rhythm, StatsError> {
-    let from = range.to - Duration::weeks(RHYTHM_WEEKS);
-    let read = keep_warnings(ctx.warnings, || {
-        ctx.history
-            .read::<TokenRecord>(&Range { from, to: range.to }, &Hosts::All)
-    })?;
-    Ok(blocked::rhythm_for_company(
-        &read.records,
-        range.to,
-        &ctx.zone,
-        ctx.prices,
-        company,
-    ))
-}
-
-fn blocked_at(
-    intervals: &[blocked::BlockedInterval],
-    host: &str,
-    account: &AccountRef,
-    t: DateTime<Utc>,
-) -> bool {
-    intervals.iter().any(|(blocked_host, blocked, from, to)| {
-        blocked_host == host && blocked == account && *from <= t && t < *to
-    })
-}
-
-/// The working hours of `[from, to)` in which another account auto-burn may use
-/// was not blocked on `host` and had a finished weekly window running that ended
-/// with something expired.
-fn avoidable_hours<Tz: TimeZone + Copy>(
-    ctx: &Ctx<Tz>,
-    host: &str,
-    blocked: &AccountRef,
-    span: Range,
-    intervals: &[blocked::BlockedInterval],
-    weekly: &[Hosted<WindowRecord>],
-    rhythm: &Rhythm,
-) -> f64 {
-    let (from, to) = (span.from, span.to);
-    let has_other = ctx
-        .accounts
-        .iter()
-        .any(|account| account.auto_burn && AccountRef::of(account) != *blocked);
-    if !has_other {
-        return 0.0;
-    }
-
-    let mut points = vec![from, to];
-    for (blocked_host, account, start, end) in intervals {
-        if blocked_host != host || account == blocked {
-            continue;
-        }
-        for at in [*start, *end] {
-            if at > from && at < to {
-                points.push(at);
-            }
-        }
-    }
-    for hosted in weekly {
-        if hosted.record.account == *blocked {
-            continue;
-        }
-        if let Some(start) = hosted.record.start {
-            for at in [start, hosted.record.end] {
-                if at > from && at < to {
-                    points.push(at);
-                }
-            }
-        }
-    }
-    points.sort_unstable();
-    points.dedup();
-
-    let mut hours = 0.0;
-    for pair in points.windows(2) {
-        let (start, end) = (pair[0], pair[1]);
-        if start >= end {
-            continue;
-        }
-        if avoidable_at(ctx, host, blocked, start, intervals, weekly) {
-            hours += blocked::working_hours(start, end, rhythm, &ctx.zone);
-        }
-    }
-    hours
-}
-
-fn avoidable_at<Tz: TimeZone + Copy>(
-    ctx: &Ctx<Tz>,
-    host: &str,
-    blocked: &AccountRef,
-    t: DateTime<Utc>,
-    intervals: &[blocked::BlockedInterval],
-    weekly: &[Hosted<WindowRecord>],
-) -> bool {
-    ctx.accounts
-        .iter()
-        .filter(|account| account.auto_burn)
-        .any(|account| {
-            let other = AccountRef::of(account);
-            other != *blocked
-                && !blocked_at(intervals, host, &other, t)
-                && weekly.iter().any(|hosted| {
-                    hosted.record.account == other
-                        && hosted
-                            .record
-                            .start
-                            .is_some_and(|start| start <= t && t < hosted.record.end)
-                        && 100.0 - hosted.record.final_percent > 0.0
-                })
-        })
 }
 
 #[cfg(test)]
@@ -1813,46 +1050,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_windows_price_is_the_price_at_its_midpoint() {
-        let tiny = tiny();
-        tiny.history
-            .append_many(&[
-                Event {
-                    t: utc("2026-11-06T00:00:00Z"),
-                    kind: EventKind::PriceChanged {
-                        account: tiny.lb_ref(),
-                        amount: Some(180.0),
-                        currency: Some("EUR".to_string()),
-                    },
-                },
-                Event {
-                    t: utc("2026-11-06T10:00:00Z"),
-                    kind: EventKind::PriceChanged {
-                        account: tiny.lb_ref(),
-                        amount: Some(200.0),
-                        currency: Some("EUR".to_string()),
-                    },
-                },
-            ])
-            .expect("LB's price changes");
-
-        let weeks = account_weeks(&tiny.ctx(), &two_weeks(), &all()).unwrap();
-        let price_of = |end: &str| {
-            weeks
-                .iter()
-                .find(|week| week.account == tiny.lb_ref() && week.window.end == utc(end))
-                .expect("LB's window")
-                .price
-        };
-        assert_eq!(price_of("2026-11-09T17:00:00Z"), Some(180.0));
-        assert_eq!(price_of("2026-11-16T17:00:00Z"), Some(200.0));
-    }
-
-    /// A price change inside a week does not change the price of that week's
-    /// money: the window is priced at its midpoint, and its records share its
-    /// used money. LB's 80 % week of 200 EUR is worth 80 × pv(200) both on the
-    /// Overview and in the sum of its records' subscription values.
-    #[test]
     fn a_price_change_inside_a_week_values_the_projects_as_the_week() {
         let tiny = tiny();
         tiny.history
@@ -1931,355 +1128,21 @@ pub(crate) mod tests {
         let mut tiny = tiny();
         tiny.accounts[0].price_currency = Some("USD".to_string());
 
-        let weeks = account_weeks(&tiny.ctx(), &two_weeks(), &all()).unwrap();
-        let lb = weeks
+        let book = book::Book::load_in(&tiny.ctx(), &two_weeks(), &all(), book::Needs::default())
+            .expect("book");
+        let lb = book
+            .ledger
+            .cells
             .iter()
-            .find(|week| {
-                week.account == tiny.lb_ref() && week.window.end == utc("2026-11-09T17:00:00Z")
+            .find(|cell| {
+                cell.subscription == tiny.lb().id && cell.week == utc("2026-11-02T00:00:00Z")
             })
-            .expect("LB's window ending 9 Nov");
-        assert_eq!(lb.price, None);
+            .expect("LB's cell in the week of 2 Nov");
+        assert_eq!(lb.money, None);
         assert_eq!(
-            lb.price_missing,
-            Some(Missing::PriceInOtherCurrency {
-                currency: "USD".to_string()
-            })
+            lb.money_missing.as_deref(),
+            Some("the account's price is in USD; enter it again in the current currency")
         );
-    }
-
-    /// Two ordinary windows in one calendar week (a model reset kept the reset
-    /// time, or the reset moved) count both windows' expired share: 20 % and
-    /// 10 % make 30 % of the week's price, not only the last window's 10 %.
-    #[test]
-    fn two_ordinary_windows_count_both_lost_percents() {
-        let tiny = tiny();
-        let dir = tempdir().expect("a temp history");
-        let history = HistoryDir::at(dir.path(), "atlas");
-        let window = |end: &str, final_percent: f64, lost: f64| WindowRecord {
-            account: tiny.lb_ref(),
-            k: LimitKind::WeeklyAll,
-            m: None,
-            start: Some(utc(end) - Duration::days(7)),
-            end: utc(end),
-            final_percent,
-            lost: Some(lost),
-            last_sample: utc(end) - Duration::minutes(2),
-            plan: Some("Max".to_string()),
-            uncertain: false,
-            reset: false,
-            from: None,
-        };
-        history
-            .append_many(&[
-                window("2026-11-06T12:00:00Z", 80.0, 20.0),
-                window("2026-11-09T12:00:00Z", 90.0, 10.0),
-            ])
-            .expect("the two ordinary windows");
-        let ctx = Ctx {
-            history: &history,
-            ..tiny.ctx()
-        };
-        let weeks = account_weeks(&ctx, &two_weeks(), &all()).unwrap();
-        assert_eq!(weeks.len(), 1, "both windows' midpoints fall in one week");
-        let week = &weeks[0];
-        assert_eq!(week.windows.len(), 2, "both ordinary windows are kept");
-        assert_eq!(week_lost_percent(week).expect("both lost percents"), 30.0);
-        let money = money_of(week)
-            .expect("both lost percents are written")
-            .expect("LB's price is known");
-        assert!(
-            close(money.expired, 0.30 * money.paid),
-            "expired money is both windows' lost: {} of {}",
-            money.expired,
-            money.paid
-        );
-    }
-
-    #[test]
-    fn windows_go_to_the_week_of_their_midpoint() {
-        let tiny = tiny();
-        let ctx = tiny.ctx();
-
-        let weeks = account_weeks(&ctx, &two_weeks(), &all()).unwrap();
-        assert_eq!(weeks.len(), 4);
-        let first = weeks
-            .iter()
-            .find(|week| {
-                week.account == tiny.lb_ref() && week.window.end == utc("2026-11-09T17:00:00Z")
-            })
-            .expect("LB's window ending 9 Nov");
-        assert_eq!(first.week, utc("2026-11-02T00:00:00Z"));
-    }
-
-    /// The running windows join the finished ones only through
-    /// `account_weeks_so_far`: placed by their midpoint (LB's, Fri 20 Nov 05:00,
-    /// still ahead of now, counts in the week that holds now), `running`, with
-    /// their newest percent as the use so far and nothing expired.
-    #[test]
-    fn running_windows_are_weeks_so_far() {
-        let tiny = tiny();
-        let ctx = tiny.ctx();
-        let range = Range {
-            from: utc("2026-11-02T00:00:00Z"),
-            to: tiny.now,
-        };
-        let valuer = Valuer::build(
-            ctx.history,
-            &range,
-            ctx.prices,
-            ctx.fx,
-            ctx.settings,
-            ctx.accounts,
-            &[],
-            ctx.warnings,
-            &ctx.zone,
-        )
-        .expect("the valuer");
-
-        let finished = account_weeks_valued(&ctx, &range, &all(), &valuer).unwrap();
-        assert!(finished.iter().all(|week| !week.running));
-        let so_far = account_weeks_so_far(&ctx, &range, &all(), &valuer).unwrap();
-        assert_eq!(so_far.len(), finished.len() + 2);
-        for (reference, percent) in [(tiny.lb_ref(), 30.0), (tiny.ac_ref(), 40.0)] {
-            let week = so_far
-                .iter()
-                .find(|week| week.account == reference && week.running)
-                .expect("the running week");
-            assert_eq!(week.week, utc("2026-11-16T00:00:00Z"));
-            assert_eq!(week.used, percent);
-            assert_eq!(week_lost_percent(week).unwrap(), 0.0);
-            assert!(week.price.is_some(), "a running week is priced");
-        }
-    }
-
-    /// A week a reset split, whose second window still runs: the finished
-    /// window's `lost` is the week's expired share, over the one week's price
-    /// the finished window offered; the running window offers its week to the
-    /// Used share only.
-    #[test]
-    fn a_running_window_offers_to_the_used_share_only() {
-        let tiny = tiny();
-        let finished = WindowRecord {
-            account: tiny.lb_ref(),
-            k: LimitKind::WeeklyAll,
-            m: None,
-            start: Some(utc("2026-11-09T17:00:00Z")),
-            end: utc("2026-11-17T09:00:00Z"),
-            final_percent: 80.0,
-            lost: Some(20.0),
-            last_sample: utc("2026-11-17T08:58:00Z"),
-            plan: Some("Max".to_string()),
-            uncertain: false,
-            reset: false,
-            from: None,
-        };
-        let running = WindowRecord {
-            start: Some(utc("2026-11-16T17:00:00Z")),
-            end: utc("2026-11-23T17:00:00Z"),
-            final_percent: 30.0,
-            lost: None,
-            last_sample: utc("2026-11-19T09:59:00Z"),
-            from: None,
-            ..finished.clone()
-        };
-        let week = AccountWeek {
-            week: utc("2026-11-16T00:00:00Z"),
-            account: tiny.lb_ref(),
-            windows: vec![finished, running.clone()],
-            window: running,
-            running: true,
-            used: 110.0,
-            price: Some(180.0),
-            price_missing: None,
-        };
-
-        let money = money_of(&week).unwrap().expect("a priced week");
-        assert_eq!(week_lost_percent(&week).unwrap(), 20.0);
-        assert!(close(offered_money(&week, &money), 2.0 * money.paid));
-        assert!(close(offered_finished_money(&week, &money), money.paid));
-        assert!(close(money.expired, 0.20 * money.paid));
-    }
-
-    #[test]
-    fn a_week_with_a_reset_sums_its_windows_use() {
-        let tiny = tiny();
-        let dir = tempdir().expect("a temp history");
-        let history = HistoryDir::at(dir.path(), "atlas");
-        let first = WindowRecord {
-            account: tiny.lb_ref(),
-            k: LimitKind::WeeklyAll,
-            m: None,
-            start: Some(utc("2026-11-02T00:00:00Z")),
-            end: utc("2026-11-05T12:00:00Z"),
-            final_percent: 62.0,
-            lost: None,
-            last_sample: utc("2026-11-05T11:58:00Z"),
-            plan: Some("Max".to_string()),
-            uncertain: false,
-            reset: true,
-            from: None,
-        };
-        let second = WindowRecord {
-            account: tiny.lb_ref(),
-            k: LimitKind::WeeklyAll,
-            m: None,
-            start: Some(utc("2026-11-05T12:00:00Z")),
-            end: utc("2026-11-09T12:00:00Z"),
-            final_percent: 30.0,
-            lost: Some(70.0),
-            last_sample: utc("2026-11-09T11:58:00Z"),
-            plan: Some("Max".to_string()),
-            uncertain: false,
-            reset: false,
-            from: Some(0.0),
-        };
-        history
-            .append_many(&[first.clone(), second.clone()])
-            .expect("the two windows");
-        let ctx = Ctx {
-            history: &history,
-            ..tiny.ctx()
-        };
-
-        let weeks = account_weeks(&ctx, &two_weeks(), &all()).unwrap();
-        assert_eq!(weeks.len(), 1, "the two windows are one calendar week");
-        let week = &weeks[0];
-        assert_eq!(week.windows, vec![first, second.clone()], "oldest first");
-        assert_eq!(
-            week.window, second,
-            "the last window's end and lost are shown"
-        );
-        assert_eq!(week.used, 92.0, "62 % then 30 % from 0");
-        let money = money_of(week)
-            .expect("the week's lost percent is written")
-            .expect("LB's price is known");
-        assert!(
-            close(money.paid, 180.0 * 12.0 / 52.0),
-            "one week's price, not two: {}",
-            money.paid
-        );
-        assert!(
-            close(money.expired, 0.70 * money.paid),
-            "the expired part is every window's lost (the second's 70): {}",
-            money.expired
-        );
-        assert!(
-            close(money.used, 0.92 * money.paid),
-            "used money counts both windows: {}",
-            money.used
-        );
-    }
-
-    /// Review of T-1: a record in the first window of a week with a reset
-    /// belongs to that week; the week's `used` (92 %) counts that window.
-    #[test]
-    fn proof_a_token_in_the_first_window_of_a_reset_week_is_counted() {
-        let tiny = tiny();
-        let dir = tempdir().expect("a temp history");
-        let history = HistoryDir::at(dir.path(), "atlas");
-        let window = |start: &str, end: &str, final_percent: f64, lost, reset, from| WindowRecord {
-            account: tiny.lb_ref(),
-            k: LimitKind::WeeklyAll,
-            m: None,
-            start: Some(utc(start)),
-            end: utc(end),
-            final_percent,
-            lost,
-            last_sample: utc(end) - Duration::minutes(2),
-            plan: Some("Max".to_string()),
-            uncertain: false,
-            reset,
-            from,
-        };
-        history
-            .append_many(&[
-                window(
-                    "2026-11-02T00:00:00Z",
-                    "2026-11-05T12:00:00Z",
-                    62.0,
-                    None,
-                    true,
-                    None,
-                ),
-                window(
-                    "2026-11-05T12:00:00Z",
-                    "2026-11-09T12:00:00Z",
-                    30.0,
-                    Some(70.0),
-                    false,
-                    Some(0.0),
-                ),
-            ])
-            .expect("the two windows");
-        let ctx = Ctx {
-            history: &history,
-            ..tiny.ctx()
-        };
-        let weeks = account_weeks(&ctx, &two_weeks(), &all()).unwrap();
-        assert_eq!(weeks.len(), 1);
-        assert_eq!(weeks[0].used, 92.0);
-        let record = TokenRecord {
-            t: utc("2026-11-03T10:00:00Z"),
-            minutes: 60,
-            session: "s0".to_string(),
-            cwd: "/home/sam/ledger".to_string(),
-            project: ProjectKey::Folder("/home/sam/ledger".to_string()),
-            model: "claude-opus-5-5".to_string(),
-            input: 0,
-            out: 1_000_000,
-            cw: 0,
-            cr: 0,
-            answers: 1,
-            agent_answers: 0,
-        };
-        let account = tiny.lb_ref();
-        let by_week = output_by_account_week(&weeks, [(&account, &record)]);
-        assert_eq!(
-            by_week.get(&(account.clone(), weeks[0].week)),
-            Some(&1_000_000),
-            "the record lies in the first window (2 Nov to 5 Nov 12:00) of the week, \
-             which `used` counts, but `week_of_record` looks only at the last window"
-        );
-    }
-
-    #[test]
-    fn a_window_is_placed_by_its_own_midpoint() {
-        let tiny = tiny();
-        let dir = tempdir().expect("a temp history");
-        let history = HistoryDir::at(dir.path(), "atlas");
-        history
-            .append(&WindowRecord {
-                account: tiny.lb_ref(),
-                k: LimitKind::WeeklyAll,
-                m: None,
-                start: Some(utc("2026-11-02T00:00:00Z")),
-                end: utc("2026-11-05T00:00:00Z"),
-                final_percent: 60.0,
-                lost: Some(40.0),
-                last_sample: utc("2026-11-04T23:58:00Z"),
-                plan: Some("Max".to_string()),
-                uncertain: false,
-                reset: false,
-                from: None,
-            })
-            .expect("the window");
-        let ctx = Ctx {
-            history: &history,
-            ..tiny.ctx()
-        };
-        let range = Range {
-            from: utc("2026-10-26T00:00:00Z"),
-            to: utc("2026-11-16T00:00:00Z"),
-        };
-
-        let weeks = account_weeks(&ctx, &range, &all()).unwrap();
-        assert_eq!(weeks.len(), 1);
-        assert_eq!(
-            weeks[0].week,
-            utc("2026-11-02T00:00:00Z"),
-            "the midpoint (3 Nov) is in the week of 2 Nov, not the week of end - 84h (1 Nov)"
-        );
-        assert_eq!(weeks[0].window.end, utc("2026-11-05T00:00:00Z"));
     }
 
     #[test]
@@ -2375,61 +1238,23 @@ pub(crate) mod tests {
         vega.append(&older).expect("the vega copy");
         fs::write(
             tiny.dir.path().join("vega/host.json"),
-            "{\"machineId\":\"0b4e7c22-6a1d-4e3f-8c59-2d7a9e1b4f60\"}",
+            r#"{"machineId":"0b4e7c22-6a1d-4e3f-8c59-2d7a9e1b4f60"}"#,
         )
         .expect("the vega marker");
 
-        let weeks = account_weeks(&tiny.ctx(), &two_weeks(), &all()).unwrap();
-        assert_eq!(weeks.len(), 4);
-        let first = weeks
+        let book = book::Book::load_in(&tiny.ctx(), &two_weeks(), &all(), book::Needs::default())
+            .expect("book");
+        assert_eq!(book.ledger.cells.len(), 4);
+        let first = book
+            .ledger
+            .cells
             .iter()
-            .find(|week| {
-                week.account == tiny.lb_ref() && week.window.end == utc("2026-11-09T17:00:00Z")
+            .find(|cell| {
+                cell.subscription == tiny.lb().id && cell.week == utc("2026-11-02T00:00:00Z")
             })
-            .expect("LB's window ending 9 Nov");
-        assert_eq!(first.window.final_percent, 100.0);
-        assert_eq!(first.window.last_sample, utc("2026-11-09T16:58:00Z"));
-    }
-
-    #[test]
-    fn blocked_time_counts_only_working_hours_of_the_active_account() {
-        let tiny = tiny();
-        let spans = blocked_spans(&tiny.ctx(), &two_weeks(), &all(), Company::Anthropic).unwrap();
-        assert_eq!(spans.len(), 2);
-
-        let lb = spans
-            .iter()
-            .find(|span| span.account == tiny.lb_ref())
-            .expect("LB's blocked span");
-        assert_eq!(lb.from, utc("2026-11-07T10:00:00Z"));
-        assert_eq!(lb.to, utc("2026-11-07T12:00:00Z"));
-        assert!(close(lb.hours, 2.0), "hours {}", lb.hours);
-        assert!(
-            close(lb.avoidable_hours, 2.0),
-            "avoidable {}",
-            lb.avoidable_hours
-        );
-
-        let ac = spans
-            .iter()
-            .find(|span| span.account == tiny.ac_ref())
-            .expect("AC's blocked span");
-        assert_eq!(ac.from, utc("2026-11-13T02:00:00Z"));
-        assert_eq!(ac.to, utc("2026-11-13T03:00:00Z"));
-        assert!(close(ac.hours, 0.0), "hours {}", ac.hours);
-    }
-
-    #[test]
-    fn blocked_while_not_the_active_account_does_not_count() {
-        let tiny = tiny();
-        let spans = blocked_spans(&tiny.ctx(), &two_weeks(), &all(), Company::Anthropic).unwrap();
-        let lb: Vec<&BlockedSpan> = spans
-            .iter()
-            .filter(|span| span.account == tiny.lb_ref())
-            .collect();
-        assert_eq!(lb.len(), 1);
-        assert_eq!(lb[0].to, utc("2026-11-07T12:00:00Z"));
-        assert!(close(lb[0].hours, 2.0), "hours {}", lb[0].hours);
+            .expect("LB's cell for the week of 2 Nov");
+        assert_eq!(first.used_percent, Some(100.0));
+        assert_eq!(first.windows.len(), 1);
     }
 
     #[test]
@@ -2490,9 +1315,14 @@ pub(crate) mod tests {
             accounts: vec![tiny.lb().id.clone()],
             host: None,
         };
-        let weeks = account_weeks(&tiny.ctx(), &two_weeks(), &query).unwrap();
-        assert_eq!(weeks.len(), 2);
-        assert!(weeks.iter().all(|week| week.account == tiny.lb_ref()));
+        let book = book::Book::load_in(&tiny.ctx(), &two_weeks(), &query, book::Needs::default())
+            .expect("book");
+        assert_eq!(book.ledger.cells.len(), 2);
+        assert!(book
+            .ledger
+            .cells
+            .iter()
+            .all(|cell| cell.subscription == tiny.lb().id));
     }
 
     /// An account no longer in the store is chosen by the id `account_id`
@@ -2511,61 +1341,14 @@ pub(crate) mod tests {
             host: None,
         };
 
-        let weeks = account_weeks(&ctx, &two_weeks(), &query).unwrap();
-        assert_eq!(weeks.len(), 2, "AC's two finished weeks");
-        assert!(weeks.iter().all(|week| week.account == tiny.ac_ref()));
-    }
-
-    /// A block is a record of one host: atlas blocked LB at 10:00 and
-    /// unblocked it on 9 Nov, vega blocked it at 11:00 and unblocked it at
-    /// 13:00. Every span must lie inside the block of its own host.
-    #[test]
-    fn a_block_belongs_to_the_host_that_recorded_it() {
-        let tiny = tiny();
-        let lb = tiny.lb_ref();
-        let vega = HistoryDir::at(tiny.dir.path(), "vega");
-        vega.append_many(&[
-            Event {
-                t: utc("2026-11-02T08:00:00Z"),
-                kind: EventKind::Live {
-                    account: Some(lb.clone()),
-                },
-            },
-            Event {
-                t: utc("2026-11-07T11:00:00Z"),
-                kind: EventKind::Blocked {
-                    account: lb.clone(),
-                    k: LimitKind::WeeklyAll,
-                    m: None,
-                },
-            },
-            Event {
-                t: utc("2026-11-07T13:00:00Z"),
-                kind: EventKind::Unblocked {
-                    account: lb.clone(),
-                    k: LimitKind::WeeklyAll,
-                    m: None,
-                },
-            },
-        ])
-        .expect("the vega records");
-        fs::write(
-            tiny.dir.path().join("vega/host.json"),
-            "{\"machineId\":\"0b4e7c22-6a1d-4e3f-8c59-2d7a9e1b4f60\"}",
-        )
-        .expect("the vega marker");
-
-        let spans = blocked_spans(&tiny.ctx(), &two_weeks(), &all(), Company::Anthropic).unwrap();
-        let vega_spans: Vec<&BlockedSpan> =
-            spans.iter().filter(|span| span.host == "vega").collect();
-        assert_eq!(vega_spans.len(), 1, "vega's spans: {vega_spans:#?}");
-        assert_eq!(vega_spans[0].from, utc("2026-11-07T11:00:00Z"));
-        assert_eq!(vega_spans[0].to, utc("2026-11-07T13:00:00Z"));
-        assert!(
-            close(vega_spans[0].hours, 1.0),
-            "hours {}",
-            vega_spans[0].hours
-        );
+        let book =
+            book::Book::load_in(&ctx, &two_weeks(), &query, book::Needs::default()).expect("book");
+        assert_eq!(book.ledger.cells.len(), 2, "AC's two finished weeks");
+        assert!(book
+            .ledger
+            .cells
+            .iter()
+            .all(|cell| cell.subscription == tiny.ac().account_uuid));
     }
 
     /// The week starts at Monday 00:00 in the local time of the host, also
@@ -2589,27 +1372,6 @@ pub(crate) mod tests {
         assert_eq!(weeks5.from, utc("2026-10-18T23:00:00Z"));
     }
 
-    /// The hours are counted by the minute: 30 working minutes are half an
-    /// hour.
-    #[test]
-    fn blocked_hours_are_counted_by_the_minute() {
-        let tiny = tiny();
-        // A range that starts inside LB's block, half an hour before the
-        // switch that ended it.
-        let half_hour = Range {
-            from: utc("2026-11-07T11:30:00Z"),
-            to: utc("2026-11-16T00:00:00Z"),
-        };
-        let spans = blocked_spans(&tiny.ctx(), &half_hour, &all(), Company::Anthropic).unwrap();
-        let lb: Vec<&BlockedSpan> = spans
-            .iter()
-            .filter(|span| span.account == tiny.lb_ref())
-            .collect();
-        assert_eq!(lb.len(), 1, "LB's spans: {lb:#?}");
-        assert_eq!(lb[0].from, utc("2026-11-07T11:30:00Z"));
-        assert_eq!(lb[0].to, utc("2026-11-07T12:00:00Z"));
-        assert!(close(lb[0].hours, 0.5), "hours {}", lb[0].hours);
-    }
     /// A record at 09:00 in +02:00 stays in the heat map's hour 9 even when the
     /// range starts in +01:00: every local hour uses its own instant's offset.
     /// Monday 30 March ends at 22:00 UTC (00:00 Tuesday in +02:00), so a range
@@ -2803,115 +1565,6 @@ pub(crate) mod tests {
         );
     }
 
-    /// P-2 counts an OpenAI subscription's finished week as an account week; the
-    /// Claude accounts' weeks and blocked spans stay what they were.
-    #[test]
-    fn provider_records_do_not_change_the_claude_account_weeks() {
-        let without = tiny();
-        let with = tiny();
-        append_codex_records(&with.history, utc("2026-11-14T09:00:00Z"));
-
-        let before = account_weeks(&without.ctx(), &two_weeks(), &all()).expect("the weeks");
-        let after = account_weeks(&with.ctx(), &two_weeks(), &all()).expect("the weeks");
-        let claude = |weeks: &[AccountWeek]| {
-            weeks
-                .iter()
-                .filter(|week| Company::of_account(&week.account) == Company::Anthropic)
-                .cloned()
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(
-            claude(&after),
-            claude(&before),
-            "a Codex window changed the Claude weeks"
-        );
-        assert!(
-            after
-                .iter()
-                .any(|week| Company::of_account(&week.account) == Company::OpenAI),
-            "the Codex week is an account week (P-2)"
-        );
-
-        let before = blocked_spans(&without.ctx(), &two_weeks(), &all(), Company::Anthropic)
-            .expect("the spans");
-        let after = blocked_spans(&with.ctx(), &two_weeks(), &all(), Company::Anthropic)
-            .expect("the spans");
-        assert_eq!(
-            after, before,
-            "a Codex event changed the Claude blocked spans"
-        );
-    }
-
-    /// An OpenAI block counts in OpenAI's working hours only: a block at an hour
-    /// where only Claude worked has no OpenAI hours, one at an hour of Codex work
-    /// has. The Claude side never counts an OpenAI block (decision P-2 5).
-    #[test]
-    fn openai_blocked_hours_count_in_openai_working_hours_only() {
-        let mut tiny = tiny();
-        let codex = codex_ref();
-        tiny.provider_subscriptions = vec![provider_subscription(&codex, "OA", None)];
-        codex_prices(&mut tiny.prices);
-        // Codex works at 14:00, when no Claude record is; the Claude accounts
-        // work at 09:00 that day.
-        tiny.history
-            .append(&codex_token(
-                "2026-11-11T14:00:00Z",
-                "gpt-6.2-codex",
-                1_000_000,
-            ))
-            .expect("the Codex record");
-        for at in ["2026-11-11T09:00:00Z", "2026-11-11T14:00:00Z"] {
-            let from = utc(at);
-            tiny.history
-                .append(&Event {
-                    t: from,
-                    kind: EventKind::Blocked {
-                        account: codex.clone(),
-                        k: LimitKind::Session,
-                        m: None,
-                    },
-                })
-                .expect("the OpenAI block");
-            tiny.history
-                .append(&Event {
-                    t: from + Duration::hours(1),
-                    kind: EventKind::Unblocked {
-                        account: codex.clone(),
-                        k: LimitKind::Session,
-                        m: None,
-                    },
-                })
-                .expect("the OpenAI unblock");
-        }
-
-        let openai = blocked_spans(&tiny.ctx(), &two_weeks(), &all(), Company::OpenAI)
-            .expect("the OpenAI spans");
-        assert_eq!(openai.len(), 2, "both blocks are OpenAI spans");
-        let hours: f64 = openai.iter().map(|span| span.hours).sum();
-        assert!(
-            close(hours, 1.0),
-            "only the hour of Codex work counts: {hours}"
-        );
-        let claude_hour = openai
-            .iter()
-            .find(|span| span.from == utc("2026-11-11T09:00:00Z"))
-            .expect("the 09:00 block is an OpenAI span");
-        assert_eq!(
-            claude_hour.hours, 0.0,
-            "09:00 is Claude working time, not OpenAI's"
-        );
-
-        let claude = blocked_spans(&tiny.ctx(), &two_weeks(), &all(), Company::Anthropic)
-            .expect("the Claude spans");
-        assert!(
-            claude.iter().all(|span| span.account != codex),
-            "a Claude span holds an OpenAI block"
-        );
-    }
-
-    /// Claude's blocked hours ignore Codex work: a Claude block in an hour where
-    /// only Codex worked has no Claude hours, and an OpenAI span never holds a
-    /// Claude block (decision P-2 5).
     #[test]
     fn claude_blocked_hours_ignore_codex_work() {
         let mut tiny = tiny();
@@ -2930,7 +1583,7 @@ pub(crate) mod tests {
                 t: utc("2026-11-11T14:00:00Z"),
                 kind: EventKind::Blocked {
                     account: live.clone(),
-                    k: LimitKind::Session,
+                    k: crate::api::LimitKind::Session,
                     m: None,
                 },
             })
@@ -2939,16 +1592,17 @@ pub(crate) mod tests {
             .append(&Event {
                 t: utc("2026-11-11T15:00:00Z"),
                 kind: EventKind::Unblocked {
-                    account: live.clone(),
-                    k: LimitKind::Session,
+                    account: live,
+                    k: crate::api::LimitKind::Session,
                     m: None,
                 },
             })
             .expect("the Claude unblock");
 
-        let claude = blocked_spans(&tiny.ctx(), &two_weeks(), &all(), Company::Anthropic)
-            .expect("the Claude spans");
-        let block = claude
+        let book = book::Book::load_in(&tiny.ctx(), &two_weeks(), &all(), book::Needs::default())
+            .expect("book");
+        let block = book
+            .blocked()
             .iter()
             .find(|span| span.from == utc("2026-11-11T14:00:00Z"))
             .expect("the Claude block is a span");
@@ -2956,85 +1610,8 @@ pub(crate) mod tests {
             block.hours, 0.0,
             "14:00 is Codex working time, not Claude's"
         );
-
-        let openai = blocked_spans(&tiny.ctx(), &two_weeks(), &all(), Company::OpenAI)
-            .expect("the OpenAI spans");
-        assert!(
-            openai.iter().all(|span| span.account != live),
-            "an OpenAI span holds a Claude block"
-        );
     }
 
-    /// An Ollama subscription counts per month: `used_percent` is the share of
-    /// the month's credits used, its money a hundredth of the month's price per
-    /// percent, and a finished month's unused credits are its expired money
-    /// (decision P-2 3, 9).
-    #[test]
-    fn ollama_month_use_is_the_share_of_credits_used() {
-        let tiny = tiny();
-        let ollama = crate::money::ollama_subscription();
-        let month = |t: &str, percent: f64, until: &str| Sample {
-            t: utc(t),
-            account: ollama.clone(),
-            src: crate::history::Source::Poll,
-            l: vec![crate::history::LimitSample {
-                k: LimitKind::Other("monthly_credits".to_string()),
-                m: None,
-                p: percent,
-                r: Some(utc(until)),
-                b: false,
-            }],
-        };
-        // October ended with 40 % of its credits used; November has used 60 % so
-        // far, with no finished window record.
-        tiny.history
-            .append(&month("2026-10-20T00:00:00Z", 40.0, "2026-11-01T00:00:00Z"))
-            .expect("October's reading");
-        tiny.history
-            .append(&month("2026-11-10T00:00:00Z", 25.0, "2026-12-01T00:00:00Z"))
-            .expect("November's first reading");
-        tiny.history
-            .append(&month("2026-11-15T00:00:00Z", 60.0, "2026-12-01T00:00:00Z"))
-            .expect("November's newest reading");
-        tiny.history
-            .append(&Event {
-                t: utc("2026-10-01T00:00:00Z"),
-                kind: EventKind::PriceChanged {
-                    account: ollama.clone(),
-                    amount: Some(20.0),
-                    currency: Some("EUR".to_string()),
-                },
-            })
-            .expect("the subscription's price");
-
-        let months = subscription_months(
-            &tiny.ctx(),
-            &Range {
-                from: utc("2026-10-01T00:00:00Z"),
-                to: utc("2026-12-02T00:00:00Z"),
-            },
-            &ollama,
-        )
-        .expect("the months");
-        assert_eq!(months.len(), 2, "{months:?}");
-        assert_eq!(months[0].end, utc("2026-11-01T00:00:00Z"));
-        assert_eq!(months[0].used_percent, 40.0);
-        assert_eq!(months[0].money, Some(8.0), "40 % of 20 EUR");
-        assert_eq!(months[0].expired, Some(12.0), "the unused 60 %");
-        assert_eq!(months[1].start, utc("2026-11-01T00:00:00Z"));
-        assert_eq!(months[1].end, utc("2026-12-01T00:00:00Z"));
-        assert_eq!(months[1].used_percent, 60.0);
-        assert_eq!(months[1].money, Some(12.0), "60 % of 20 EUR");
-        assert_eq!(
-            months[1].expired,
-            Some(0.0),
-            "a running month has expired nothing yet"
-        );
-    }
-
-    /// An Ollama month's value is the same whether the page's range covers the
-    /// whole month or only its last days: the valuer reads every overlapping
-    /// month by the longest window it values (decision P-2 2, review A).
     #[test]
     fn ollama_month_value_does_not_depend_on_the_range() {
         let mut tiny = tiny();
@@ -3116,169 +1693,6 @@ pub(crate) mod tests {
                 );
             }
         }
-    }
-
-    /// An Ollama month starts one calendar month before its reset, never 30
-    /// days before it: a 31-day month keeps its day 1 (decision P-2 3, review
-    /// H).
-    #[test]
-    fn an_ollama_month_starts_one_calendar_month_before_its_reset() {
-        let tiny = tiny();
-        let ollama = crate::money::ollama_subscription();
-        tiny.history
-            .append(&Sample {
-                t: utc("2026-12-15T10:00:00Z"),
-                account: ollama.clone(),
-                src: crate::history::Source::Poll,
-                l: vec![crate::history::LimitSample {
-                    k: LimitKind::Other("monthly_credits".to_string()),
-                    m: None,
-                    p: 30.0,
-                    r: Some(utc("2027-01-01T00:00:00Z")),
-                    b: false,
-                }],
-            })
-            .expect("December's reading");
-
-        let months = subscription_months(
-            &tiny.ctx(),
-            &Range {
-                from: utc("2026-12-01T00:00:00Z"),
-                to: utc("2027-01-02T00:00:00Z"),
-            },
-            &ollama,
-        )
-        .expect("the months");
-        assert_eq!(months.len(), 1, "{months:?}");
-        assert_eq!(
-            months[0].start,
-            utc("2026-12-01T00:00:00Z"),
-            "December has 31 days: the month starts on day 1, not 2 December"
-        );
-        assert_eq!(months[0].end, utc("2027-01-01T00:00:00Z"));
-        assert_eq!(months[0].used_percent, 30.0);
-    }
-
-    /// A provider's block counts only while that subscription was the one in
-    /// use: after the switch to OA2 at 13:00, OA's 13:00-16:00 block has no
-    /// OpenAI hours (decision P-2 5, review D).
-    #[test]
-    fn an_openai_block_counts_only_while_its_subscription_was_in_use() {
-        let mut tiny = tiny();
-        let oa = codex_ref();
-        let oa2 = AccountRef {
-            acc: "5d2e7a1c-3b4f-4a6e-9c8d-1f2a3b4c5d6e".to_string(),
-            org: crate::providers::CODEX_ORG.to_string(),
-        };
-        tiny.provider_subscriptions = vec![
-            provider_subscription(&oa, "OA", None),
-            provider_subscription(&oa2, "OA2", None),
-        ];
-        codex_prices(&mut tiny.prices);
-        // Codex works at 14:00, inside the block.
-        tiny.history
-            .append(&codex_token(
-                "2026-11-12T14:00:00Z",
-                "gpt-6.2-codex",
-                1_000_000,
-            ))
-            .expect("the Codex record");
-        tiny.history
-            .append(&Event {
-                t: utc("2026-11-12T13:00:00Z"),
-                kind: EventKind::ProviderSwitch {
-                    from: Some(oa.clone()),
-                    to: oa2,
-                    by: By::User,
-                },
-            })
-            .expect("the switch to OA2");
-        tiny.history
-            .append(&Event {
-                t: utc("2026-11-12T13:00:00Z"),
-                kind: EventKind::Blocked {
-                    account: oa,
-                    k: LimitKind::Session,
-                    m: None,
-                },
-            })
-            .expect("OA's block");
-        tiny.history
-            .append(&Event {
-                t: utc("2026-11-12T16:00:00Z"),
-                kind: EventKind::Unblocked {
-                    account: codex_ref(),
-                    k: LimitKind::Session,
-                    m: None,
-                },
-            })
-            .expect("OA's unblock");
-
-        let spans = blocked_spans(&tiny.ctx(), &two_weeks(), &all(), Company::OpenAI)
-            .expect("the OpenAI spans");
-        let hours: f64 = spans.iter().map(|span| span.hours).sum();
-        assert_eq!(hours, 0.0, "OA2 was in use during OA's block: {spans:?}");
-    }
-
-    /// Two stored OpenAI logins and no `providerSwitch`: the block belongs to
-    /// neither, so it is not counted, but the statistics say why once for the
-    /// host (review, 1.3.0).
-    #[test]
-    fn two_openai_logins_without_a_switch_name_the_dropped_block_once() {
-        let mut tiny = tiny();
-        let oa = codex_ref();
-        let oa2 = AccountRef {
-            acc: "5d2e7a1c-3b4f-4a6e-9c8d-1f2a3b4c5d6e".to_string(),
-            org: crate::providers::CODEX_ORG.to_string(),
-        };
-        tiny.provider_subscriptions = vec![
-            provider_subscription(&oa, "OA", Some(23.0)),
-            provider_subscription(&oa2, "OA2", Some(23.0)),
-        ];
-        for (from, to) in [
-            ("2026-11-12T13:00:00Z", "2026-11-12T16:00:00Z"),
-            ("2026-11-13T13:00:00Z", "2026-11-13T16:00:00Z"),
-        ] {
-            tiny.history
-                .append(&Event {
-                    t: utc(from),
-                    kind: EventKind::Blocked {
-                        account: oa.clone(),
-                        k: LimitKind::Session,
-                        m: None,
-                    },
-                })
-                .expect("OA's block");
-            tiny.history
-                .append(&Event {
-                    t: utc(to),
-                    kind: EventKind::Unblocked {
-                        account: oa.clone(),
-                        k: LimitKind::Session,
-                        m: None,
-                    },
-                })
-                .expect("OA's unblock");
-        }
-
-        let spans = blocked_spans(&tiny.ctx(), &two_weeks(), &all(), Company::OpenAI)
-            .expect("the OpenAI spans");
-        assert!(
-            spans.is_empty(),
-            "no stored login can be named for the block: {spans:?}"
-        );
-        let warnings = tiny.warnings.borrow();
-        let named = warnings
-            .iter()
-            .filter(|warning| warning.contains("belongs to no stored OpenAI login"))
-            .count();
-        assert_eq!(named, 1, "one warning per host: {warnings:?}");
-        assert!(
-            warnings
-                .iter()
-                .any(|warning| warning.contains("the OpenAI block of OA on atlas at ")),
-            "{warnings:?}"
-        );
     }
 
     // ---- proof tests of the review ----

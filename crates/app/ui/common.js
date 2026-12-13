@@ -22,40 +22,27 @@ const LEVEL_COLORS = {
   locked: "#ef4444",
 };
 
-// The one table of the models the window names: the id Claude Code writes, the
-// name the pages show and the colour an Activity hour bar paints it with. A
-// model family keeps one colour across its versions; `MODEL_NAMES` is this same
-// table reduced to its names, so no second list of models exists. A model this
-// table does not know has no name of its own and is drawn in the neutral
-// `--muted`; its pages always write its id next to the colour.
-const MODELS = [
-  { id: "claude-opus-5-5", name: "Opus 5.5", color: "var(--focus)" },
-  { id: "claude-opus-5-4", name: "Opus 5.4", color: "var(--focus)" },
-  { id: "claude-fable-5-2", name: "Fable 5.2", color: "var(--warn)" },
-  { id: "claude-fable-5-1", name: "Fable 5.1", color: "var(--warn)" },
-  { id: "claude-mythos-5-2", name: "Mythos 5.2", color: "var(--danger)" },
-  { id: "claude-sonnet-5-5", name: "Sonnet 5.5", color: "var(--pill-text)" },
-  { id: "claude-haiku-5-5", name: "Haiku 5.5", color: "var(--muted)" },
-];
-
-const MODEL_NAMES = Object.fromEntries(MODELS.map((model) => [model.id, model.name]));
+// The one table of the models the window names: the id Claude Code writes and
+// the name the pages show. A model this table does not know keeps its id.
+const MODEL_NAMES = {
+  "claude-opus-5-5": "Opus 5.5",
+  "claude-opus-5-4": "Opus 5.4",
+  "claude-fable-5-2": "Fable 5.2",
+  "claude-fable-5-1": "Fable 5.1",
+  "claude-mythos-5-2": "Mythos 5.2",
+  "claude-sonnet-5-5": "Sonnet 5.5",
+  "claude-haiku-5-5": "Haiku 5.5",
+};
 
 // The weekdays Monday first: the statistics pages' weeks and the Rhythm page's
 // heat map start the week on Monday (step-c3, Global Constraints).
 const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
-// The colour of a model's Activity bar: the table's colour, or the neutral
-// token for a model the table does not know (the tip still names it).
-function modelColor(model) {
-  const entry = MODELS.find((candidate) => candidate.id === model);
-  return entry ? entry.color : "var(--muted)";
-}
-
 // The model's name from the one table; a model the table does not know keeps
-// its id as the name (its colour is the neutral token, as `modelColor` says).
-// A model of null is one that has not answered yet: "no answers yet", the one
-// text every row, heading and card shows for it. Anything else that is not a
-// model id is an error, never printed as "undefined".
+// its id as the name. A model of null is one that has not answered yet:
+// "no answers yet", the one text every row, heading and card shows for it.
+// Anything else that is not a model id is an error, never printed as
+// "undefined".
 function modelName(model) {
   if (model === null) return "no answers yet";
   if (typeof model !== "string" || model === "") {
@@ -184,18 +171,6 @@ function shortDate(value) {
   return dateText(value).replace(/^\S+\s+/, "");
 }
 
-// "Oct": a month on a chart's time axis, in this computer's local time; a
-// January is named by its year ("2026"), so a year of weeks says where it
-// turns. A bad time is an error, never a made-up month.
-function monthText(value) {
-  const date = value instanceof Date ? value : new Date(value);
-  if (Number.isNaN(date.getTime())) {
-    throw new Error(`invalid time ${JSON.stringify(value)}`);
-  }
-  if (date.getMonth() === 0) return String(date.getFullYear());
-  return date.toLocaleDateString("en-GB", { month: "short" });
-}
-
 // A date as a Monday-first weekday index: 0 = Monday, 6 = Sunday. This is the
 // one place the statistics pages apply the week's Monday-first rule; they name
 // the day with `WEEKDAYS[index]`.
@@ -259,17 +234,6 @@ function kpi(label, value, sub, tip, valueClass, options) {
   node.update = update;
   update(label, value, sub, tip, valueClass, config.subClass);
   return node;
-}
-
-// One legend entry: a coloured (or hatched) box and the name beside it.
-function legendItem(colour, name, hatch) {
-  return h("span", { class: "stats-legend-item" }, [
-    h("span", {
-      class: `stats-legend-box${hatch ? " stats-legend-box-hatch" : ""}`,
-      style: { "--stats-legend-color": colour },
-    }),
-    h("span", { class: "stats-legend-name", text: name, title: name }),
-  ]);
 }
 
 // A card's short line for a list the struct carries empty: "— · no week in the
@@ -771,12 +735,6 @@ function loginDaysLeft(view) {
   return null;
 }
 
-// The switches of a span by who made them, the one text of the statistics
-// pages (Overview's KPI and the Weeks summary).
-function switchText(switches) {
-  return `you ${switches.user} · cli ${switches.cli} · auto-burn ${switches.auto} · agents ${switches.agent} · external ${switches.external}`;
-}
-
 // "27 %" or "21.9 %", one decimal only when the value has one.
 function percentText(value) {
   if (typeof value !== "number" || !Number.isFinite(value)) {
@@ -921,17 +879,6 @@ function valueSummary(values) {
     nodes.push(document.createTextNode(` ${label}`));
   }
   return nodes;
-}
-
-// The tip of one `Values` half. `scope` names the span the number covers ("in
-// the range", "in this hour"), so two numbers of different spans never look
-// alike. A missing half carries the struct's own reason; a missing currency
-// carries the settings' reason.
-function valueTip(values, unit, scope) {
-  const span = scope ? ` ${scope}` : "";
-  const value = valueText(values, unit, null);
-  const label = unit === "api" ? "API value" : "Subscription value";
-  return `${label}${span}: ${value.text}${value.title ? ` (${value.title})` : ""}`;
 }
 
 // The snapshot's account view for an id, or null when the snapshot has none.
@@ -1326,13 +1273,9 @@ export {
   PALETTE,
   TRAY_GREY,
   LEVEL_COLORS,
-  MODELS,
-  MODEL_NAMES,
-  modelColor,
   modelName,
   sessionName,
   WEEKDAYS,
-  TAURI_GLOBAL,
   HAS_TAURI,
   isObject,
   isActiveView,
@@ -1342,23 +1285,16 @@ export {
   isColor,
   hexToRgb,
   rgba,
-  rgbToHex,
   mixHex,
-  relativeLuminance,
   contrastText,
   limitLevel,
   shortPercent,
   clear,
   shortDate,
-  monthText,
   weekdayIndex,
   pad,
   kpi,
-  legendItem,
   emptyLine,
-  setStyles,
-  applyProps,
-  appendChildren,
   h,
   banner,
   panel,
@@ -1380,7 +1316,6 @@ export {
   durationText,
   hoursText,
   loginDaysLeft,
-  switchText,
   percentText,
   amountText,
   amountNode,
@@ -1388,9 +1323,7 @@ export {
   valueText,
   valueNode,
   valueSummary,
-  valueTip,
   accountView,
-  accountLabel,
   accountNameText,
   accountName,
   subscriptionSplit,
@@ -1399,7 +1332,6 @@ export {
   textInput,
   selectInput,
   switchControl,
-  sanitizeAbbrChar,
   abbrLetterBoxes,
   colorSwatches,
   hexField,

@@ -13,12 +13,9 @@ use crate::burn::plan::{
 };
 use crate::burn::{usd_hours, HORIZON_H};
 use crate::history::{same_reset, AccountRef, Hosts, Range, Sample, WindowRecord};
-use crate::money::{window_money, Valuer};
+use crate::money::{split, week_price, Company, Use, Valuer};
 
-use super::{
-    account_abbr, account_weeks_valued, first_record, join_names, keep_warnings, week_start, Ctx,
-    Query, RangeKey, StatsError,
-};
+use super::{account_abbr, first_record, join_names, keep_warnings, week_start, Ctx, StatsError};
 
 /// How many finished weekly windows the low forecast reads.
 const LOW_WINDOWS: usize = 8;
@@ -103,8 +100,8 @@ pub struct ForecastAccount {
     pub only_when_full_expected: Option<f64>,
     /// The money of the percent "only when full" leaves unused at the reset, from
     /// the expired money of a window ending at 100 % minus that percent:
-    /// `window_money(price, 100 − left_at_reset).expired`. `None` without a
-    /// price or without known rates.
+    /// `money::split(week_price(price), Use::Finished(100 − left_at_reset)).expired`.
+    /// `None` without a price or without known rates.
     pub only_when_full_expires: Option<f64>,
 }
 
@@ -133,8 +130,7 @@ pub fn forecast<Tz: TimeZone + Copy>(
     let from = inputs.now;
     let to = inputs.now + Duration::hours(HORIZON_H);
 
-    // One valuer for the whole page: the price at `now` and the priced account
-    // weeks the low forecast reads come from it.
+    // One valuer for the page's account prices at `now`.
     let valuer_range = Range {
         from: inputs.now - Duration::weeks(LOW_HISTORY_WEEKS),
         to: inputs.now,
@@ -176,27 +172,29 @@ pub fn forecast<Tz: TimeZone + Copy>(
         .map(|state| next_reset(state.week_resets_at, inputs.now))
         .collect();
 
-    let query = Query {
-        range: RangeKey::All,
-        accounts: inputs
-            .accounts
-            .iter()
-            .map(|state| state.id.clone())
-            .collect(),
-        host: None,
-    };
-    // Every finished window of the chosen accounts; the range holds all of them
-    // so the last eight are always found, however far apart the resets are. A
-    // week with a reset holds several windows and every one of them counts.
-    let weeks = account_weeks_valued(ctx, &Range::ALL, &query, &valuer)?;
+    // Every finished weekly window of the chosen accounts; the range holds all
+    // of them so the last eight are always found, however far apart the resets
+    // are. A week with a reset holds several windows and every one of them
+    // counts.
+    let finished_windows: Vec<WindowRecord> = keep_warnings(ctx.warnings, || {
+        ctx.history.finished_windows(&Range::ALL, &Hosts::All)
+    })?
+    .records
+    .into_iter()
+    .map(|hosted| hosted.record)
+    .filter(|window| {
+        Company::of_account(&window.account) == Company::Anthropic
+            && crate::money::valued_kind(&window.account, &window.k, window.m.as_deref())
+                == Some(LimitKind::WeeklyAll)
+            && window.end <= inputs.now
+    })
+    .collect();
     let per_account: Vec<Vec<&WindowRecord>> = references
         .iter()
         .map(|reference| {
-            let mut windows: Vec<&WindowRecord> = weeks
+            let mut windows: Vec<&WindowRecord> = finished_windows
                 .iter()
-                .filter(|week| &week.account == reference)
-                .flat_map(|week| week.windows.iter())
-                .filter(|window| window.end <= inputs.now)
+                .filter(|window| &window.account == reference)
                 .collect();
             windows.sort_by_key(|window| window.end);
             if windows.len() > LOW_WINDOWS {
@@ -272,13 +270,13 @@ pub fn forecast<Tz: TimeZone + Copy>(
             };
             let only_when_full_expires = if known {
                 match (prices[index], when_full.left_at_reset.get(&state.id)) {
-                    (Some(price), Some(left)) => Some(window_money(price, 100.0 - *left).expired),
+                    (Some(price), Some(left)) => Some(expired_money(price, *left)?),
                     _ => None,
                 }
             } else {
                 None
             };
-            ForecastAccount {
+            Ok(ForecastAccount {
                 id: state.id.clone(),
                 now: week_percent_at(state, inputs.now),
                 expected,
@@ -287,12 +285,12 @@ pub fn forecast<Tz: TimeZone + Copy>(
                 resets_at: resets[index],
                 only_when_full_expected,
                 only_when_full_expires,
-            }
+            })
         })
-        .collect();
+        .collect::<Result<Vec<_>, StatsError>>()?;
 
-    let planned_money = expire_money(&inputs.accounts, &prices, &planned.left_at_reset);
-    let when_full_money = expire_money(&inputs.accounts, &prices, &when_full.left_at_reset);
+    let planned_money = expire_money(&inputs.accounts, &prices, &planned.left_at_reset)?;
+    let when_full_money = expire_money(&inputs.accounts, &prices, &when_full.left_at_reset)?;
     // The plan on the page: its blocked work in the hours the rhythm makes of
     // it, with the one dollars-to-hours function. A typical hour of 0.0 means
     // no hours can be computed: the page shows "—" with the reason, never 0.
@@ -383,6 +381,10 @@ fn unknown_account(id: &str) -> StatsError {
     StatsError::Message(format!("the account {id} of the plan is not stored"))
 }
 
+fn expired_money(monthly_price: f64, left: f64) -> Result<f64, StatsError> {
+    Ok(split(week_price(monthly_price), Use::Finished(100.0 - left))?.expired)
+}
+
 /// The money of the percent `left_at_reset` leaves unused per account, as the
 /// expired money of a window ending at 100 % minus that percent, at the
 /// account's price at `now`. An account without known rates, an entry or a
@@ -391,7 +393,7 @@ fn expire_money(
     states: &[AccountState],
     prices: &[Option<f64>],
     left_at_reset: &std::collections::BTreeMap<String, f64>,
-) -> Option<f64> {
+) -> Result<Option<f64>, StatsError> {
     let mut sum = 0.0;
     let mut any = false;
     for (state, price) in states.iter().zip(prices) {
@@ -401,10 +403,10 @@ fn expire_money(
         let (Some(left), Some(price)) = (left_at_reset.get(&state.id), price) else {
             continue;
         };
-        sum += window_money(*price, 100.0 - *left).expired;
+        sum += expired_money(*price, *left)?;
         any = true;
     }
-    any.then_some(sum)
+    Ok(any.then_some(sum))
 }
 
 /// The lowest next percent of a window gain (spec §3.4): the gain of each of
@@ -920,7 +922,9 @@ mod tests {
         assert!(close(left, 20.0), "left {left}");
         assert!(close(
             account.only_when_full_expires.expect("AC's money"),
-            window_money(140.0, 100.0 - left).expired
+            split(week_price(140.0), Use::Finished(100.0 - left))
+                .expect("valid split")
+                .expired
         ));
     }
 

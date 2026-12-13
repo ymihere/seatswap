@@ -16,9 +16,11 @@ use crate::money::{Company, Missing, MoneyError, Split, Valued, Valuer, ValuerRe
 
 use super::blocked;
 use super::ledger::{Ledger, Notes, UnpricedModel};
+#[cfg(test)]
+use super::RangeKey;
 use super::{
     keep_warnings, range_of, record_chosen, week_columns, week_start, BlockedSpan, Ctx, Query,
-    RangeKey, StatsError,
+    StatsError,
 };
 
 /// Same 31-day widening as `Valuer::build`, so every overlapping weekly or
@@ -28,7 +30,6 @@ const WIDEN_DAYS: i64 = 31;
 
 /// Which optional kinds a page asks [`Book::load`] to read.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-#[allow(dead_code)] // consumed by K-2 and Wave 5 page functions
 pub(crate) struct Needs {
     pub(crate) sessions: bool,
     pub(crate) ups: bool,
@@ -37,7 +38,6 @@ pub(crate) struct Needs {
 /// One chosen token record, valued once, with whether it belongs to the range
 /// by its own time and by its paid period's calendar week (R5).
 #[derive(Debug, Clone)]
-#[allow(dead_code)] // consumed by K-2 and Wave 5 page functions
 pub(crate) struct Booked {
     pub(crate) host: String,
     pub(crate) record: TokenRecord,
@@ -59,7 +59,6 @@ pub struct Figures {
 }
 
 /// Everything a statistics page needs, read once from the history (R15).
-#[allow(dead_code)] // consumed by Wave 5 page functions
 pub(crate) struct Book<'a, Tz: TimeZone + Copy = FixedOffset> {
     pub(crate) ctx: Ctx<'a, Tz>,
     pub(crate) query: Query,
@@ -84,7 +83,6 @@ pub(crate) struct Book<'a, Tz: TimeZone + Copy = FixedOffset> {
     blocked_by_week: BTreeMap<DateTime<Utc>, f64>,
 }
 
-#[allow(dead_code)] // consumed by K-2 and Wave 5 page functions
 impl<'a, Tz: TimeZone + Copy> Book<'a, Tz> {
     pub(crate) fn load(
         ctx: &Ctx<'a, Tz>,
@@ -298,6 +296,7 @@ impl<'a, Tz: TimeZone + Copy> Book<'a, Tz> {
     /// The range in words, for page texts (R11): `"this week"`, `"last week"`,
     /// `"the 5 weeks"`, `"the 13 weeks"`, `"the 52 weeks"`, or `"the N weeks"`
     /// for `All`.
+    #[cfg(test)]
     pub(crate) fn range_words(&self) -> String {
         match self.query.range {
             RangeKey::ThisWeek => "this week".to_string(),
@@ -429,10 +428,27 @@ mod tests {
         let sources: &[(&str, &str)] = &[
             ("ledger.rs", include_str!("ledger.rs")),
             ("blocked.rs", include_str!("blocked.rs")),
+            ("overview.rs", include_str!("overview.rs")),
+            ("subscriptions.rs", include_str!("subscriptions.rs")),
+            ("projects.rs", include_str!("projects.rs")),
+            ("activity.rs", include_str!("activity.rs")),
+            ("plans.rs", include_str!("plans.rs")),
         ];
-        let forbidden = [".read::<", "read_claude", "finished_windows"];
+        let forbidden = [
+            ".read::<",
+            ".read(",
+            "read_claude",
+            "finished_windows",
+            "finished_claude_windows",
+            "Valuer::build",
+            "first_where",
+        ];
         for (name, source) in sources {
-            let code = source.split("\n#[cfg(test)]").next().unwrap_or(source);
+            let code = source
+                .split("\n#[cfg(test)]\nmod tests")
+                .next()
+                .and_then(|s| s.split("\n#[cfg(test)]\npub(crate) mod tests").next())
+                .unwrap_or(source);
             for needle in forbidden {
                 assert!(
                     !code.contains(needle),

@@ -1127,45 +1127,6 @@ pub fn split(period_price: f64, used: Use) -> Result<Split, MoneyError> {
     }
 }
 
-/// The money of one weekly window, in the display currency: a full window is
-/// `paid`, the share that expired is `expired` and the rest is `used`.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct WindowMoney {
-    pub(crate) used: f64,
-    pub(crate) paid: f64,
-    pub(crate) expired: f64,
-}
-
-/// The money of a weekly window from its price and the percent it used (a
-/// finished window's final percent, or a running window's latest sample):
-/// `paid = 100 × pv`, `expired = max(0, 100 − percent) × pv`,
-/// `used = paid − expired`.
-pub(crate) fn window_money(price: f64, percent: f64) -> WindowMoney {
-    let pv = percent_value(price);
-    let paid = 100.0 * pv;
-    let expired = (100.0 - percent).max(0.0) * pv;
-    WindowMoney {
-        used: paid - expired,
-        paid,
-        expired,
-    }
-}
-
-/// The money of one month of an Ollama subscription (R4, decision P-2 3): the
-/// month's credits are the whole of the monthly price, so one percent of them
-/// is `price / 100`, not a week's [`percent_value`]. A month above 100 % counts
-/// its whole use and expires nothing, as a week does.
-pub(crate) fn month_money(price: f64, percent: f64) -> WindowMoney {
-    let paid = price;
-    let used = percent / 100.0 * price;
-    let expired = (100.0 - percent).max(0.0) / 100.0 * price;
-    WindowMoney {
-        used,
-        paid,
-        expired,
-    }
-}
-
 /// Why a value is missing (spec §1.4: the window says so). `Display` is the text a page shows.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -1313,8 +1274,7 @@ struct WeekWindow {
     /// A running window's first percent when a reset began it: its use is
     /// `used − from`, the rule of `stats::window_used`. Absent means 0.
     from: Option<f64>,
-    /// A running window's newest weekly reading, in percent: the `final` its
-    /// [`Valuer::running_windows`] record carries. `None` for a finished window.
+    /// A running window's newest weekly reading, in percent. `None` for a finished window.
     percent: Option<f64>,
     /// Whether `used` came from a finished [`WindowRecord`].
     finished: bool,
@@ -1328,21 +1288,6 @@ struct WeekWindow {
     /// The [`PaidPeriod`] this window was booked into (`None` for a sample
     /// window superseded by an early reset or lacking a reading).
     period: Option<usize>,
-}
-
-/// One month of an Ollama subscription (decision P-2 9): the use of the
-/// credits, its money and the last reading that named it. `money` is in the
-/// display currency; `None` with `price_missing` when the subscription has no
-/// price.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct MonthWindow {
-    pub(crate) start: DateTime<Utc>,
-    pub(crate) end: DateTime<Utc>,
-    /// The share of the month's credits used, in percent: `final − from`.
-    pub(crate) used: f64,
-    pub(crate) last_sample: DateTime<Utc>,
-    pub(crate) money: Option<WindowMoney>,
-    pub(crate) price_missing: Option<Missing>,
 }
 
 /// Every account's price changes, in time order: the moment, the monthly price
@@ -2144,95 +2089,17 @@ impl Valuer {
         }
     }
 
-    /// The weekly windows still running at `now`, one per account and provider
-    /// subscription at most, as the records a finished window would have: of
-    /// every window the readings opened and no finished record closed, the
-    /// account's one with the newest reading, when its reset (`end`) lies after
-    /// `now`. A Claude account's week and an OpenAI or Google subscription's
-    /// `weekly_all` week count alike; Ollama's month is not a week and stays out. A reading
-    /// of another host whose clock runs a little ahead still counts. A window
-    /// the readings opened before an early reset that moved the reset time has
-    /// an older newest reading than the window after the reset, so it is never
-    /// taken for the running one. The record's `start` is seven days
-    /// before `end`, or the end of a window an early reset cut short inside
-    /// those seven days ([`Valuer::after_early_reset`]), `final` the newest reading's percent, `from` the reading a
-    /// reset began it at (the `from` its use is counted with), `lastSample` that
-    /// reading's time; it has no `lost` (nothing expired yet) and is no reset.
-    /// Sorted by end, then account.
-    #[allow(dead_code)] // removed in X-1
-    pub(crate) fn running_windows(&self, now: DateTime<Utc>) -> Vec<WindowRecord> {
-        let mut newest: BTreeMap<&AccountRef, (&WeekWindow, DateTime<Utc>, f64)> = BTreeMap::new();
-        for window in &self.windows {
-            if window.finished || window.kind != LimitKind::WeeklyAll {
-                continue;
-            }
-            if Company::of_account(&window.account) == Company::Ollama {
-                continue;
-            }
-            let (Some(last_sample), Some(percent)) = (window.last_sample, window.percent) else {
-                continue;
-            };
-            let newer = newest
-                .get(&window.account)
-                .is_none_or(|(_, kept, _)| last_sample > *kept);
-            if newer {
-                newest.insert(&window.account, (window, last_sample, percent));
-            }
-        }
-        let mut running: Vec<WindowRecord> = newest
-            .into_values()
-            .filter(|(window, _, _)| window.end > now)
-            .map(|(window, last_sample, percent)| WindowRecord {
-                account: window.account.clone(),
-                k: crate::api::LimitKind::WeeklyAll,
-                m: None,
-                start: Some(window.start),
-                end: window.end,
-                final_percent: percent,
-                lost: None,
-                last_sample,
-                plan: None,
-                uncertain: false,
-                reset: false,
-                from: window.from,
-            })
-            .collect();
-        running.sort_by(|a, b| a.end.cmp(&b.end).then_with(|| a.account.cmp(&b.account)));
-        running
-    }
-
-    /// Every month of an Ollama subscription that the history holds, finished
-    /// and running, oldest end first: the use of the credits, the money of that
-    /// use at the month's price, and why the money is missing.
-    pub(crate) fn month_windows(&self, account: &AccountRef) -> Vec<MonthWindow> {
-        let mut months: Vec<MonthWindow> = self
-            .account_windows
+    /// Whether the history holds at least one monthly window with a usage
+    /// reading for `account`.
+    fn has_month_window(&self, account: &AccountRef) -> bool {
+        self.account_windows
             .get(account)
             .into_iter()
             .flatten()
-            .filter_map(|index| {
+            .any(|index| {
                 let window = &self.windows[*index];
-                if !is_month_kind(&window.kind) {
-                    return None;
-                }
-                let used = window.used?;
-                let (money, price_missing) =
-                    match self.window_price(&window.account, window.start, window.end) {
-                        Ok(price) => (Some(month_money(price, used)), None),
-                        Err(missing) => (None, Some(missing)),
-                    };
-                Some(MonthWindow {
-                    start: window.start,
-                    end: window.end,
-                    used,
-                    last_sample: window.last_sample?,
-                    money,
-                    price_missing,
-                })
+                is_month_kind(&window.kind) && window.used.is_some() && window.last_sample.is_some()
             })
-            .collect();
-        months.sort_by(|a, b| a.end.cmp(&b.end).then_with(|| a.start.cmp(&b.start)));
-        months
     }
 
     /// Which OpenAI subscription a record on `host` at `t` belongs to; the rule
@@ -2404,9 +2271,7 @@ impl Valuer {
         match Company::of_account(account) {
             Company::Anthropic => Missing::NoReading,
             Company::OpenAI | Company::Google => Missing::NoWeekReading,
-            Company::Ollama if self.month_windows(account).is_empty() => {
-                Missing::NoMonthlyAllowance
-            }
+            Company::Ollama if !self.has_month_window(account) => Missing::NoMonthlyAllowance,
             Company::Ollama => Missing::NoMonthReading,
         }
     }
@@ -6125,27 +5990,19 @@ pub(crate) mod tests {
         )
         .expect("a valuer");
 
-        let now = utc("2026-11-19T13:00:00Z");
-        assert_eq!(
-            valuer.running_windows(now),
-            vec![WindowRecord {
-                account: ac(),
-                k: crate::api::LimitKind::WeeklyAll,
-                m: None,
-                start: Some(new_reset - Duration::days(7)),
-                end: new_reset,
-                final_percent: 60.0,
-                lost: None,
-                last_sample: later,
-                plan: None,
-                uncertain: false,
-                reset: false,
-                from: Some(45.0),
-            }]
+        let periods = valuer.periods();
+        let running: Vec<&PeriodWindow> = periods
+            .iter()
+            .flat_map(|period| period.windows.iter())
+            .filter(|window| window.running)
+            .collect();
+        assert_eq!(running.len(), 1, "{running:?}");
+        assert_eq!(running[0].end, new_reset);
+        assert!(
+            (running[0].used - 15.0).abs() < 1e-9,
+            "60 - 45 = 15, got {}",
+            running[0].used
         );
-        assert!(valuer
-            .running_windows(new_reset + Duration::minutes(1))
-            .is_empty());
     }
 
     /// After a model reset that keeps the reset time, the running window holds
@@ -6267,15 +6124,12 @@ pub(crate) mod tests {
         )
         .expect("a valuer");
 
-        let running = valuer.running_windows(utc("2026-12-02T22:20:00Z"));
-        assert_eq!(running.len(), 1);
-        assert_eq!(running[0].start, Some(reset_reading), "not 30 Nov 16:00");
-        assert_eq!(running[0].weekly_start(), reset_reading);
         let open = valuer
             .windows
             .iter()
             .find(|window| !window.finished && same_reset(window.end, reset_at))
             .expect("the running window");
+        assert_eq!(open.start, reset_reading, "not 30 Nov 16:00");
         let finished = valuer
             .windows
             .iter()
@@ -6770,5 +6624,46 @@ pub(crate) mod tests {
             (price - week_price(200.0)).abs() < 1e-9,
             "expected week_price(200), got {price}"
         );
+    }
+
+    #[test]
+    fn one_function_turns_a_percent_into_money() {
+        fn strip_tests(source: &str) -> &str {
+            source
+                .split("\n#[cfg(test)]\nmod tests")
+                .next()
+                .and_then(|s| s.split("\n#[cfg(test)]\npub(crate) mod tests").next())
+                .unwrap_or(source)
+        }
+        let stats_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/stats");
+        let entries = std::fs::read_dir(&stats_dir).expect("read src/stats");
+        let mut checked = 0usize;
+        for entry in entries {
+            let path = entry.expect("dir entry").path();
+            if path.extension().and_then(|s| s.to_str()) != Some("rs") {
+                continue;
+            }
+            let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+            let source = std::fs::read_to_string(&path).expect("read stats source");
+            let code = strip_tests(&source);
+            assert!(
+                !code.contains("percent_value"),
+                "src/stats/{name} must not call percent_value outside tests"
+            );
+            checked += 1;
+        }
+        assert!(
+            checked >= 7,
+            "expected at least 7 stats files, checked {checked}"
+        );
+
+        let money_source = include_str!("money.rs");
+        let money_code = strip_tests(money_source);
+        for forbidden in ["window_money", "month_money"] {
+            assert!(
+                !money_code.contains(forbidden),
+                "money.rs must not contain `{forbidden}`"
+            );
+        }
     }
 }

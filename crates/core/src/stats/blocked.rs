@@ -9,10 +9,13 @@ use crate::burn::{rates, Rhythm, RHYTHM_WEEKS};
 use crate::history::{AccountRef, Event, EventKind, Hosted, Range, TokenRecord};
 use crate::money::{Company, Prices};
 
+#[cfg(test)]
 use super::book::Book;
+#[cfg(test)]
+use super::StatsError;
 use super::{
     account_chosen, local_hour_of_week, local_hour_start, next_local_day_start, next_week_start,
-    week_start, BlockedSpan, Ctx, Query, StatsError,
+    week_start, BlockedSpan, Ctx, Query,
 };
 
 pub(crate) type BlockedInterval = (String, AccountRef, DateTime<Utc>, DateTime<Utc>);
@@ -133,7 +136,7 @@ pub(crate) fn hosts_of(q: &Query, events: &[Hosted<Event>]) -> Vec<String> {
 }
 
 /// Claude accounts' blocked spans in `range`, computed purely from already-read
-/// events and rhythm (R8). Every span has `avoidable_hours: 0.0`.
+/// events and rhythm (R8).
 pub(crate) fn claude_spans_from<Tz: TimeZone + Copy>(
     ctx: &Ctx<Tz>,
     range: &Range,
@@ -190,7 +193,6 @@ pub(crate) fn claude_spans_from<Tz: TimeZone + Copy>(
                     from,
                     to,
                     hours: working_hours(from, to, rhythm, &ctx.zone),
-                    avoidable_hours: 0.0,
                 });
             }
         }
@@ -205,7 +207,7 @@ pub(crate) fn claude_spans_from<Tz: TimeZone + Copy>(
 }
 
 /// The Claude accounts' blocked spans of the book's range, with their hours (R8).
-#[allow(dead_code)]
+#[cfg(test)]
 pub(crate) fn blocked_spans<Tz: TimeZone + Copy>(
     book: &Book<Tz>,
 ) -> Result<Vec<BlockedSpan>, StatsError> {
@@ -289,17 +291,12 @@ mod tests {
         let range = two_weeks();
         let q = all();
 
-        let legacy = crate::stats::blocked_spans(&tiny.ctx(), &range, &q, Company::Anthropic)
-            .expect("legacy blocked_spans");
         let book = Book::load_in(&tiny.ctx(), &range, &q, Needs::default()).expect("book");
         let spans = blocked_spans(&book).expect("moved blocked_spans");
 
-        assert_eq!(spans.len(), legacy.len());
         assert_eq!(spans.len(), 2);
         let total: f64 = spans.iter().map(|s| s.hours).sum();
-        let legacy_total: f64 = legacy.iter().map(|s| s.hours).sum();
         assert!(close(total, 2.0), "total {total}");
-        assert!(close(total, legacy_total));
 
         let by_week = blocked_by_week(&spans, book.rhythm(), &tiny.offset);
         assert!(close(

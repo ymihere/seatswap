@@ -97,17 +97,6 @@ pub fn subscriptions_page<Tz: TimeZone + Copy>(
     subscriptions_from(&book)
 }
 
-#[cfg(test)]
-#[allow(dead_code)]
-pub(crate) fn subscriptions_in<Tz: TimeZone + Copy>(
-    ctx: &Ctx<Tz>,
-    range: &Range,
-    q: &Query,
-) -> Result<SubscriptionsPage, StatsError> {
-    let book = Book::load_in(ctx, range, q, Needs::default())?;
-    subscriptions_from(&book)
-}
-
 struct SubSubject {
     account: AccountRef,
     id: String,

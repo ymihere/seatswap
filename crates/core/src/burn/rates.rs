@@ -340,8 +340,8 @@ pub fn rates(
 /// factor) exist for Anthropic only. A provider without a same-plan measured
 /// subscription gets a factor only once it is measured.
 /// The timelines and stored OpenAI logins a page builds once for all its
-/// windows and subscriptions (decision 16 of M-2's fix): [`window_pairs`] and
-/// [`rates_in_with`] take them instead of rebuilding them per window.
+/// windows and subscriptions (decision 16 of M-2's fix): [`rates_in_with`]
+/// takes them instead of rebuilding them per window.
 pub(crate) struct WindowPools {
     pub(crate) timelines: HashMap<String, Timeline>,
     pub(crate) provider_timelines: HashMap<String, Timeline>,
@@ -597,54 +597,6 @@ fn measure(
         has_session,
         openai_without_login,
     }
-}
-
-/// The limits [`window_pairs`] can pool a window's pairs for (decision 6 of
-/// M-2): the main limit's percent, or the 5 h session's.
-#[allow(dead_code)] // removed in X-1
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PairLimit {
-    Main,
-    Session,
-}
-
-/// The pairs of one subscription inside one window, through the same ownership
-/// and work rules as [`rates_in`] (decisions 1 and 6 of M-2): the fit is
-/// [`fit::factor`] with no prior. The page's per-window points and their pooled
-/// "before"/"after" factors come from here, never from a second pair or work
-/// function. `lines` are [`sample_lines`] of the subscription and `pools` the
-/// page's [`WindowPools`], both built once (decision 16 of M-2's fix).
-#[allow(dead_code)] // removed in X-1
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn window_pairs(
-    subject: &RateAccount,
-    lines: &[&Hosted<Sample>],
-    tokens: &[Hosted<TokenRecord>],
-    pools: &WindowPools,
-    prices: &Prices,
-    limit: PairLimit,
-    from: DateTime<Utc>,
-    to: DateTime<Utc>,
-) -> Vec<fit::Pair> {
-    let (owned, _) = owned_pairs(subject, lines, tokens, pools, prices, from, to);
-    owned
-        .into_iter()
-        .filter_map(|(pair, work)| {
-            if work.unpriced {
-                return None;
-            }
-            match limit {
-                PairLimit::Main => Some(fit::Pair {
-                    gain: pair.week,
-                    usd: work.usd,
-                }),
-                PairLimit::Session => pair.session.map(|gain| fit::Pair {
-                    gain,
-                    usd: work.usd,
-                }),
-            }
-        })
-        .collect()
 }
 
 /// The pairs of one subscription whose work belongs to it, with that work.
@@ -2308,19 +2260,18 @@ mod tests {
             plan: None,
         };
         let pools = WindowPools::of(&events, &subscriptions);
-        let pairs = window_pairs(
+        let (pairs, _) = owned_pairs(
             &subject,
             &sample_lines(&first, &samples),
             &tokens,
             &pools,
             &prices,
-            PairLimit::Main,
             utc("2026-11-10T08:00:00Z"),
             utc("2026-11-10T10:00:00Z"),
         );
-        assert_eq!(pairs.len(), 1, "{pairs:?}");
-        assert_eq!(pairs[0].gain, 10.0);
-        assert!((pairs[0].usd - 100.0).abs() < 0.001, "{}", pairs[0].usd);
+        assert_eq!(pairs.len(), 1);
+        assert_eq!(pairs[0].0.week, 10.0);
+        assert!((pairs[0].1.usd - 100.0).abs() < 0.001, "{}", pairs[0].1.usd);
     }
 
     /// Two stored OpenAI logins and no `providerSwitch` on the host: the pair
@@ -2489,17 +2440,16 @@ mod tests {
         let mut prices = prices();
         crate::stats::tests::codex_prices(&mut prices);
         let pools = WindowPools::of(&[], std::slice::from_ref(&subscription));
-        let without = window_pairs(
+        let (without, _) = owned_pairs(
             &subject,
             &sample_lines(&openai, &samples),
             &[],
             &pools,
             &prices,
-            PairLimit::Main,
             utc("2026-11-10T08:00:00Z"),
             utc("2026-11-10T10:00:00Z"),
         );
-        assert!(without.is_empty(), "{without:?}");
+        assert!(without.is_empty());
 
         let tokens = vec![Hosted {
             host: "atlas".to_string(),
@@ -2509,17 +2459,16 @@ mod tests {
                 12_000_000,
             ),
         }];
-        let with = window_pairs(
+        let (with, _) = owned_pairs(
             &subject,
             &sample_lines(&openai, &samples),
             &tokens,
             &pools,
             &prices,
-            PairLimit::Main,
             utc("2026-11-10T08:00:00Z"),
             utc("2026-11-10T10:00:00Z"),
         );
-        assert_eq!(with.len(), 1, "{with:?}");
+        assert_eq!(with.len(), 1);
     }
 
     #[test]
