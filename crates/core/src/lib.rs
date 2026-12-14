@@ -5,6 +5,7 @@
 //! - `paths`    where Claude Code's files and seatswap's own files live
 //! - `atomic`   the one way to write a file (temp file + fsync + rename, mode kept)
 //!   and the only module that knows file modes and private files and folders
+//! - `agy_sessions` Antigravity (`agy` and `agy acp`) transcripts, titles, and subagent links
 //! - `burn`     auto-burn: work in API dollars, rhythm, rates, slack, plans, the decision (spec §2)
 //! - `claude_settings` the one key seatswap writes in Claude Code's settings.json
 //! - `codex_sessions` Codex's session files
@@ -30,6 +31,7 @@
 //! - `engine`   usage polling, refreshing inactive logins, usage cache (spec §6.3, §7)
 //! - `watcher`  noticing changes Claude Code makes to the live login (spec §6.4)
 
+pub mod agy_sessions;
 pub mod api;
 pub mod atomic;
 pub mod burn;
