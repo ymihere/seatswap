@@ -539,7 +539,7 @@
   },
   "outside": [
     {
-      "kind": "notRecorded",
+      "kind": "noRecord",
       "subscription": "sam@mail.example",
       "money": 1.014923076923077
     }

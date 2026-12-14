@@ -685,6 +685,7 @@ mod tests {
                 cr: 0,
                 answers: 1,
                 agent_answers: 0,
+                company: None,
             }])
             .expect("the tokens");
 
@@ -742,6 +743,7 @@ mod tests {
                 cr: 0,
                 answers: 1,
                 agent_answers: 0,
+                company: None,
             }])
             .expect("the tokens");
         let prices = crate::money::tests::priced_prices(now);
@@ -788,6 +790,7 @@ mod tests {
                 cr: 0,
                 answers: 1,
                 agent_answers: 0,
+                company: None,
             }])
             .expect("the priced model's tokens");
         recorder
@@ -804,6 +807,7 @@ mod tests {
                 cr: 0,
                 answers: 1,
                 agent_answers: 0,
+                company: None,
             }])
             .expect("the unpriced model's tokens");
 

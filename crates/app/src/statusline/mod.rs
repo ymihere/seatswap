@@ -364,15 +364,15 @@ pub(crate) fn agy_reading(
     payload: &Payload,
     now: DateTime<Utc>,
 ) -> Result<Option<google::GoogleReading>, String> {
-    let Some(feed) = google::feed_from_payload(&payload.raw, now) else {
+    google::record_payload(app, &payload.raw, now)
+        .map_err(|error| format!("cannot write {}: {error}", app.google_file().display()))?;
+    let Some(email) = google::feed_from_payload(&payload.raw, now).map(|feed| feed.email) else {
         return Ok(None);
     };
-    google::write_if_due(app, &feed)
-        .map_err(|error| format!("cannot write {}: {error}", app.google_file().display()))?;
     let stored = google::read(app, now).map_err(|error| error.to_string())?;
     // Another agy session of another account may have written in between;
     // its numbers are not this session's.
-    Ok(stored.filter(|stored| stored.reading.account.acc == feed.email))
+    Ok(stored.filter(|stored| stored.reading.account.acc == email))
 }
 
 /// One key path of the payload and the JSON kind of the value found there.
@@ -2291,6 +2291,106 @@ mod tests {
         assert!(
             !error.to_string().is_empty(),
             "the error says that the value is not a time"
+        );
+    }
+
+    #[test]
+    fn google_statusline_persists_session_cwd_for_interactive_agy() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let app = AppPaths::at(&dir.path().join("data"));
+        let t0 = at("2026-11-14T14:00:00Z");
+
+        assert!(google::session_cwds(&app).is_empty());
+
+        // First interactive agy statusline payload writes both quota and session_cwds.
+        let s1 = "4b7e2f91-3c5a-4d8e-9f1b-6a2c8e4d7b30";
+        let payload1 = parse(AGY.as_bytes());
+        let read1 = super::agy_reading(&app, &payload1, t0)
+            .expect("agy_reading")
+            .expect("first reading");
+        assert_eq!(read1.reading.account.acc, "sam@mail.example");
+        assert_eq!(
+            google::session_cwds(&app).get(s1).map(String::as_str),
+            Some("/home/sam/projects/atlas")
+        );
+
+        // Two seconds later (< 10 s rewrite interval), a second session with
+        // identical quota buckets and a Windows-style lowercase drive cwd MUST
+        // still write so its canonicalized cwd is persisted without losing s1.
+        let s2 = "9c1e2a3b-4d5e-4f6a-8b7c-1d2e3f4a5b6c";
+        let raw2 = AGY
+            .replace(s1, s2)
+            .replace("/home/sam/projects/atlas", r"c:\\work\\ledger");
+        let payload2 = parse(raw2.as_bytes());
+        super::agy_reading(&app, &payload2, t0 + chrono::Duration::seconds(2))
+            .expect("second agy_reading")
+            .expect("second reading");
+        let cwds = google::session_cwds(&app);
+        assert_eq!(
+            cwds.get(s1).map(String::as_str),
+            Some("/home/sam/projects/atlas")
+        );
+        assert_eq!(cwds.get(s2).map(String::as_str), Some(r"C:\work\ledger"));
+
+        // Updating s2's cwd within 10 s with unchanged quota buckets also persists.
+        let raw2_moved = AGY
+            .replace(s1, s2)
+            .replace("/home/sam/projects/atlas", "/home/sam/projects/notes");
+        super::agy_reading(
+            &app,
+            &parse(raw2_moved.as_bytes()),
+            t0 + chrono::Duration::seconds(4),
+        )
+        .expect("updated cwd")
+        .expect("reading");
+        assert_eq!(
+            google::session_cwds(&app).get(s2).map(String::as_str),
+            Some("/home/sam/projects/notes")
+        );
+
+        // A pre-quota payload (no quota yet) still persists s3's cwd into the
+        // existing google.json while returning None for the quota reading.
+        let s3 = "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
+        let pre_quota = serde_json::json!({
+            "product": google::PRODUCT,
+            "session_id": s3,
+            "cwd": "/home/sam/projects/acme-kb",
+            "quota": {}
+        });
+        let read3 = super::agy_reading(
+            &app,
+            &parse(pre_quota.to_string().as_bytes()),
+            t0 + chrono::Duration::seconds(5),
+        )
+        .expect("pre-quota payload");
+        assert!(read3.is_none());
+        let cwds = google::session_cwds(&app);
+        assert_eq!(
+            cwds.get(s3).map(String::as_str),
+            Some("/home/sam/projects/acme-kb")
+        );
+        assert_eq!(
+            cwds.get(s1).map(String::as_str),
+            Some("/home/sam/projects/atlas")
+        );
+
+        // Cap at 64 entries while always keeping the newly arrived session.
+        let mut t = t0 + chrono::Duration::seconds(6);
+        for i in 0..70 {
+            t += chrono::Duration::seconds(1);
+            let sid = format!("00000000-0000-4000-8000-{i:012}");
+            let raw = AGY.replace(s1, &sid).replace(
+                "/home/sam/projects/atlas",
+                &format!("/home/sam/projects/p{i}"),
+            );
+            super::agy_reading(&app, &parse(raw.as_bytes()), t).expect("capped write");
+        }
+        let cwds = google::session_cwds(&app);
+        assert_eq!(cwds.len(), 64);
+        assert_eq!(
+            cwds.get("00000000-0000-4000-8000-000000000069")
+                .map(String::as_str),
+            Some("/home/sam/projects/p69")
         );
     }
 }

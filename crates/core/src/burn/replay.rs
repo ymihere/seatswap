@@ -357,6 +357,7 @@ mod tests {
                     cr: 0,
                     answers: 1,
                     agent_answers: 0,
+                    company: None,
                 });
             }
             at += Duration::hours(1);
@@ -665,6 +666,7 @@ mod tests {
                 cr: 0,
                 answers: 12,
                 agent_answers: 0,
+                company: None,
             });
         }
         history
@@ -702,6 +704,7 @@ mod tests {
                 cr: 0,
                 answers: 12,
                 agent_answers: 0,
+                company: None,
             })
             .expect("write the unpriced record");
         let after =

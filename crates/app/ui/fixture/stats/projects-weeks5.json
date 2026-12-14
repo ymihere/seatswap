@@ -651,14 +651,14 @@
   },
   "outside": [
     {
-      "kind": "notRecorded",
-      "subscription": "sam@mail.example",
-      "money": 6.85073076923077
-    },
-    {
       "kind": "noRecord",
       "subscription": "0f3a6c2e-7b1d-4e9a-8c5f-2d4b6a8e0c13",
       "money": 2.9192307692307695
+    },
+    {
+      "kind": "noRecord",
+      "subscription": "sam@mail.example",
+      "money": 6.85073076923077
     }
   ],
   "notes": {

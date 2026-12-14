@@ -1934,6 +1934,7 @@ fn token_record(
         cr: tokens.cr,
         answers: 0,
         agent_answers: 0,
+        company: None,
     }
 }
 
@@ -2073,6 +2074,7 @@ mod tests {
             cr: 0,
             answers: 1,
             agent_answers: 0,
+            company: None,
         }
     }
 
@@ -3564,6 +3566,7 @@ mod tests {
             cr: 28_126,
             answers: 41,
             agent_answers: 0,
+            company: None,
         };
         history.append(&claude).expect("the Claude record");
         let mut recorded_worker = token(

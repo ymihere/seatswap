@@ -1302,6 +1302,7 @@ mod tests {
             cr: 67890,
             answers: 3,
             agent_answers: 0,
+            company: None,
         }
     }
 
