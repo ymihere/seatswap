@@ -29,7 +29,7 @@ use crate::store::{Account, ProviderSubscription, Settings};
 use crate::switcher::APP_LOCK_TIMEOUT;
 
 /// The models.dev providers seatswap reads prices from (spec §1.4.1).
-pub const PRICE_PROVIDERS: [&str; 3] = ["anthropic", "openai", "ollama-cloud"];
+pub const PRICE_PROVIDERS: [&str; 4] = ["anthropic", "openai", "ollama-cloud", "google"];
 
 /// The version of `prices.json` and `fx.json` this build reads and writes.
 const MONEY_VERSION: u32 = 1;
@@ -222,10 +222,25 @@ impl Prices {
     }
 
     /// The price of a model as the valuer looks it up: under the key
-    /// [`model_price_key`] gives its id, at `at`. `None` when that key has no
-    /// price; it is never looked up under another provider.
+    /// [`model_price_key`] gives its id, at `at`. When that key has no price
+    /// and the model is Google's (`gemini-*`), strips one trailing effort
+    /// suffix (`-none`, `-low`, `-medium`, `-high`, `-xhigh`, `-max`) if the
+    /// stem is non-empty and looks up `google/<stem>`. `None` when neither key
+    /// has a price; it is never looked up under another provider.
     pub fn of_model(&self, model: &str, at: DateTime<Utc>) -> Option<&ModelPrice> {
-        self.at(&model_price_key(model), at)
+        if let Some(price) = self.at(&model_price_key(model), at) {
+            return Some(price);
+        }
+        if Company::of_model(model) == Company::Google {
+            for suffix in ["-none", "-low", "-medium", "-high", "-xhigh", "-max"] {
+                if let Some(stem) = model.strip_suffix(suffix) {
+                    if !stem.is_empty() {
+                        return self.at(&price_key(Company::Google.price_list(), stem), at);
+                    }
+                }
+            }
+        }
+        None
     }
 
     /// The price of `key` at `at`: the last point at or before `at`, else the
@@ -548,12 +563,11 @@ pub fn price_key(provider: &str, model_id: &str) -> String {
     format!("{provider}/{model_id}")
 }
 
-/// The company a subscription or a token record's model belongs to (spec
-/// §11.5): Anthropic's plan, OpenAI (Codex), Ollama's cloud (DeepSeek Harness
-/// and flash workers), or Google (the Antigravity CLI `agy`). An OpenAI or
-/// Ollama record belongs to its company and to no Claude account; no record is
-/// Google's ([`Company::work_recorded`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+/// The company a subscription or a token record belongs to (spec §11.5):
+/// Anthropic's plan, OpenAI (Codex), Ollama's cloud (DeepSeek Harness and
+/// flash workers), or Google (the Antigravity CLI `agy`). A provider record
+/// belongs to its company and to no Claude account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Company {
     Anthropic,
@@ -578,7 +592,8 @@ impl Company {
     /// - An Ollama cloud id, as DeepSeek Harness and flash name it, is
     ///   Ollama's: `<name>:cloud`, or `<name>:<tag>-cloud`
     ///   (`deepseek-v4.1-flash:1017-cloud`), name and tag not empty.
-    /// - Any other id is OpenAI's: Codex is the only other source of model ids.
+    /// - An id that starts with `gemini-` is Google's.
+    /// - Any other id is OpenAI's.
     pub fn of_model(model: &str) -> Company {
         priced_as(model).0
     }
@@ -607,18 +622,14 @@ impl Company {
     }
 
     /// Whether seatswap records the work done on the company's subscriptions as
-    /// token records. It has none of agy's, so what a Google subscription's use
-    /// was worth is unknown ([`Missing::WorkNotRecorded`]), never 0, and a
-    /// figure that sets work against its price leaves Google out.
+    /// token records. All four companies now record token lines.
     pub fn work_recorded(&self) -> bool {
         match self {
-            Company::Anthropic | Company::OpenAI | Company::Ollama => true,
-            Company::Google => false,
+            Company::Anthropic | Company::OpenAI | Company::Ollama | Company::Google => true,
         }
     }
 
-    /// The name of the company's price list on models.dev. Google's is not
-    /// read ([`PRICE_PROVIDERS`]): no record is priced from it.
+    /// The name of the company's price list on models.dev ([`PRICE_PROVIDERS`]).
     pub fn price_list(&self) -> &'static str {
         match self {
             Company::Anthropic => "anthropic",
@@ -648,6 +659,105 @@ pub(crate) fn openai_subscriptions(subscriptions: &[ProviderSubscription]) -> BT
         .filter(|subscription| Company::of_account(&subscription.account) == Company::OpenAI)
         .map(|subscription| subscription.account.clone())
         .collect()
+}
+
+/// The Google accounts `accounts.json` stores: every provider subscription
+/// whose org is `google`.
+pub(crate) fn google_subscriptions(subscriptions: &[ProviderSubscription]) -> BTreeSet<AccountRef> {
+    subscriptions
+        .iter()
+        .filter(|subscription| Company::of_account(&subscription.account) == Company::Google)
+        .map(|subscription| subscription.account.clone())
+        .collect()
+}
+
+/// Which stored Google subscription a record at `t` belongs to:
+/// - when `stored.len() == 1`, returns that single stored Google account;
+/// - when `stored.len() > 1`, checks Google samples in `samples` belonging to
+///   `stored`: if all readings within `READING_REACH_MINUTES` of `t` name one
+///   account, returns it (multiple distinct accounts within reach are
+///   ambiguous); otherwise takes the most recent reading at or before `t` when
+///   unambiguous (no tie at that timestamp and no earliest reading after `t`
+///   naming a different account);
+/// - otherwise (or when `stored.is_empty()`), returns [`Missing::NoAccount`].
+pub(crate) fn google_subscription_at(
+    samples: &[Hosted<Sample>],
+    stored: &BTreeSet<AccountRef>,
+    t: DateTime<Utc>,
+) -> Result<AccountRef, Missing> {
+    match stored.len() {
+        0 => return Err(Missing::NoAccount),
+        1 => return stored.iter().next().cloned().ok_or(Missing::NoAccount),
+        _ => {}
+    }
+    let reach = Duration::minutes(READING_REACH_MINUTES);
+    let mut nearby: BTreeSet<&AccountRef> = BTreeSet::new();
+    let mut latest_before: Option<(DateTime<Utc>, BTreeSet<&AccountRef>)> = None;
+    let mut earliest_after: Option<(DateTime<Utc>, BTreeSet<&AccountRef>)> = None;
+    for hosted in samples {
+        let account = &hosted.record.account;
+        if Company::of_account(account) != Company::Google || !stored.contains(account) {
+            continue;
+        }
+        let st = hosted.record.t;
+        if (st - t).abs() <= reach {
+            nearby.insert(account);
+        }
+        if st <= t {
+            match &mut latest_before {
+                Some((best_t, accounts)) if st > *best_t => {
+                    *best_t = st;
+                    accounts.clear();
+                    accounts.insert(account);
+                }
+                Some((best_t, accounts)) if st == *best_t => {
+                    accounts.insert(account);
+                }
+                None => {
+                    latest_before = Some((st, BTreeSet::from([account])));
+                }
+                _ => {}
+            }
+        } else {
+            match &mut earliest_after {
+                Some((best_t, accounts)) if st < *best_t => {
+                    *best_t = st;
+                    accounts.clear();
+                    accounts.insert(account);
+                }
+                Some((best_t, accounts)) if st == *best_t => {
+                    accounts.insert(account);
+                }
+                None => {
+                    earliest_after = Some((st, BTreeSet::from([account])));
+                }
+                _ => {}
+            }
+        }
+    }
+    if !nearby.is_empty() {
+        return if nearby.len() == 1 {
+            nearby.into_iter().next().cloned().ok_or(Missing::NoAccount)
+        } else {
+            Err(Missing::NoAccount)
+        };
+    }
+    let Some((_, before_accounts)) = latest_before else {
+        return Err(Missing::NoAccount);
+    };
+    if before_accounts.len() != 1 {
+        return Err(Missing::NoAccount);
+    }
+    let candidate = before_accounts
+        .into_iter()
+        .next()
+        .ok_or(Missing::NoAccount)?;
+    if let Some((_, after_accounts)) = earliest_after {
+        if after_accounts.iter().any(|acc| *acc != candidate) {
+            return Err(Missing::NoAccount);
+        }
+    }
+    Ok(candidate.clone())
 }
 
 /// The `providerSwitch` timelines of every host the events name. A `switch`
@@ -756,6 +866,9 @@ fn priced_as(model: &str) -> (Company, &str) {
             }
         }
     }
+    if model.starts_with("gemini-") {
+        return (Company::Google, model);
+    }
     (Company::OpenAI, model)
 }
 
@@ -769,7 +882,8 @@ fn priced_as(model: &str) -> (Company, &str) {
 ///   `<name>:<tag>-cloud` is `ollama-cloud/<name>:<tag>`
 ///   (`deepseek-v4.1-flash:1017-cloud` is
 ///   `ollama-cloud/deepseek-v4.1-flash:1017`).
-/// - A Codex model is `openai/<id>`.
+/// - A Google model (`gemini-*`) is `google/<id>`.
+/// - Any other model (Codex) is `openai/<id>`.
 ///
 /// A key without a price stays a missing price; no other company is tried.
 pub fn model_price_key(model: &str) -> String {
@@ -1005,7 +1119,8 @@ pub fn look_up_rate(
 /// model has no price (Claude Code writes such records with model
 /// `<synthetic>`). The model is priced under the key [`model_price_key`] gives
 /// it: a Claude model as `anthropic`, an Ollama cloud model as `ollama-cloud`,
-/// any other (Codex) as `openai`.
+/// a Google model as `google` (with effort-suffix fallback in
+/// [`Prices::of_model`]), any other (Codex) as `openai`.
 pub fn work_usd(
     model: &str,
     input: u64,
@@ -1186,10 +1301,10 @@ pub struct Valued {
     /// rate of the settings' currency this is the USD value (spec §1.4).
     pub api: Option<f64>,
     /// The share of the record's own subscription that its window used: the
-    /// Claude account's week, the OpenAI subscription's `weekly_all` week, or
-    /// Ollama's `monthly_credits` month (R4). A record without tokens is a
-    /// known 0; without a subscription price it is `None` with
-    /// [`Self::subscription_missing`], never 0.
+    /// Claude account's week, the OpenAI subscription's `weekly_all` week, the
+    /// Google subscription's Gemini week, or Ollama's `monthly_credits` month
+    /// (R4). A record without tokens is a known 0; without a subscription price
+    /// it is `None` with [`Self::subscription_missing`], never 0.
     pub subscription: Option<f64>,
     /// The subscription the record belongs to: the Claude account that was
     /// live on its host at its time, or the account taken from the usage
@@ -1202,7 +1317,7 @@ pub struct Valued {
     /// from a live account on the record's host. A provider record's
     /// subscription always comes from its own logins, so it is false there.
     pub account_from_readings: bool,
-    /// The company of the record's model ([`Company::of_model`]).
+    /// The company whose subscription owns the record ([`TokenRecord::company`]).
     pub company: Company,
     /// The currency `api` is in: the settings' currency with a rate, "USD"
     /// without one, and `None` when `api` is `None`.
@@ -1316,6 +1431,12 @@ pub struct Valuer {
     /// `providerSwitch` events. A host without a `providerSwitch` uses the one
     /// of them when there is exactly one.
     openai_accounts: BTreeSet<AccountRef>,
+    /// Stored Google subscriptions (`org == "google"`), for resolving Google
+    /// token records via [`google_subscription_at`].
+    google_accounts: BTreeSet<AccountRef>,
+    /// Google samples belonging to `google_accounts`, for disambiguating when
+    /// more than one Google account is stored.
+    google_samples: Vec<Hosted<Sample>>,
     /// Each stored Anthropic account's readings, sorted by time: R4 books a
     /// Claude record without a live account from them. A provider
     /// subscription's readings are never kept here.
@@ -1518,11 +1639,11 @@ impl Valuer {
                     to: range.to,
                 })?,
         };
-        // Codex's and Ollama's readings share the files. A Claude account's
-        // week, an OpenAI subscription's `weekly_all` week and Ollama's
-        // `monthly_credits` month are all read here, because a provider record's
-        // subscription value is the same share of its own subscription's
-        // window (R4).
+        // Codex's, Google's and Ollama's readings share the files. A Claude
+        // account's week, an OpenAI subscription's `weekly_all` week, a Google
+        // subscription's Gemini week and Ollama's `monthly_credits` month are
+        // all read here, because a provider record's subscription value is the
+        // same share of its own subscription's window (R4).
         let windows = keep_warnings(warnings, || history.finished_windows(&widened, &Hosts::All))?;
         let samples = keep_warnings(warnings, || history.read::<Sample>(&widened, &Hosts::All))?;
         let events = keep_warnings(warnings, || history.read::<Event>(&Range::ALL, &Hosts::All))?;
@@ -1570,6 +1691,16 @@ impl Valuer {
         // decides this, so a record's subscription does not depend on the
         // page's range.
         let openai_accounts = openai_subscriptions(provider_subscriptions);
+        let google_accounts = google_subscriptions(provider_subscriptions);
+        let google_samples: Vec<Hosted<Sample>> = reads
+            .samples
+            .iter()
+            .filter(|hosted| {
+                Company::of_account(&hosted.record.account) == Company::Google
+                    && google_accounts.contains(&hosted.record.account)
+            })
+            .cloned()
+            .collect();
         let provider_timelines = provider_switch_timelines(&reads.events);
 
         // A reset window says where the window that began at the reset started:
@@ -1653,6 +1784,8 @@ impl Valuer {
             timelines: timelines(&reads.events),
             provider_timelines,
             openai_accounts,
+            google_accounts,
+            google_samples,
             readings,
             windows: Vec::new(),
             account_windows: HashMap::new(),
@@ -2059,7 +2192,7 @@ impl Valuer {
         if record.input == 0 && record.out == 0 && record.cw == 0 && record.cr == 0 {
             return;
         }
-        let company = Company::of_model(&record.model);
+        let company = record.company();
         let (account, kind) = match company {
             Company::Anthropic => {
                 // The same account the record's value uses (R4): work booked
@@ -2075,8 +2208,10 @@ impl Valuer {
                 Err(_) => return,
             },
             Company::Ollama => (ollama_subscription(), monthly_credits()),
-            // No model id is Google's.
-            Company::Google => return,
+            Company::Google => match self.google_subscription(record.t) {
+                Ok(account) => (account, LimitKind::WeeklyAll),
+                Err(_) => return,
+            },
         };
         let Some(index) = self.window_holding(&account, &kind, record.t) else {
             return;
@@ -2106,6 +2241,12 @@ impl Valuer {
     /// is [`openai_subscription_at`] over the stored subscriptions.
     fn openai_subscription(&self, host: &str, t: DateTime<Utc>) -> Result<AccountRef, Missing> {
         openai_subscription_at(&self.provider_timelines, &self.openai_accounts, host, t)
+    }
+
+    /// Which Google subscription a record at `t` belongs to; the rule is
+    /// [`google_subscription_at`] over the stored subscriptions and samples.
+    fn google_subscription(&self, t: DateTime<Utc>) -> Result<AccountRef, Missing> {
+        google_subscription_at(&self.google_samples, &self.google_accounts, t)
     }
 
     /// The Claude account a record of `host` is booked to (R4), and whether it
@@ -2181,7 +2322,7 @@ impl Valuer {
     /// provider subscription's own window (R4), and [`Valued::account`] is the
     /// subscription's [`AccountRef`] (decision P-2 4).
     pub fn value(&self, host: &str, record: &TokenRecord) -> Valued {
-        let company = Company::of_model(&record.model);
+        let company = record.company();
         let mut account_missing = None;
         let (account, account_from_readings) = match company {
             Company::Anthropic => self.claude_account(host, record),
@@ -2193,11 +2334,13 @@ impl Valuer {
                 }
             },
             Company::Ollama => (Some(ollama_subscription()), false),
-            // No model id is Google's.
-            Company::Google => {
-                account_missing = Some(Missing::WorkNotRecorded);
-                (None, false)
-            }
+            Company::Google => match self.google_subscription(record.t) {
+                Ok(account) => (Some(account), false),
+                Err(missing) => {
+                    account_missing = Some(missing);
+                    (None, false)
+                }
+            },
         };
         let usd = api_usd(record, &self.prices);
         let (api, api_currency, api_missing) = match usd {
@@ -2284,8 +2427,8 @@ impl Valuer {
         usd: f64,
     ) -> Result<f64, Missing> {
         // A record's missing window is worded for its subscription: Claude
-        // keeps "that week", OpenAI says "this week" and Ollama "this month"
-        // (decision P-2 7).
+        // keeps "that week", OpenAI and Google say "this week" and Ollama
+        // "this month" (decision P-2 7).
         let no_reading = self.no_reading(account);
         let period_idx = self
             .window_holding(account, kind, at)
@@ -2511,6 +2654,7 @@ pub(crate) mod tests {
             cr,
             answers: 3,
             agent_answers: 1,
+            company: None,
         }
     }
 
@@ -2652,6 +2796,7 @@ pub(crate) mod tests {
             cr: 0,
             answers: 1,
             agent_answers: 0,
+            company: None,
         }
     }
 
@@ -5686,8 +5831,8 @@ pub(crate) mod tests {
             // Neither Ollama form: priced as `openai`, so OpenAI's.
             ("gpt-6.1-cloud", Company::OpenAI),
             (":cloud", Company::OpenAI),
-            // No record of agy's work is written yet, so no id is Google's.
-            ("gemini-4-argon", Company::OpenAI),
+            // Gemini models belong to Google.
+            ("gemini-4-argon", Company::Google),
         ] {
             assert_eq!(Company::of_model(model), company, "{model}");
             assert_eq!(
@@ -6665,5 +6810,375 @@ pub(crate) mod tests {
                 "money.rs must not contain `{forbidden}`"
             );
         }
+    }
+
+    #[test]
+    fn google_models_price_from_google_list_with_effort_suffix_fallback() {
+        assert!(PRICE_PROVIDERS.contains(&"google"));
+        assert!(Company::Google.work_recorded());
+
+        let body = json!({
+            "anthropic": {"id": "anthropic", "models": {
+                "claude-opus-5-5": {"id": "claude-opus-5-5", "cost": {"input": 4, "output": 20, "cache_read": 0.2, "cache_write": 5}}
+            }},
+            "openai": {"id": "openai", "models": {
+                "gpt-6.1-sol": {"id": "gpt-6.1-sol", "cost": {"input": 1.25, "output": 10, "cache_read": 0.125}}
+            }},
+            "google": {"id": "google", "models": {
+                "gemini-3-pro": {"id": "gemini-3-pro", "cost": {"input": 2.0, "output": 12.0, "cache_read": 0.2}},
+                "gemini-3-pro-max": {"id": "gemini-3-pro-max", "cost": {"input": 3.0, "output": 18.0, "cache_read": 0.3}},
+                "gemini-3-flash": {"id": "gemini-3-flash", "cost": {"input": 0.5, "output": 3.0, "cache_read": 0.05}}
+            }}
+        });
+        let list = prices_from_models_dev(&body).expect("models.dev list");
+        assert!(list.prices.contains_key("google/gemini-3-pro"));
+        assert!(list.prices.contains_key("google/gemini-3-pro-max"));
+        assert!(list.prices.contains_key("google/gemini-3-flash"));
+
+        let mut prices = Prices::default();
+        let t = utc("2026-11-10T10:00:00Z");
+        prices.take(list.prices, utc("2026-11-01T00:00:00Z"));
+
+        assert_eq!(Company::of_model("gemini-3-pro"), Company::Google);
+        assert_eq!(model_price_key("gemini-3-pro"), "google/gemini-3-pro");
+
+        let base = prices
+            .of_model("gemini-3-pro", t)
+            .expect("direct google price");
+        assert_eq!((base.input, base.output, base.cache_read), (2.0, 12.0, 0.2));
+        let flash = prices
+            .of_model("gemini-3-flash", t)
+            .expect("direct flash price");
+
+        // Exact price beats stripped effort-suffix fallback.
+        let exact_max = prices
+            .of_model("gemini-3-pro-max", t)
+            .expect("exact max price");
+        assert_eq!((exact_max.input, exact_max.output), (3.0, 18.0));
+
+        // Every effort suffix (including -max) falls back to `google/<stem>`
+        // for Google models when the suffixed slug has no direct entry.
+        for suffix in ["-none", "-low", "-medium", "-high", "-xhigh", "-max"] {
+            let slug = format!("gemini-3-flash{suffix}");
+            let price = prices
+                .of_model(&slug, t)
+                .unwrap_or_else(|| panic!("fallback price for {slug}"));
+            assert_eq!(price, flash, "{slug}");
+        }
+        for suffix in ["-none", "-low", "-medium", "-high", "-xhigh"] {
+            let slug = format!("gemini-3-pro{suffix}");
+            let price = prices
+                .of_model(&slug, t)
+                .unwrap_or_else(|| panic!("fallback price for {slug}"));
+            assert_eq!(price, base, "{slug}");
+        }
+        // Only a single trailing effort suffix is stripped.
+        assert_eq!(prices.of_model("gemini-3-pro-high-low", t), None);
+        // Unpriced Gemini models remain None (Missing::NoPrice, no silent default).
+        assert_eq!(prices.of_model("gemini-4-neon-high", t), None);
+        // Non-Google models never use effort-suffix fallback.
+        assert_eq!(prices.of_model("claude-opus-5-5-high", t), None);
+        assert_eq!(prices.of_model("gpt-6.1-sol-high", t), None);
+    }
+
+    #[test]
+    fn valuer_attributes_agy_gemini_and_claude_records_to_googles_paid_period_only() {
+        let dir = tempdir().expect("tempdir");
+        let history = HistoryDir::at(dir.path(), "atlas");
+        let go = AccountRef {
+            acc: "sam@mail.example".to_string(),
+            org: crate::providers::GOOGLE_ORG.to_string(),
+        };
+
+        // AC is live on atlas during the whole week; GO has a Gemini weekly window.
+        history
+            .append(&live(utc("2026-11-08T00:00:00Z"), Some(ac())))
+            .expect("live");
+        history
+            .append_many(&[
+                weekly_window(
+                    utc("2026-11-09T00:00:00Z"),
+                    utc("2026-11-16T00:00:00Z"),
+                    50.0,
+                ),
+                WindowRecord {
+                    account: go.clone(),
+                    k: LimitKind::WeeklyScoped,
+                    m: Some(crate::providers::google::GEMINI.to_string()),
+                    start: Some(utc("2026-11-09T00:00:00Z")),
+                    end: utc("2026-11-16T00:00:00Z"),
+                    final_percent: 40.0,
+                    lost: Some(60.0),
+                    last_sample: utc("2026-11-15T23:55:00Z"),
+                    plan: Some("Google AI Pro".to_string()),
+                    uncertain: false,
+                    reset: false,
+                    from: None,
+                },
+            ])
+            .expect("windows");
+
+        // Claude Code work ($10 API) + Antigravity Gemini ($10 API) + Antigravity 3P Claude ($30 API) + unpriced Gemini.
+        let cc_claude = token(
+            utc("2026-11-10T10:00:00Z"),
+            "claude-opus-5-5",
+            2_500_000,
+            0,
+            0,
+            0,
+        );
+        let mut agy_gemini = token(
+            utc("2026-11-10T10:15:00Z"),
+            "gemini-3-pro-high",
+            5_000_000,
+            0,
+            0,
+            0,
+        );
+        agy_gemini.company = Some(Company::Google);
+        let mut agy_claude = token(
+            utc("2026-11-10T10:30:00Z"),
+            "claude-opus-5-5",
+            7_500_000,
+            0,
+            0,
+            0,
+        );
+        agy_claude.company = Some(Company::Google);
+        let mut agy_unpriced = token(
+            utc("2026-11-10T10:45:00Z"),
+            "gemini-4-neon-high",
+            1_000_000,
+            0,
+            0,
+            0,
+        );
+        agy_unpriced.company = Some(Company::Google);
+        history
+            .append_many(&[
+                cc_claude.clone(),
+                agy_gemini.clone(),
+                agy_claude.clone(),
+                agy_unpriced.clone(),
+            ])
+            .expect("tokens");
+
+        let mut prices = Prices::default();
+        prices.take(
+            BTreeMap::from([
+                (
+                    "anthropic/claude-opus-5-5".to_string(),
+                    ModelPrice {
+                        input: 4.0,
+                        output: 20.0,
+                        cache_write: 5.0,
+                        cache_read: 0.2,
+                        tiered: false,
+                    },
+                ),
+                (
+                    "google/gemini-3-pro".to_string(),
+                    ModelPrice {
+                        input: 2.0,
+                        output: 12.0,
+                        cache_write: 0.0,
+                        cache_read: 0.2,
+                        tiered: false,
+                    },
+                ),
+            ]),
+            utc("2026-11-01T00:00:00Z"),
+        );
+
+        let mut fx = Fx {
+            version: MONEY_VERSION,
+            currency: "EUR".to_string(),
+            points: Vec::new(),
+        };
+        fx.take(NaiveDate::from_ymd_opt(2026, 11, 10).unwrap(), 0.9);
+
+        let mut ac_acc = account_with_price(Some(200.0));
+        ac_acc.price_currency = Some("EUR".to_string());
+        let valuer = Valuer::build(
+            &history,
+            &range("2026-11-09T00:00:00Z", "2026-11-16T00:00:00Z"),
+            &prices,
+            &fx,
+            &settings_eur(),
+            &[ac_acc],
+            &[subscription(&go, "GO", Some(26.0))],
+            &RefCell::new(Vec::new()),
+            &Utc,
+        )
+        .expect("valuer");
+
+        // Claude Code record takes 100% of AC's used week — agy's Claude record
+        // never polluted AC's api_sum.
+        let v_cc = valuer.value("atlas", &cc_claude);
+        assert_eq!(v_cc.company, Company::Anthropic);
+        assert_eq!(v_cc.account.as_ref(), Some(&ac()));
+        assert!((v_cc.api.expect("api") - 9.0).abs() < 1e-9);
+        assert!(
+            (v_cc.subscription.expect("sub") - week_price(200.0) * 0.50).abs() < 1e-9,
+            "{v_cc:?}"
+        );
+
+        // Antigravity Gemini ($10) and Antigravity 3P Claude ($30) split GO's
+        // used week (40% of week_price(26)) in 1:3 ratio.
+        let go_used = week_price(26.0) * 0.40;
+        let v_gem = valuer.value("atlas", &agy_gemini);
+        assert_eq!(v_gem.company, Company::Google);
+        assert_eq!(v_gem.account.as_ref(), Some(&go));
+        assert!((v_gem.api.expect("api") - 9.0).abs() < 1e-9);
+        assert!(
+            (v_gem.subscription.expect("sub") - go_used * 0.25).abs() < 1e-9,
+            "{v_gem:?}"
+        );
+
+        let v_3p = valuer.value("atlas", &agy_claude);
+        assert_eq!(v_3p.company, Company::Google);
+        assert_eq!(v_3p.account.as_ref(), Some(&go));
+        assert!((v_3p.api.expect("api") - 27.0).abs() < 1e-9);
+        assert!(
+            (v_3p.subscription.expect("sub") - go_used * 0.75).abs() < 1e-9,
+            "{v_3p:?}"
+        );
+
+        // Unpriced Gemini record yields Missing::NoPrice and blocks nothing else.
+        let v_unp = valuer.value("atlas", &agy_unpriced);
+        assert_eq!(v_unp.company, Company::Google);
+        assert_eq!(v_unp.account.as_ref(), Some(&go));
+        assert_eq!(v_unp.api, None);
+        assert_eq!(
+            v_unp.api_missing,
+            Some(Missing::NoPrice {
+                model: "gemini-4-neon-high".to_string()
+            })
+        );
+        assert_eq!(v_unp.subscription, None);
+        assert_eq!(
+            v_unp.subscription_missing,
+            Some(Missing::NoPrice {
+                model: "gemini-4-neon-high".to_string()
+            })
+        );
+    }
+
+    #[test]
+    fn google_subscription_resolves_single_stored_account_and_refuses_ambiguous_multi_account() {
+        let go1 = AccountRef {
+            acc: "sam@mail.example".to_string(),
+            org: crate::providers::GOOGLE_ORG.to_string(),
+        };
+        let go2 = AccountRef {
+            acc: "lab@mail.example".to_string(),
+            org: crate::providers::GOOGLE_ORG.to_string(),
+        };
+        let go_unstored = AccountRef {
+            acc: "other@mail.example".to_string(),
+            org: crate::providers::GOOGLE_ORG.to_string(),
+        };
+        let t = utc("2026-11-10T10:00:00Z");
+
+        let g_sample = |at: DateTime<Utc>, acc: &AccountRef| Hosted {
+            host: "atlas".to_string(),
+            record: Sample {
+                t: at,
+                account: acc.clone(),
+                src: Source::Statusline,
+                l: vec![LimitSample {
+                    k: LimitKind::WeeklyScoped,
+                    m: Some(crate::providers::google::GEMINI.to_string()),
+                    p: 20.0,
+                    r: Some(utc("2026-11-16T00:00:00Z")),
+                    b: false,
+                }],
+            },
+        };
+
+        // Empty stored subscriptions -> NoAccount.
+        let none = google_subscriptions(&[]);
+        assert_eq!(
+            google_subscription_at(&[], &none, t),
+            Err(Missing::NoAccount)
+        );
+
+        // Single stored Google account resolves even without samples.
+        let one = google_subscriptions(&[subscription(&go1, "GO", Some(26.0))]);
+        assert_eq!(google_subscription_at(&[], &one, t), Ok(go1.clone()));
+
+        // Two stored Google accounts without disambiguating samples -> NoAccount.
+        let two = google_subscriptions(&[
+            subscription(&go1, "GO", Some(26.0)),
+            subscription(&go2, "GO", Some(26.0)),
+        ]);
+        assert_eq!(
+            google_subscription_at(&[], &two, t),
+            Err(Missing::NoAccount)
+        );
+
+        // Unstored Google account's sample never disambiguates.
+        assert_eq!(
+            google_subscription_at(&[g_sample(t - Duration::minutes(5), &go_unstored)], &two, t),
+            Err(Missing::NoAccount)
+        );
+
+        // Unambiguous reading within READING_REACH_MINUTES resolves to that account.
+        assert_eq!(
+            google_subscription_at(&[g_sample(t - Duration::minutes(10), &go1)], &two, t),
+            Ok(go1.clone())
+        );
+
+        // Two different stored accounts both reading within READING_REACH_MINUTES -> ambiguous.
+        assert_eq!(
+            google_subscription_at(
+                &[
+                    g_sample(t - Duration::minutes(5), &go1),
+                    g_sample(t + Duration::minutes(10), &go2),
+                ],
+                &two,
+                t,
+            ),
+            Err(Missing::NoAccount)
+        );
+
+        // Outside READING_REACH_MINUTES: unambiguous most recent reading at/before t resolves.
+        assert_eq!(
+            google_subscription_at(
+                &[
+                    g_sample(t - Duration::hours(2), &go1),
+                    g_sample(t - Duration::hours(1), &go2),
+                ],
+                &two,
+                t,
+            ),
+            Ok(go2.clone())
+        );
+
+        // Outside READING_REACH_MINUTES: tied timestamp at/before t -> ambiguous.
+        assert_eq!(
+            google_subscription_at(
+                &[
+                    g_sample(t - Duration::hours(1), &go1),
+                    g_sample(t - Duration::hours(1), &go2),
+                ],
+                &two,
+                t,
+            ),
+            Err(Missing::NoAccount)
+        );
+
+        // Outside READING_REACH_MINUTES: transition gap (go1 before, go2 after) -> ambiguous.
+        assert_eq!(
+            google_subscription_at(
+                &[
+                    g_sample(t - Duration::hours(2), &go1),
+                    g_sample(t + Duration::hours(2), &go2),
+                ],
+                &two,
+                t,
+            ),
+            Err(Missing::NoAccount)
+        );
     }
 }

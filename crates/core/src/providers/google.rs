@@ -9,6 +9,7 @@
 //! whether its status line already runs seatswap; [`connect_agy`] writes that
 //! one key when the person clicks Connect on the card.
 
+use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -17,15 +18,21 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
 use crate::api::{mark_highest_active, Limit, LimitKind, Severity, Usage};
+use crate::atomic::{self, Access};
 use crate::claude_settings;
 use crate::feed;
 use crate::history::{same_reset, AccountRef};
 use crate::paths::{AgyPaths, AppPaths};
+use crate::project;
 
 use super::{ProviderError, ProviderReading, GOOGLE_ORG};
 
 /// The payload's `product` when `agy` runs the status line command.
 pub const PRODUCT: &str = "antigravity";
+
+/// Maximum recent `session_id -> canonical_cwd` mappings persisted in
+/// `<data>/google.json`.
+const MAX_SESSION_CWDS: usize = 64;
 
 /// One quota bucket of the payload, under its own id.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -47,6 +54,8 @@ pub struct GoogleFeed {
     pub email: String,
     pub plan: Option<String>,
     pub buckets: Vec<GoogleBucket>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub session_cwds: BTreeMap<String, String>,
 }
 
 impl GoogleBucket {
@@ -82,9 +91,32 @@ impl GoogleBucket {
 }
 
 impl GoogleFeed {
+    /// Merge `stored` session cwds into this feed, keeping this feed's newer
+    /// entries on collision and capping the map to [`MAX_SESSION_CWDS`] entries
+    /// without dropping any newly arrived entry.
+    fn merge_session_cwds(&mut self, stored: &BTreeMap<String, String>) {
+        let incoming: Vec<String> = self.session_cwds.keys().cloned().collect();
+        for (session_id, cwd) in stored {
+            self.session_cwds
+                .entry(session_id.clone())
+                .or_insert_with(|| cwd.clone());
+        }
+        trim_session_cwds(&mut self.session_cwds, &incoming);
+    }
+
+    /// Insert or update one `session_id -> cwd` mapping, capping the map to
+    /// [`MAX_SESSION_CWDS`] entries without dropping `session_id`.
+    fn insert_session_cwd(&mut self, session_id: String, cwd: String) {
+        let keep = [session_id.clone()];
+        self.session_cwds.insert(session_id, cwd);
+        trim_session_cwds(&mut self.session_cwds, &keep);
+    }
+
     /// Keep the numbers of `stored` that this feed only has older ones of.
-    /// Another account's or another plan's numbers are never compared.
+    /// Another account's or another plan's numbers are never compared;
+    /// `session_cwds` is always merged across sessions on this machine.
     fn keep_newer(&mut self, stored: &GoogleFeed) {
+        self.merge_session_cwds(&stored.session_cwds);
         if self.email != stored.email || self.plan != stored.plan {
             return;
         }
@@ -100,7 +132,7 @@ impl GoogleFeed {
         }
     }
 
-    /// Whether the two say the same of the same account.
+    /// Whether the two say the same of the same account and session cwds.
     fn same(&self, other: &GoogleFeed) -> bool {
         self.email == other.email
             && self.plan == other.plan
@@ -110,7 +142,30 @@ impl GoogleFeed {
                 .iter()
                 .zip(&other.buckets)
                 .all(|(one, two)| one.same(two))
+            && self.session_cwds == other.session_cwds
     }
+}
+
+fn trim_session_cwds(cwds: &mut BTreeMap<String, String>, keep: &[String]) {
+    while cwds.len() > MAX_SESSION_CWDS {
+        let victim = cwds
+            .keys()
+            .find(|key| !keep.iter().any(|kept| kept == *key))
+            .or_else(|| cwds.keys().next())
+            .cloned();
+        match victim {
+            Some(key) => {
+                cwds.remove(&key);
+            }
+            None => break,
+        }
+    }
+}
+
+fn payload_session_cwd(raw: &Value) -> Option<(String, String)> {
+    let session_id = non_empty(raw.get("session_id"))?;
+    let cwd = non_empty(raw.get("cwd"))?;
+    Some((session_id, project::canonical_cwd(&cwd)))
 }
 
 /// A stored feed as a reading: when `agy` said it, and what of it is not a
@@ -145,11 +200,16 @@ pub fn feed_from_payload(raw: &Value, now: DateTime<Utc>) -> Option<GoogleFeed> 
     // One order whatever order the payload has, so an unchanged quota is an
     // unchanged feed.
     sort_buckets(&mut buckets);
+    let mut session_cwds = BTreeMap::new();
+    if let Some((session_id, cwd)) = payload_session_cwd(raw) {
+        session_cwds.insert(session_id, cwd);
+    }
     Some(GoogleFeed {
         at: now,
         email,
         plan: non_empty(raw.get("plan_tier")),
         buckets,
+        session_cwds,
     })
 }
 
@@ -161,6 +221,47 @@ pub fn write_if_due(app: &AppPaths, feed: &GoogleFeed) -> io::Result<bool> {
         feed.keep_newer(stored);
         (stored.at, stored.same(feed))
     })
+}
+
+/// Record an `antigravity` status line payload in `<data>/google.json`: updates
+/// the account's quota numbers under [`write_if_due`] when the payload carries
+/// an account and quota, and persists `session_id -> project::canonical_cwd(cwd)`
+/// in [`GoogleFeed::session_cwds`] (up to 64 entries) even when quota buckets
+/// themselves did not change (or on an existing `google.json` before a session's
+/// first quota payload). Returns whether `<data>/google.json` was written.
+pub fn record_payload(app: &AppPaths, raw: &Value, now: DateTime<Utc>) -> io::Result<bool> {
+    if let Some(feed) = feed_from_payload(raw, now) {
+        return write_if_due(app, &feed);
+    }
+    let Some((session_id, cwd)) = payload_session_cwd(raw) else {
+        return Ok(false);
+    };
+    let path = app.google_file();
+    let mut stored = match feed::read_file::<GoogleFeed>(&path) {
+        Ok(Some(stored)) => stored,
+        Ok(None) => return Ok(false),
+        Err(error) if error.kind() == io::ErrorKind::InvalidData => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    if stored.session_cwds.get(&session_id).map(String::as_str) == Some(cwd.as_str()) {
+        return Ok(false);
+    }
+    stored.insert_session_cwd(session_id, cwd);
+    atomic::ensure_private_dir(&app.data_dir)?;
+    let bytes = serde_json::to_vec_pretty(&stored)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    atomic::write_atomic(&path, &bytes, Access::Private)?;
+    Ok(true)
+}
+
+/// Recent `session_id -> canonical_cwd` mappings persisted in `<data>/google.json`
+/// by `seatswap statusline` for interactive `agy` sessions. Empty when no file
+/// exists or it cannot be read.
+pub fn session_cwds(app: &AppPaths) -> BTreeMap<String, String> {
+    match feed::read_file::<GoogleFeed>(&app.google_file()) {
+        Ok(Some(feed)) => feed.session_cwds,
+        Ok(None) | Err(_) => BTreeMap::new(),
+    }
 }
 
 /// The last reading `agy` left, at `now`; `None` when there is no account yet.
@@ -812,6 +913,7 @@ mod tests {
                 resets_at: Some(reset.parse().unwrap()),
                 problem: None,
             }],
+            session_cwds: BTreeMap::new(),
         }
     }
 

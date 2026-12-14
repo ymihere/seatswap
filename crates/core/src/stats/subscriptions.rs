@@ -1037,8 +1037,8 @@ mod tests {
         assert_eq!(ac.times_paid, None);
 
         let go_row = page.rows.iter().find(|r| r.id == go.acc).unwrap();
-        assert_eq!(go_row.api, None);
-        assert_eq!(go_row.times_paid, None);
+        assert_eq!(go_row.api.as_ref().and_then(|v| v.api), Some(0.0));
+        assert_eq!(go_row.times_paid, Some(0.0));
     }
 
     #[test]
@@ -1058,6 +1058,7 @@ mod tests {
                 cr: 0,
                 answers: 1,
                 agent_answers: 0,
+                company: None,
             })
             .unwrap();
         let q = Query {
@@ -1132,6 +1133,7 @@ mod tests {
                 cr: 10_000_000,
                 answers: 1,
                 agent_answers: 0,
+                company: None,
             })
             .unwrap();
         tiny.history

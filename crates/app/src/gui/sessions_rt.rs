@@ -3962,6 +3962,7 @@ mod tests {
             cr: 28_126,
             answers: 1,
             agent_answers: 0,
+            company: None,
         };
         recorder.tokens(std::slice::from_ref(&token)).unwrap();
         let first_record = SessionRecord {
@@ -5667,6 +5668,7 @@ mod tests {
                 cr: 0,
                 answers: 1,
                 agent_answers: 0,
+                company: None,
             })
             .unwrap();
         let (sent, _received) = mpsc::channel();

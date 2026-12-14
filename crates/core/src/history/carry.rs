@@ -478,6 +478,7 @@ mod tests {
             cr: 412_090,
             answers: 6,
             agent_answers: 0,
+            company: None,
         }
     }
 

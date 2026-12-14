@@ -1169,6 +1169,7 @@ pub(crate) mod tests {
                 cr: 0,
                 answers: 1,
                 agent_answers: 0,
+                company: None,
             })
             .expect("an old token record");
         tiny.history
@@ -1394,6 +1395,7 @@ pub(crate) mod tests {
                 cr: 0,
                 answers: 1,
                 agent_answers: 0,
+                company: None,
             })
             .expect("the summer record");
         // The range starts in +01:00 and ends after the change; it touches two
@@ -1546,6 +1548,7 @@ pub(crate) mod tests {
             cr: 0,
             answers: 1,
             agent_answers: 0,
+            company: None,
         }
     }
 

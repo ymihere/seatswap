@@ -1490,6 +1490,7 @@ pub fn token_records(answers: &[Answer], state: &ScanState, home: &Path) -> Vec<
             cr: group.cache_read,
             answers: group.answers,
             agent_answers: group.agent_answers,
+            company: None,
         })
         .collect()
 }

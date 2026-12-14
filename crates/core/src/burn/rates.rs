@@ -8,11 +8,13 @@ use chrono::{DateTime, Duration, TimeZone, Utc};
 
 use crate::api::LimitKind;
 use crate::history::{
-    is_early_reset, same_reset, AccountRef, Event, EventKind, Hosted, Sample, TokenRecord,
+    is_early_reset, same_reset, AccountRef, Event, EventKind, Hosted, LimitSample, Sample,
+    TokenRecord,
 };
 use crate::money::{
-    api_usd, is_plan_model, no_openai_login_warning, ollama_subscription, openai_subscription_at,
-    openai_subscriptions, provider_switch_timelines, Company, Prices,
+    api_usd, google_subscription_at, google_subscriptions, no_openai_login_warning,
+    ollama_subscription, openai_subscription_at, openai_subscriptions, provider_switch_timelines,
+    valued_kind, Company, Prices,
 };
 use crate::store::{Account, ProviderSubscription};
 
@@ -26,8 +28,8 @@ use super::{
 
 /// Average API dollars of work per hour of the week from the Claude token
 /// records of all hosts in `[now - 4 weeks, now)`, in the local time of
-/// `zone`. A record of another provider (Codex, Ollama:
-/// [`crate::money::is_plan_model`] is false) uses no Claude account, so it is
+/// `zone`. A record of another provider (Codex, Ollama, Google:
+/// [`TokenRecord::company`] is not Anthropic) uses no Claude account, so it is
 /// no work here and is left out. A record whose model has no price
 /// ([`api_usd`] is `None`) is left out too: work of a model without a price is
 /// left out of auto-burn's rhythm until the price list has it (documented
@@ -47,9 +49,9 @@ pub fn rhythm<Tz: TimeZone + Copy>(
     rhythm_of_company(tokens, now, zone, prices, Company::Anthropic)
 }
 
-/// [`rhythm`] of one company's models (R4): the hours that hold work of the
-/// models [`Company::of_model`] gives the company. `rhythm` is the Anthropic
-/// case, so auto-burn keeps counting Claude records only.
+/// [`rhythm`] of one company's records (R4): the hours that hold work of the
+/// records [`TokenRecord::company`] gives the company. `rhythm` is the
+/// Anthropic case, so auto-burn keeps counting Claude Code records only.
 pub(crate) fn rhythm_of_company<Tz: TimeZone + Copy>(
     tokens: &[Hosted<TokenRecord>],
     now: DateTime<Utc>,
@@ -70,7 +72,7 @@ pub(crate) fn rhythm_of_company<Tz: TimeZone + Copy>(
         }
         let week = age.num_days() / 7;
         let record = &hosted.record;
-        if Company::of_model(&record.model) != company || unpriced.contains(&record.model) {
+        if record.company() != company || unpriced.contains(&record.model) {
             continue;
         }
         let Some(usd) = api_usd(record, prices) else {
@@ -117,7 +119,7 @@ pub(crate) fn worked_hour<Tz: TimeZone + Copy>(
         if record.t >= now || now.signed_duration_since(record.t) >= Duration::weeks(RHYTHM_WEEKS) {
             continue;
         }
-        if Company::of_model(&record.model) != company || unpriced.contains(&record.model) {
+        if record.company() != company || unpriced.contains(&record.model) {
             continue;
         }
         let Some(usd) = api_usd(record, prices) else {
@@ -328,11 +330,11 @@ pub fn rates(
 /// never changes a factor or a prior.
 ///
 /// A provider subscription's work is its company's records that belong to it:
-/// an OpenAI record belongs to the subscription
-/// [`openai_subscription_at`] gives it, an Ollama record to
-/// [`ollama_subscription`]. A provider pair counts only when every record of
-/// that company inside the pair's span belongs to this subscription (the
-/// providers' version of [`MIN_LIVE_SHARE`], documented rule). A record of
+/// an OpenAI record belongs to the subscription [`openai_subscription_at`] gives
+/// it, an Ollama record to [`ollama_subscription`], and a Google Gemini-model
+/// record to [`google_subscription_at`]. A provider pair counts only when every
+/// record of that company inside the pair's span belongs to this subscription
+/// (the providers' version of [`MIN_LIVE_SHARE`], documented rule). A record of
 /// another company never counts.
 ///
 /// The priors stay within a company: rule 1 (same plan name) pools only
@@ -346,6 +348,7 @@ pub(crate) struct WindowPools {
     pub(crate) timelines: HashMap<String, Timeline>,
     pub(crate) provider_timelines: HashMap<String, Timeline>,
     pub(crate) openai: BTreeSet<AccountRef>,
+    pub(crate) google: BTreeSet<AccountRef>,
 }
 
 impl WindowPools {
@@ -357,6 +360,7 @@ impl WindowPools {
             timelines: timelines(events),
             provider_timelines: provider_switch_timelines(events),
             openai: openai_subscriptions(provider_subscriptions),
+            google: google_subscriptions(provider_subscriptions),
         }
     }
 }
@@ -437,7 +441,17 @@ pub(crate) fn rates_in_with(
                 .filter(|hosted| hosted.record.t >= from && hosted.record.t <= to)
                 .max_by_key(|hosted| hosted.record.t)
                 .is_some_and(|hosted| hosted.record.limit(&LimitKind::Session).is_some());
-            let measured = measure(entry, lines, tokens, pools, prices, from, to, has_session);
+            let measured = measure(
+                entry,
+                lines,
+                samples,
+                tokens,
+                pools,
+                prices,
+                from,
+                to,
+                has_session,
+            );
             (entry, measured)
         })
         .collect();
@@ -516,7 +530,7 @@ fn prior(
         }
     }
 
-    // The capacity rules are Anthropic's only: an OpenAI or Ollama
+    // The capacity rules are Anthropic's only: an OpenAI, Ollama or Google
     // subscription has no capacity by name, so it waits to be measured.
     if entry.company != Company::Anthropic {
         return None;
@@ -545,7 +559,9 @@ pub(super) fn unpriced_models(tokens: &[Hosted<TokenRecord>], prices: &Prices) -
     tokens
         .iter()
         .map(|hosted| &hosted.record)
-        .filter(|record| is_plan_model(&record.model) && api_usd(record, prices).is_none())
+        .filter(|record| {
+            record.company() == Company::Anthropic && api_usd(record, prices).is_none()
+        })
         .map(|record| record.model.clone())
         .collect()
 }
@@ -565,6 +581,7 @@ struct Measured {
 fn measure(
     subject: &RateAccount,
     lines: &[&Hosted<Sample>],
+    samples: &[Hosted<Sample>],
     tokens: &[Hosted<TokenRecord>],
     pools: &WindowPools,
     prices: &Prices,
@@ -573,7 +590,7 @@ fn measure(
     has_session: bool,
 ) -> Measured {
     let (owned, openai_without_login) =
-        owned_pairs(subject, lines, tokens, pools, prices, from, to);
+        owned_pairs(subject, lines, samples, tokens, pools, prices, from, to);
     let mut week = Vec::new();
     let mut session = Vec::new();
     for (pair, work) in owned {
@@ -607,6 +624,7 @@ fn measure(
 fn owned_pairs(
     subject: &RateAccount,
     lines: &[&Hosted<Sample>],
+    samples: &[Hosted<Sample>],
     tokens: &[Hosted<TokenRecord>],
     pools: &WindowPools,
     prices: &Prices,
@@ -625,6 +643,8 @@ fn owned_pairs(
         },
         timelines: &pools.provider_timelines,
         openai: &pools.openai,
+        google: &pools.google,
+        samples,
     };
     let owner = match subject.company {
         Company::Anthropic => Ownership::Claude(&subject.account),
@@ -706,9 +726,10 @@ fn pairs(
         if span <= Duration::zero() || span > Duration::hours(6) {
             continue;
         }
-        let (Some(main_before), Some(main_after)) =
-            (before.record.limit(main), after.record.limit(main))
-        else {
+        let (Some(main_before), Some(main_after)) = (
+            main_limit_of(&before.record, main),
+            main_limit_of(&after.record, main),
+        ) else {
             continue;
         };
         let (Some(reset_before), Some(reset_after)) = (main_before.r, main_after.r) else {
@@ -733,6 +754,15 @@ fn pairs(
         });
     }
     pairs
+}
+
+/// The sample's main valued limit matching `main`: delegates to
+/// [`valued_kind`] so Google's `WeeklyScoped` (`Gemini`) limit is found under
+/// `LimitKind::WeeklyAll` alongside Anthropic's and OpenAI's `WeeklyAll`.
+fn main_limit_of<'a>(sample: &'a Sample, main: &LimitKind) -> Option<&'a LimitSample> {
+    sample.l.iter().find(|limit| {
+        valued_kind(&sample.account, &limit.k, limit.m.as_deref()).as_ref() == Some(main)
+    })
 }
 
 /// The session percent a pair gained, when both samples carry a session limit in
@@ -954,6 +984,8 @@ struct ProviderWork<'a> {
     /// belongs to.
     timelines: &'a HashMap<String, Timeline>,
     openai: &'a BTreeSet<AccountRef>,
+    google: &'a BTreeSet<AccountRef>,
+    samples: &'a [Hosted<Sample>],
 }
 
 /// The work of one subscription in each of the given disjoint, time-sorted
@@ -994,7 +1026,7 @@ fn work_for(
     let to = tokens.partition_point(|hosted| hosted.record.t < last_span.1);
     for hosted in &tokens[from..to.max(from)] {
         let record = &hosted.record;
-        let company = Company::of_model(&record.model);
+        let company = record.company();
         match &owner {
             Ownership::Claude(account) => {
                 // Another provider's work uses no Claude account.
@@ -1032,14 +1064,22 @@ fn work_for(
                 if company != provider.company {
                     continue;
                 }
+                // Google's valued limit line is `gemini-weekly`, so only
+                // Gemini-model records count toward its rate fit.
+                if company == Company::Google && Company::of_model(&record.model) != Company::Google
+                {
+                    continue;
+                }
                 let start = record.t;
                 let end = start + record.span();
                 let span_seconds = seconds_between(start, end);
                 let usd = api_usd(record, prices);
                 let belongs = match company {
                     Company::Ollama => provider.subscription == &ollama_subscription(),
-                    // No model id is Google's.
-                    Company::Google => false,
+                    Company::Google => {
+                        google_subscription_at(provider.samples, provider.google, record.t)
+                            .is_ok_and(|account| &account == provider.subscription)
+                    }
                     Company::Anthropic | Company::OpenAI => {
                         match openai_subscription_at(
                             provider.timelines,
@@ -1241,6 +1281,7 @@ mod tests {
                 cr: 0,
                 answers: 1,
                 agent_answers: 0,
+                company: None,
             },
         }
     }
@@ -2263,6 +2304,7 @@ mod tests {
         let (pairs, _) = owned_pairs(
             &subject,
             &sample_lines(&first, &samples),
+            &samples,
             &tokens,
             &pools,
             &prices,
@@ -2443,6 +2485,7 @@ mod tests {
         let (without, _) = owned_pairs(
             &subject,
             &sample_lines(&openai, &samples),
+            &samples,
             &[],
             &pools,
             &prices,
@@ -2462,6 +2505,7 @@ mod tests {
         let (with, _) = owned_pairs(
             &subject,
             &sample_lines(&openai, &samples),
+            &samples,
             &tokens,
             &pools,
             &prices,
@@ -2888,5 +2932,96 @@ mod tests {
         assert!((c.value - 0.064).abs() < EPS, "{c:?}");
         assert!(c.measured);
         assert!(learned.events.is_empty(), "no event of the last 14 days");
+    }
+
+    #[test]
+    fn google_rates_count_gemini_only_and_exclude_agy_claude_from_anthropic() {
+        let go = crate::stats::tests::google_ref();
+        let subscription = crate::stats::tests::provider_subscription(&go, "GO", Some(26.0));
+        let go_subject = RateAccount::of_provider(&subscription);
+        let gemini_sample = |at: &str, percent: f64| {
+            sample(
+                "atlas",
+                at,
+                go.clone(),
+                vec![LimitSample {
+                    k: LimitKind::WeeklyScoped,
+                    m: Some(crate::providers::google::GEMINI.to_string()),
+                    p: percent,
+                    r: Some(utc("2026-11-16T00:00:00Z")),
+                    b: false,
+                }],
+            )
+        };
+        let samples = vec![
+            gemini_sample("2026-11-10T08:00:00Z", 10.0),
+            gemini_sample("2026-11-10T09:00:00Z", 20.0),
+        ];
+
+        let mut prices = prices();
+        prices.take(
+            BTreeMap::from([(
+                "google/gemini-3-pro".to_string(),
+                crate::money::ModelPrice {
+                    input: 2.0,
+                    output: 12.0,
+                    cache_write: 0.0,
+                    cache_read: 0.2,
+                    tiered: false,
+                },
+            )]),
+            utc("2026-11-01T00:00:00Z"),
+        );
+
+        // 60M input tokens of gemini-3-pro-high = $120 API (above LEARN_MIN_USD)
+        let mut gem = token("atlas", "2026-11-10T08:00:00Z", 0.0);
+        gem.record.model = "gemini-3-pro-high".to_string();
+        gem.record.input = 60_000_000;
+        gem.record.company = Some(Company::Google);
+
+        // 3P Claude run in agy ($40 API): must NOT enter Google's gemini-weekly
+        // rate fit AND must NOT enter Anthropic's rhythm or worked_hour.
+        let mut agy_claude = token("atlas", "2026-11-10T08:00:00Z", 40.0);
+        agy_claude.record.company = Some(Company::Google);
+
+        let tokens = vec![gem, agy_claude];
+        let learned = rates_in(
+            std::slice::from_ref(&go_subject),
+            &samples,
+            &tokens,
+            &[],
+            std::slice::from_ref(&subscription),
+            &prices,
+            utc("2026-11-10T08:00:00Z"),
+            utc("2026-11-10T10:00:00Z"),
+        );
+        let go_rates = learned.rates.get(&go).expect("GO measured factor");
+        assert!(go_rates.c.measured);
+        assert!(
+            (go_rates.c.basis_usd - 120.0).abs() < EPS,
+            "{:?}",
+            go_rates.c
+        );
+        assert!(
+            (go_rates.c.value - 10.0 / 120.0).abs() < EPS,
+            "{:?}",
+            go_rates.c
+        );
+
+        // Anthropic rhythm and worked_hour exclude agy's 3P Claude record.
+        let now = utc("2026-11-10T12:00:00Z");
+        assert_eq!(
+            rhythm(&tokens, now, &east_one(), &prices).typical_hour(),
+            0.0
+        );
+        assert_eq!(
+            worked_hour(&tokens, now, &east_one(), &prices, Company::Anthropic),
+            None
+        );
+        // Google worked_hour dispatches on record.company(), counting both
+        // Gemini ($120) and 3P Claude ($40) done under Google in that hour.
+        let go_hour =
+            worked_hour(&tokens, now, &east_one(), &prices, Company::Google).expect("GO hour");
+        assert!((go_hour.usd - 160.0).abs() < 1e-6, "{go_hour:?}");
     }
 }

@@ -802,6 +802,7 @@ mod tests {
                     cr: 0,
                     answers: 1,
                     agent_answers: 0,
+                    company: None,
                 })
                 .unwrap();
         }
@@ -821,6 +822,7 @@ mod tests {
                 cr: 0,
                 answers: 1,
                 agent_answers: 0,
+                company: None,
             })
             .unwrap();
         let ctx = Ctx {

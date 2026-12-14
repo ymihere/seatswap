@@ -529,6 +529,13 @@ pub struct TokenRecord {
     pub cr: u64,
     pub answers: u32,
     pub agent_answers: u32,
+    /// Which company's subscription this record's work belongs to, when the
+    /// model name alone does not name it (e.g. a 3rd-party Claude or GPT model
+    /// run inside Antigravity carries `Some(Company::Google)`). Absent on
+    /// legacy lines and omitted when `None`, falling back to
+    /// [`crate::money::Company::of_model`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub company: Option<crate::money::Company>,
 }
 
 impl TokenRecord {
@@ -536,6 +543,13 @@ impl TokenRecord {
     /// length is read.
     pub fn span(&self) -> chrono::Duration {
         chrono::Duration::minutes(i64::from(self.minutes))
+    }
+
+    /// The company whose subscription owns this record's work: its explicit
+    /// `company` when recorded, otherwise [`crate::money::Company::of_model`].
+    pub fn company(&self) -> crate::money::Company {
+        self.company
+            .unwrap_or_else(|| crate::money::Company::of_model(&self.model))
     }
 }
 
@@ -2183,6 +2197,7 @@ mod tests {
             cr: 0,
             answers: 1,
             agent_answers: 0,
+            company: None,
         }
     }
 
@@ -2981,5 +2996,54 @@ mod tests {
             text.contains(",\"folder:atlas, \"\"old\"\"\","),
             "a folder name with a comma and quotes is quoted:\n{text}"
         );
+    }
+
+    #[test]
+    fn token_record_company_defaults_to_model_and_honors_explicit_google_for_third_party_models() {
+        use crate::money::Company;
+
+        // Legacy JSONL lines without `"company"` deserialize as `None` and
+        // infer their company from `model`.
+        for (model, expected) in [
+            ("claude-opus-5-5", Company::Anthropic),
+            ("gpt-6.1-sol", Company::OpenAI),
+            ("deepseek-v4.1-flash:cloud", Company::Ollama),
+            ("gemini-3-pro", Company::Google),
+        ] {
+            let line = format!(
+                r#"{{"t":"2026-11-14T10:00:00Z","min":5,"session":"7c1e4b2a-9d3f-4e6a-b8c5-2f0a1d7e9b34","cwd":"/home/sam/projects/atlas","project":{{"kind":"repo","id":"github.com/sam/atlas"}},"model":"{model}","in":1000,"out":500,"cw":0,"cr":0,"answers":1,"agentAnswers":0}}"#
+            );
+            let record: TokenRecord = serde_json::from_str(&line).expect("legacy token record");
+            assert_eq!(record.company, None, "{model}");
+            assert_eq!(record.company(), expected, "{model}");
+            let serialized = serde_json::to_string(&record).expect("serialize");
+            assert!(
+                !serialized.contains("\"company\""),
+                "company: None must be omitted on the wire: {serialized}"
+            );
+        }
+
+        // Third-party models run inside Antigravity carry `"company":"google"`
+        // so subscription attribution goes to Google while model pricing stays
+        // with the model's vendor.
+        for model in ["claude-opus-5-5", "gpt-6.1-sol"] {
+            let mut record = a_token(
+                utc("2026-11-14T10:05:00Z"),
+                ProjectKey::Repo("github.com/sam/atlas".to_string()),
+                model,
+                10_000,
+                2_000,
+            );
+            record.company = Some(Company::Google);
+            assert_eq!(record.company(), Company::Google, "{model}");
+            let serialized = serde_json::to_string(&record).expect("serialize");
+            assert!(
+                serialized.contains("\"company\":\"google\""),
+                "explicit company must serialize: {serialized}"
+            );
+            let back: TokenRecord = serde_json::from_str(&serialized).expect("round-trip");
+            assert_eq!(back.company, Some(Company::Google), "{model}");
+            assert_eq!(back.company(), Company::Google, "{model}");
+        }
     }
 }

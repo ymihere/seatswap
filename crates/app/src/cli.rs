@@ -3166,6 +3166,7 @@ pub(crate) mod tests {
                     cr: 0,
                     answers: 1,
                     agent_answers: 0,
+                    company: None,
                 })
                 .expect("the token record is written");
         }
@@ -3187,6 +3188,7 @@ pub(crate) mod tests {
                     cr: 0,
                     answers: 1,
                     agent_answers: 0,
+                    company: None,
                 })
                 .expect("the unpriced token record is written");
         }
@@ -4205,6 +4207,7 @@ pub(crate) mod tests {
             cr: 0,
             answers: 1,
             agent_answers: 0,
+            company: None,
         }
     }
 

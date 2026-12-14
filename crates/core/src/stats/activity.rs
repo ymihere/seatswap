@@ -498,6 +498,7 @@ mod tests {
                 cr: 5_000_000,
                 answers: 1,
                 agent_answers: 0,
+                company: None,
             })
             .unwrap();
         let q = Query {
@@ -544,6 +545,7 @@ mod tests {
                     cr: 0,
                     answers: 1,
                     agent_answers: 0,
+                    company: None,
                 },
                 TokenRecord {
                     t: utc("2026-11-05T09:00:00Z"),
@@ -558,6 +560,7 @@ mod tests {
                     cr: 0,
                     answers: 1,
                     agent_answers: 0,
+                    company: None,
                 },
             ])
             .unwrap();
@@ -626,6 +629,7 @@ mod tests {
             cr: 0,
             answers: 1,
             agent_answers: 0,
+            company: None,
         })
         .unwrap();
         fs::write(
@@ -679,6 +683,7 @@ mod tests {
                     cr: 0,
                     answers: 1,
                     agent_answers: 0,
+                    company: None,
                 })
                 .unwrap();
         }
@@ -826,6 +831,7 @@ mod tests {
                 cr: 0,
                 answers: 1,
                 agent_answers: 0,
+                company: None,
             });
         }
         tiny.history.append_many(&records).unwrap();
@@ -867,6 +873,7 @@ mod tests {
             cr: 0,
             answers: 1,
             agent_answers: 0,
+            company: None,
         };
         std::fs::write(
             vega_dir.join("tokens-2026-11.jsonl"),

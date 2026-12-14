@@ -1427,6 +1427,7 @@ mod tests {
             cr: 0,
             answers: 1,
             agent_answers: 0,
+            company: None,
         }
     }
 
@@ -2795,8 +2796,8 @@ mod tests {
         let go_out = page
             .outside
             .iter()
-            .find(|o| o.subscription == go.acc && o.kind == OutsideKind::NotRecorded)
-            .expect("Google used week is listed as notRecorded");
+            .find(|o| o.subscription == go.acc && o.kind == OutsideKind::NoRecord)
+            .expect("Google used week without records is listed as noRecord");
         let expected_go = crate::money::week_price(26.0) * 0.40;
         assert!((go_out.money - expected_go).abs() < 0.005);
 
@@ -2817,7 +2818,6 @@ mod tests {
             .iter()
             .filter_map(|o| o["kind"].as_str())
             .collect();
-        assert!(kinds.contains(&"notRecorded"));
         assert!(kinds.contains(&"noRecord"));
     }
 
@@ -3054,6 +3054,7 @@ mod tests {
                     cr: 1_000_000,
                     answers: 1,
                     agent_answers: 0,
+                    company: None,
                 },
             ])
             .unwrap();

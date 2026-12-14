@@ -261,8 +261,17 @@
         "notRead": 0.0,
         "extra": 0.0
       },
-      "api": null,
-      "timesPaid": null,
+      "api": {
+        "api": 0.0,
+        "apiCurrency": "EUR",
+        "apiMissing": null,
+        "apiPartial": false,
+        "subscription": 0.0,
+        "currency": "EUR",
+        "subscriptionMissing": null,
+        "subscriptionPartial": false
+      },
+      "timesPaid": 0.0,
       "grid": [
         {
           "cell": {
@@ -301,7 +310,7 @@
       },
       "notReadSince": null,
       "fullWeek": null,
-      "fullWeekMissing": "seatswap does not record the work agy does"
+      "fullWeekMissing": "not measured yet: no pair with priced work in this range"
     }
   ],
   "unknown": {

@@ -508,6 +508,7 @@ fn token(
         cr: 0,
         answers: 1,
         agent_answers: 0,
+        company: None,
     })
 }
 
@@ -952,6 +953,7 @@ pub fn write_demo(root: &Path) -> Result<Tiny, String> {
             cr,
             answers,
             agent_answers,
+            company: None,
         })
     };
 
@@ -1073,6 +1075,7 @@ pub fn write_demo(root: &Path) -> Result<Tiny, String> {
             cr: 0,
             answers: 1,
             agent_answers: 0,
+            company: None,
         },
         // Week 4 (16 Nov, ThisWeek): LB on atlas (after 17:00 when LB's Week 4
         // running window starts), unknown-account Claude on atlas, AC on acme-kb,
@@ -1135,6 +1138,7 @@ pub fn write_demo(root: &Path) -> Result<Tiny, String> {
             cr: 0,
             answers: 1,
             agent_answers: 0,
+            company: None,
         },
     ];
     tiny.history

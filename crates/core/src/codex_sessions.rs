@@ -856,6 +856,7 @@ pub fn codex_token_lines(
             cr: tokens.cr,
             answers,
             agent_answers: 0,
+            company: None,
         });
     }
     lines.sort_by(|a, b| {
