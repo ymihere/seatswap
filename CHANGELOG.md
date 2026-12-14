@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.9.0] - 2026-12-14
+
 ### Added
 
 - **Antigravity (`agy` and `agy acp`) sessions and subagents:** the Sessions area now lists live
@@ -29,7 +31,6 @@ All notable changes to this project are documented here. The format follows
   Subscriptions shows `GO`'s API value and `× paid`, Projects attributes priced Antigravity work to
   its projects, and Google weeks with usage but no priced records appear outside the tree as
   `noRecord` instead of `notRecorded`.
-
 
 ## [1.8.0] - 2026-12-13
 
@@ -960,7 +961,8 @@ All notable changes to this project are documented here. The format follows
   starts later): it says so and shows the icon as soon as a tray appears; `seatswap panel` opens
   the pop-up meanwhile.
 
-[Unreleased]: https://github.com/ymihere/seatswap/compare/v1.8.0...HEAD
+[Unreleased]: https://github.com/ymihere/seatswap/compare/v1.9.0...HEAD
+[1.9.0]: https://github.com/ymihere/seatswap/compare/v1.8.0...v1.9.0
 [1.8.0]: https://github.com/ymihere/seatswap/compare/v1.7.3...v1.8.0
 [1.7.3]: https://github.com/ymihere/seatswap/compare/v1.7.2...v1.7.3
 [1.7.2]: https://github.com/ymihere/seatswap/compare/v1.7.1...v1.7.2
