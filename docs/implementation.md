@@ -129,6 +129,19 @@ per line with `timestamp`, `ordinal`, `type` and `payload`. Values are made up:
 `payload.thread_token_usage` with the same token fields; they are not read. Only the `event_msg`
 line whose `payload.type` is `token_count` is a token record.
 
+**An Antigravity (`agy` / `agy acp`) store** lives at `<gemini_dir>/antigravity-cli`
+(`~/.gemini/antigravity-cli`, `~/.local/share/botrave-agy/antigravity-cli`, or any `--gemini-dir`
+passed to a running `agy`):
+- `brain/<conv-id>/.system_generated/logs/transcript.jsonl`: newline-terminated JSON steps; only
+  `step_index`, `created_at`, `type`, `status`, `model`, `input_tokens`, `output_tokens`,
+  `cache_read_tokens`, and `tool_calls[].name` are read (`content` and `thinking` are never stored).
+- `annotations/<conv-id>.pbtxt` (read up to 64 KiB): `title: "..."` with protobuf text escapes
+  including octal `\NNN` UTF-8 bytes.
+- `brain/<conv-id>/.system_generated/messages/*.json`: routing metadata only (`sender`, `recipient`,
+  `sourceMetadata.{conversationId,rootConversationId,tool.conversationId,tool.toolCall.name}`).
+- `conversations/<conv-id>.db{,-wal,-shm}`: never opened or read; only matched against `/proc/<pid>/fd`
+  open-file links to detect live processes and resolve their `/proc/<pid>/cwd`.
+
 **Ollama's `/api/usage?range=24h`** answer: `totals.{request_count, usage_usd, input_tokens,
 cached_input_tokens, output_tokens}`, and one bucket per whole UTC hour in
 `buckets[].{from, until, request_count, usage_usd, input_tokens, cached_input_tokens, output_tokens}`.
@@ -2606,7 +2619,7 @@ look-ups never send a token or any user data. All HTTP still goes through `Api`.
 ## money (step C1)
 
 ```rust
-pub const PRICE_PROVIDERS: [&str; 3] = ["anthropic", "openai", "ollama-cloud"];
+pub const PRICE_PROVIDERS: [&str; 4] = ["anthropic", "openai", "ollama-cloud", "google"];
 const MONEY_VERSION: u32 = 1;
 
 pub enum MoneyError { Io { path, source }, Json { path, source }, UnsupportedVersion { path, version },
@@ -2692,25 +2705,26 @@ pub fn rate_due(now: DateTime<Utc>, stored: Option<NaiveDate>, last_ask: Option<
 pub fn look_up_rate(api: &Api, app: &AppPaths, currency: &str, now: DateTime<Utc>)
     -> Result<Option<FxPoint>, MoneyError>;
 
-/// models.dev's body → the three providers' prices and the models it left out. No provider of
-/// the three = error; a model without id is skipped; input and output are required;
+/// models.dev's body → the four providers' prices and the models it left out. No provider of
+/// the four = error; a model without id is skipped; input and output are required;
 /// cache_write/cache_read default to 0; a cost that is negative, non-finite or not a number
 /// leaves that model out of the list, named in `left_out`; tiers = tiered.
 pub fn prices_from_models_dev(body: &serde_json::Value) -> Result<ModelsDevList, MoneyError>;
 pub fn price_key(provider: &str, model_id: &str) -> String; // "<provider>/<model id>"
 
-/// The company a record's model or an account belongs to (serialised as its lowercase name:
-/// `anthropic`, `openai`, `ollama`, `google`). `of_model` is the
+/// The company a record's model or an account belongs to (serialised/deserialised as its
+/// lowercase name: `anthropic`, `openai`, `ollama`, `google`). `of_model` is the
 /// one rule: `claude-*` → Anthropic, `<name>:cloud` / `<name>:<tag>-cloud` (name and tag not
-/// empty) → Ollama, any other id → OpenAI; `of_account` maps org `codex` → OpenAI, `ollama` →
-/// Ollama, `google` → Google, every other org (a Claude organization id) → Anthropic. `model_price_key` and
-/// `is_plan_model` both follow it (one private decision, `priced_as`, gives the company and its id
-/// in the company's models.dev list). `name()` is "Anthropic", "OpenAI", "Ollama" or "Google"; `price_list()`
-/// is `anthropic`, `openai`, `ollama-cloud` or `google` (not read). `work_recorded()` is false for
-/// Google alone: no model id is Google's, its API value on Subscriptions is `None` (`not recorded`),
-/// `plans::full_weeks` reports that its work is not recorded, and Projects lists its Used money
-/// outside the tree as `OutsideKind::NotRecorded`.
-#[derive(Serialize)] #[serde(rename_all = "lowercase")]
+/// empty) → Ollama, `gemini-*` → Google, any other id → OpenAI; `of_account` maps org `codex` →
+/// OpenAI, `ollama` → Ollama, `google` → Google, every other org (a Claude organization id) →
+/// Anthropic. `model_price_key` and `is_plan_model` both follow it (one private decision,
+/// `priced_as`, gives the company and its id in the company's models.dev list; `Prices::of_model`
+/// also strips one trailing effort suffix `-none|-low|-medium|-high|-xhigh|-max` on `google/*`
+/// fallback). `name()` is "Anthropic", "OpenAI", "Ollama" or "Google"; `price_list()`
+/// is `anthropic`, `openai`, `ollama-cloud` or `google`. `work_recorded()` is true for all four
+/// companies: Antigravity records carry `company: Some(Company::Google)` so third-party models run
+/// inside `agy` still price API USD by model vendor while attributing subscription shares to Google.
+#[derive(Serialize, Deserialize)] #[serde(rename_all = "lowercase")]
 pub enum Company { Anthropic, OpenAI, Ollama, Google }
 impl Company { pub const ALL: [Company; 4]; pub fn work_recorded(&self) -> bool;
                pub fn of_model(model: &str) -> Company; pub fn of_account(account: &AccountRef) -> Company;
@@ -5364,4 +5378,46 @@ build on the window thread as before.
 replaces the tray's menu only when items come, go or move (`menu_change`) and otherwise sets changed
 texts on the open menu's items, because replacing the menu closes it on Windows and a snapshot comes
 with every sessions pass.
+
+---
+
+## Plan 1.9: Antigravity (`agy`) and ACP / `botrave` sessions
+
+- **`harness.rs`:** `ProcSource` adds default methods `cmdline(pid) -> Option<Vec<String>>`,
+  `cwd(pid) -> Option<PathBuf>`, and `has_proc_table() -> bool` (`true` on Linux `RealProc`).
+  `/proc/<pid>/environ` is never read.
+- **`sessions.rs`:** `SessionFile` gains `#[serde(skip)] pub host_pid: Option<u32>`. `Liveness` gains
+  `host_pid(&self, file) -> Option<u32>`; Linux `SystemProbe` checks `/proc/<file.pid>/stat` first and
+  lazily falls back once per pass via `/proc/<host_pid>/status` (`NSpid`) + `/proc/<host_pid>/stat`
+  (`parse_nspid_and_stat`) to resolve `bwrap --unshare-pid` inner PIDs by `(inner_pid, start_time)`.
+  `pub fn headless_claude_processes(procs: &dyn ProcSource) -> Vec<HeadlessClaude>` finds persistent
+  `claude` processes with `--session-id` or `--resume`/`-r` (skipping `--no-session-persistence`).
+- **`paths.rs`:** `AgyPaths` adds `botrave_resolve()`, `botrave_in_home(home)`,
+  `from_gemini_dir(dir)`, `brain_dir()`, `conversations_dir()`, `annotations_dir()`, and
+  `discover_stores(seeds, procs)` (appending live `agy --gemini-dir <dir>` stores, deduplicated).
+- **`transcripts.rs`:** adds `AgyRecorded` persisted in `transcripts-state/agy.json` via
+  `ScanState::{agy_recorded, set_agy_recorded, prune_agy_recorded}` (generalizing
+  `RecordedTotals::prune` across multiple roots), and `pub fn transcript_ended(path) -> Option<bool>`.
+- **`agy_sessions.rs`:** `pub type AgyTokenPoint = (DateTime<Utc>, String, Tokens)`,
+  `AgyTurnState::{Busy, Idle, Waiting}`, `AgySession`, `AgyRead`, `AgyCwdHints`,
+  `holder_cwds_from_procs(procs)`, and `sessions(stores, since, now, hints)`. Resolves `cwd` in order:
+  open-fd holder `cwd`, `google.json` `sessionCwds`, persisted `AgyRecorded.cwd`, or parent chain.
+- **`history/mod.rs`, `money.rs`, `burn/rates.rs`, `burn/replay.rs`, `providers/google.rs`:**
+  `TokenRecord` adds `#[serde(default, skip_serializing_if = "Option::is_none")] pub company: Option<Company>`
+  and `TokenRecord::company(&self)`. `PRICE_PROVIDERS` adds `"google"`, `priced_as` routes `gemini-*`
+  to `Company::Google`, and `Prices::of_model` strips one trailing effort suffix
+  (`-none|-low|-medium|-high|-xhigh|-max`) on `google/*` fallback. `Company::Google.work_recorded()`
+  is `true`; `Valuer`, `burn/rates`, `burn/replay`, and `live_sessions::closed` dispatch on
+  `record.company()` while pricing API USD by model vendor. `GoogleFeed` stores up to 64 recent
+  `session_cwds` entries from `seatswap statusline` (`google::session_cwds(app)`).
+- **`live_sessions.rs` & `gui/sessions_rt.rs` & `gui/worker.rs`:** `AGY_PROVIDER = "Antigravity"`,
+  `AgyAdded`, `agy_needs_process_walk`, `add_agy` (root + nested `LiveAgent` rollup, Linux exited
+  process `Idle` override, incremental 5-minute Google `TokenRecord`s with `agent_answers` on
+  subagents). `worker.rs` seeds `AgyPaths::resolve()` and `AgyPaths::botrave_resolve()`. `sessions_rt`
+  wraps `procs` in a per-pass `CachedProcs` memoizer, synthesizes headless/ACP Claude `SessionFile`s
+  before `summary`/`stopped`/`transcript_watches`, uses `host_pid.unwrap_or(pid)` in `claude_pids`,
+  reads Antigravity stores, folds Antigravity running/busy/waiting into `SessionsSummary` (and
+  waiting notifications), saves `agy.json` crash-safely before `recorder.tokens` with rollback, and
+  requests missing `Company::Google` model prices via `want_missing_prices`.
+
 

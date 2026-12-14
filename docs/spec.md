@@ -1204,10 +1204,14 @@ recorded. A limit nobody has used is recorded without a reset: it has no window 
 like a Claude limit without one. Before limits named their model group, the history held only the
 Gemini pair, written as the session and the week of every model; such a Google record, also one that a
 host of an older version still writes, is read as Gemini's 5h session and Gemini's week (§5). A Google subscription's week, the one its use and money are valued by (Overview, Subscriptions and
-Projects), is its Gemini week. seatswap does not record the work `agy` does: Google's paid period
-counts in Paid, Used and Expired like any other subscription, while its API value is shown as
-`not recorded` (and `× paid` as `—`), and its Used money appears on Projects as a `notRecorded`
-line outside the tree so projects + lines outside still equal Used.
+Projects), is its Gemini week. While `readSessions` is on, seatswap reads Antigravity (`agy` and
+`agy acp`) transcripts and records their per-step tokens under Google (`"company": "google"`, §11.5);
+when `seatswap statusline` receives an `antigravity` payload carrying `session_id` and `cwd`, it also
+caches that `session_id → cwd` mapping in `google.json` (`sessionCwds`, up to 64 recent entries) for
+interactive sessions. Google's paid period counts in Paid, Used and Expired like any other
+subscription, priced Antigravity token records carry its API value and `× paid` on Subscriptions and
+attribute its Used money to projects on Projects, and any used week without priced records appears on
+Projects as `noRecord` outside the tree.
 
 **What the card shows.** One card per switched-on provider, Codex first. A Codex card has the
 account card's rings and bars, the plan and a row per limit with its reset and its own name; a
@@ -1426,7 +1430,7 @@ They give real click handling and exact placement on those desktops. They're not
 | `claudeConfigDir` | `$CLAUDE_CONFIG_DIR` or `~/.claude` | |
 | `historyDir` | `null` (`<data folder>/history`) | text, an absolute folder; point it at a synced folder to share the history with other hosts |
 | `hostName` | `null` (the machine's host name) | text, 1–63 characters of `A–Z a–z 0–9 . _ -` that must start with a letter or a digit, stored in lower case; the name this host writes its history under |
-| `readSessions` | on | read the session files and transcripts of Claude Code, DeepSeek Harness and flash agents, and Codex's rollout files and thread names (`session_index.jsonl`): model, busy or idle, waits, tokens per folder, agents and their thinking. The Sessions area needs it; turning it on takes effect after a restart. A session's title is read from its `ai-title` lines and stored in the history; message text and worker task texts are never stored |
+| `readSessions` | on | read the session files and transcripts of Claude Code (including namespaced `bwrap --unshare-pid` and headless/ACP `claude -p --input-format stream-json` processes on Linux), DeepSeek Harness and flash agents, Codex's rollout files and thread names (`session_index.jsonl`), and Antigravity (`agy` / `agy acp`) transcripts and annotations: model, busy/idle/waiting, waits, tokens per folder, agents and their thinking. The Sessions area needs it; turning it on takes effect after a restart. A session's title is read from its `ai-title` / `custom-title` lines or annotation `.pbtxt` and stored in the history; message, prompt, thinking and worker task texts are never stored |
 | `notifyUsableAgain` | on | **shared**. The "usable again" notification (§7.5) |
 | `notifyWaiting` | on | **shared**. The "waiting for you" notification (§7.5); a click opens the Sessions area at that session |
 | `notifyWaitingHosts` | `thisHost` | **shared**. `thisHost` · `allHosts`: whose waiting sessions notify. Other hosts report through the shared history folder, so their notifications come with the delay of the sync (§4.1, §11.4) |
@@ -1680,11 +1684,13 @@ a snapshot ticks.
 
 The first area, and what an empty address opens: every running session on this host and, through the
 shared history folder, on the user's other hosts, live, with its agents, tokens and their two values.
-It reads Claude Code's session files and transcripts, DeepSeek Harness's session files and
-flash-agents' state, and Codex's rollout files. All of it is read while `readSessions` is on (default
-on), whatever the Codex card in the pop-up says; turning `readSessions` on takes effect after a
-restart, and with it off the area says so. Every row names its provider: `Claude Code`, `Codex` or
-`DeepSeek Harness`.
+It reads Claude Code's session files and transcripts (including sandboxed `bwrap --unshare-pid`
+sessions matched by `NSpid` + start time and persistent headless/ACP `claude` processes on Linux),
+DeepSeek Harness's session files and flash-agents' state, Codex's rollout files, and Antigravity
+(`agy` and `agy acp`) transcripts. All of it is read while `readSessions` is on (default
+on), whatever the provider cards in the pop-up say; turning `readSessions` on takes effect after a
+restart, and with it off the area says so. Every row names its provider: `Claude Code`, `Codex`,
+`DeepSeek Harness` or `Antigravity`.
 
 **Numbers on top.**
 - Sessions running, and on how many hosts; busy, with how many are waiting for you.
@@ -1710,7 +1716,7 @@ provider do not repeat it; a model total row carries the `tied` bubble, and a to
 
 | Column | Content |
 |---|---|
-| Name | Claude Code's own title of the session (the one VS Code and `/resume` show); a DeepSeek Harness row likewise by the title of its last `session/title` event, except a flash job's row, whose title is the job's label (below); a Codex row by its thread name, the newest line for its id in Codex's `session_index.jsonl`; the session's label (`atlas-a6`) when it has no title. A long title is cut with `…`; the hover text is its whole text with the label on the next line. Opens to its agents |
+| Name | Claude Code's own title of the session (the one VS Code and `/resume` show); a DeepSeek Harness row likewise by the title of its last `session/title` event, except a flash job's row, whose title is the job's label (below); a Codex row by its thread name, the newest line for its id in Codex's `session_index.jsonl`; an Antigravity row by its `annotations/<id>.pbtxt` title; the session's label (`atlas-a6`) when it has no title. A long title is cut with `…`; the hover text is its whole text with the label on the next line. Opens to its agents |
 | Model | the model of its last answer, or `no answers yet`, with the `tied` bubble when its thinking is tied to the account |
 | Status | busy · idle · waiting for you, with how long; for a closed session, when it closed |
 | Agents | running · completed, the running number in the busy colour (grey at zero), completed always grey; `—` when a session has no agent data |
@@ -1766,7 +1772,29 @@ hosts read is written. The task text is never written to the history. A running 
 linked flash/Harness workers in its Agents, Tokens and both values exactly as its closed row does, so
 nothing jumps when it closes.
 
-**Codex and Harness rows.**
+**Claude Code namespaced and headless/ACP sessions, Codex, Harness and Antigravity rows.**
+- **Namespaced and headless/ACP Claude Code (Linux).** On Linux, when a session file's `pid` does not
+  match `/proc/<pid>/stat` (for example inside `bwrap --unshare-pid`), seatswap checks
+  `/proc/<host_pid>/status` (`NSpid`) and `/proc/<host_pid>/stat` once per pass to match `(inner_pid,
+  procStart)` to its true `host_pid`. Persistent headless/ACP `claude` processes (`--session-id <id>`
+  or `--resume`/`-r <id>`, excluding `--no-session-persistence`) that have no session file of their own
+  (including concurrent `bwrap` sandboxes whose inner PIDs collide on the same `<pid>.json`) are
+  synthesized from `/proc/<pid>/cmdline` and `/proc/<pid>/cwd`, deriving `Busy` vs `Idle` from whether
+  the session's transcript ends in an assistant `end_turn`, staying live across turns and closing only
+  when their process exits. `/proc/<pid>/environ` is never read.
+- **Antigravity (`agy` and `agy acp`).** Scans `<store>/brain/<id>/.system_generated/logs/transcript.jsonl`
+  across `~/.gemini/antigravity-cli`, `~/.local/share/botrave-agy/antigravity-cli`, and any
+  `--gemini-dir <dir>` seen on a live `agy` command line. Extracts only per-step `PLANNER_RESPONSE`
+  counts (`input_tokens`, `output_tokens`, `cache_read_tokens`, `cw = 0`), model slugs, turn state
+  (`Waiting` on unanswered `ask_question`, `Idle` on completed final response or when no process holds
+  the conversation open on Linux, `Busy` mid-turn), titles from `annotations/<id>.pbtxt` (including
+  protobuf octal UTF-8 escapes), `cwd` from the holding process's `/proc/<pid>/cwd` (supplemented by
+  `google.json`'s `sessionCwds` and persisted in `transcripts-state/agy.json`), and parent ↔ subagent
+  links from `.system_generated/messages/*.json` metadata only (never prompt, content, or thinking
+  text). Subagents appear as nested `Antigravity` agents under their root session, rolled once into
+  the root's tokens and values; incremental 5-minute token lines are written with `"company": "google"`
+  (and `agent_answers` set for subagent steps), with `agy.json` saved crash-safely before the lines.
+  Antigravity running, busy and waiting counts fold into `SessionsSummary` and waiting notifications.
 - **Codex.** Rows come from Codex's rollout files, `<codex folder>/sessions/YYYY/MM/DD/rollout-*.jsonl`,
   with folder links followed. A resumed session has several files: its tokens are the newest total
   in time over all of them, and its last hour is that total minus the newest total at or before an
@@ -1981,7 +2009,7 @@ to the cent.
   On Projects, money counts records whose period's cell lies in the range, while tokens, API value,
   sessions and hours count records whose own time lies in the range. Used money that no shown
   project record carries is listed **outside** the tree, one line per subscription and reason:
-  `notRecorded` (the company's work is not recorded: Google), `noRecord` (a cell with use and no
+  `notRecorded` (a company whose work is not recorded), `noRecord` (a cell with use and no
   priced record in it), and `otherHosts` (when one host is chosen, the work of the other hosts).
   Records with money + lines outside = Used.
 - **Work with no known account** counts in every total of output tokens and API value. Subscriptions
@@ -2029,8 +2057,8 @@ to the cent.
 - **Each subscription**: chip · plan and monthly price (with plan-change note when a plan changed
   inside the range) · Paid · the money bar · Used (% of paid) · Expired · Extra · API value ·
   `× paid` (`API value / Paid`); a row `account not known` with its API value when any unknown-account
-  work exists; and a total row whose money equals Overview's total. A subscription whose work is not
-  recorded (Google) shows `not recorded` for API value; one without a price shows `no price yet ·
+  work exists; and a total row whose money equals Overview's total. A subscription whose company's
+  work is not recorded shows `not recorded` for API value; one without a price shows `no price yet ·
   set it` (linking to `#settings/accounts?<id>` where its price field is focused).
 - **Week by week**: one row per subscription, one column per calendar week, oldest first: `{p} %`
   (with `+{e}` for extra and `open` for a running cell where they apply), `not read`, `month` (a
@@ -2253,18 +2281,18 @@ number: `1,234 EUR`, and below 10 with two decimals, `6.47 EUR`.
 - **The value of one percent** of an account's week is `monthly price × 12 / 52 / 100`: 180 EUR a
   month is 41.54 EUR a week and 0.415 EUR per percent.
 
-**API prices from models.dev.** The list is read for three companies: `anthropic`, `openai` and
-`ollama-cloud`. A model's key is `<provider>/<model id>`; its price has four parts, in USD per
+**API prices from models.dev.** The list is read for four companies: `anthropic`, `openai`,
+`ollama-cloud` and `google`. A model's key is `<provider>/<model id>`; its price has four parts, in USD per
 million tokens: `input`, `output`, `cacheWrite` and `cacheRead`. A model whose `cost.tiers` makes
 the price depend on the prompt size is marked `tiered` and counted at its base price. A model that
 lacks an input or an output price is left out; a missing cache price counts as 0. A cost that is
 not a number, negative or not finite leaves that model out of the list and names it in the settings
 ("2 models of models.dev's list were left out"), while the rest of the list is stored; a provider
 without a model list, an answer that is not the expected model list, and an answer with none of the
-three providers are errors naming the answer, and nothing is stored. The list is read-only: no price
+four providers are errors naming the answer, and nothing is stored. The list is read-only: no price
 can be edited or added. A model that shows up without a price is asked for from models.dev only when
-it is a Claude plan model (its id starts with `claude-`) and is used by a listed session row or
-agent; the request is made at most once per model and per hour.
+it is a Claude plan model (its id starts with `claude-`) or a Google model (`gemini-*`) and is used
+by a listed session row or agent; the request is made at most once per model and per hour.
 
 **A provider's own cost.** Claude Code's status line feed carries `cost.total_cost_usd` of a session
 (§7.6). Where a session has such a provider's number, that number is the session's API value and
@@ -2350,26 +2378,35 @@ still read only the live account.
 - One token record's API value in USD is
   `(input × input price + output × output price + cache write × cacheWrite price + cache read ×
   cacheRead price) / 1,000,000`, at the price of the record's day. A model's price key names its
-  provider: `claude-*` → `anthropic/<id>`, `<name>:cloud` → `ollama-cloud/<name>`,
-  `<name>:<tag>-cloud` → `ollama-cloud/<name>:<tag>`, any other id (Codex's) → `openai/<id>`. A model
-  with no price stays unpriced, with the model named.
+  model vendor: `claude-*` → `anthropic/<id>`, `<name>:cloud` → `ollama-cloud/<name>`,
+  `<name>:<tag>-cloud` → `ollama-cloud/<name>:<tag>`, `gemini-*` → `google/<id>` (with one trailing
+  effort suffix `-none`, `-low`, `-medium`, `-high`, `-xhigh` or `-max` stripped as a fallback when
+  the full slug has no price), any other id (Codex's) → `openai/<id>`. `models.dev` is fetched for
+  `anthropic`, `openai`, `ollama-cloud` and `google`. A model with no price stays unpriced, with the
+  model named.
   The value in the currency is that USD amount times the rate of the record's day.
-- A token record belongs to its model's company: `claude-*` is Anthropic's, an Ollama cloud id
-  (`<name>:cloud`, `<name>:<tag>-cloud`) Ollama's, any other id OpenAI's — the same rule as the
-  price key. A Claude record belongs to the account named by the history's live and switch events, or
-  else by the usage readings, as the paragraph "The account of a record" says. An OpenAI or Ollama
-  record belongs to its company and to its
-  provider subscription, never to a Claude account, whichever account was live. Its subscription
-  value comes from that subscription's own window: OpenAI's `weekly_all` week, Ollama's
-  `monthly_credits` month. The OpenAI subscription of a record is the `to` of the newest
-  `providerSwitch` at or before it on its host, before the host's first switch that event's `from`,
-  and on a host with no switch the only stored OpenAI subscription when there is exactly one; when
-  several or none are stored, the subscription cannot be named and the value says so. Ollama has one
-  subscription, its credit balance. A provider record's subscription value comes from its own
-  window; a record with no price or no window reading has none, with the reason, never 0. Only a
-  record with four zero token counts has the known subscription value 0. Auto-burn's work in API
-  dollars (the rhythm, the rates and the cost of a switch, §2.3) counts Anthropic records only; so
-  does the Forecast.
+- A token record may carry an optional `"company"` field (`"anthropic"`, `"openai"`, `"ollama"`,
+  `"google"`); when absent (all records before 1.9), its company is inferred from its model id by
+  the same rule as the price key. Antigravity writes `"company": "google"` on every token line so
+  third-party Claude or GPT models run inside `agy` still price their API USD from the model
+  vendor's price list while booking their subscription share strictly to Google (never entering a
+  Claude Code or Codex period, and never entering Anthropic burn replay or rates). A Claude record
+  (`company == Anthropic`) belongs to the account named by the history's live and switch events, or
+  else by the usage readings, as the paragraph "The account of a record" says. An OpenAI, Ollama or
+  Google record belongs to its company and to its provider subscription, never to a Claude account,
+  whichever account was live. Its subscription value comes from that subscription's own window:
+  OpenAI's `weekly_all` week, Ollama's `monthly_credits` month, Google's Gemini week. The OpenAI
+  subscription of a record is the `to` of the newest `providerSwitch` at or before it on its host,
+  before the host's first switch that event's `from`, and on a host with no switch the only stored
+  OpenAI subscription when there is exactly one; when several or none are stored, the subscription
+  cannot be named and the value says so. Google resolves to the single stored Google subscription,
+  or when several are stored, to the unambiguous account named by nearby Google readings (otherwise
+  `NoAccount`). Ollama has one subscription, its credit balance. A provider record's subscription
+  value comes from its own window; a record with no price or no window reading has none, with the
+  reason, never 0. Only a record with four zero token counts has the known subscription value 0.
+  Auto-burn's work in API dollars (the rhythm, the rates and the cost of a switch, §2.3) counts
+  Anthropic records only; so does the Forecast (Google's full-week rate counts Google-company
+  Gemini records).
 - **Paid periods and `money::split` (R2, R3).** Every weekly window (Claude's and OpenAI's
   `weekly_all`, Google's Gemini week) is booked to the calendar week of its midpoint; every monthly
   window (Ollama's `monthly_credits`, starting one calendar month before its reset) is booked to the
@@ -2392,8 +2429,9 @@ still read only the live account.
   longer blocks the other records of its period from receiving their subscription value. A record of
   another company never enters a Claude account's period. The Sessions area and the pop-up read the
   same valuer, so their subscription values follow this rule too.
-- No record belongs to Google: seatswap has none of the work `agy` does (§7.9); Google's Used money
-  appears in Projects as a `notRecorded` line outside the tree.
+- Antigravity token records carry `"company": "google"` and distribute Google's Used money across
+  their projects like any other company; a Google week with usage and no priced records appears in
+  Projects as a `noRecord` line outside the tree.
 - A provider subscription without a price has no subscription value while its API value stays; a
   record whose period has no reading or whose account's records in that period have no priced API
   value has no subscription value with the reason (`NoWeekReading`, `NoMonthReading`,
@@ -2595,7 +2633,14 @@ apply to the past too, because the history stores the repository's identity, not
   flash-agents' state (`$FLASH_DATA_DIR`, else `%LOCALAPPDATA%\flash-agents` on Windows, `~/Library/Application Support/flash-agents` on macOS, `$XDG_STATE_HOME/flash-agents` or `~/.local/state/flash-agents` elsewhere (flash-agents' own rule, its `durableBaseDir`): the report
   that links a short job id to its flash task); and Codex's rollout files under the Codex folder
   (`$CODEX_HOME` or `~/.codex`: session id, model, token totals, event times) and its
-  `session_index.jsonl` beside them (only each thread's `id`, `thread_name` and `updated_at`). None of these files is
+  `session_index.jsonl` beside them (only each thread's `id`, `thread_name` and `updated_at`); and
+  Antigravity (`agy` / `agy acp`) stores (`~/.gemini/antigravity-cli`,
+  `~/.local/share/botrave-agy/antigravity-cli`, and any live `--gemini-dir <dir>`): per-step
+  `PLANNER_RESPONSE` token counts, models, tool-call names, timestamps, `annotations/<id>.pbtxt`
+  titles, and subagent message routing metadata (never prompt, response content, or thinking text).
+  On Linux `/proc/<pid>/stat`, `/proc/<pid>/status` (`NSpid`), `/proc/<pid>/cmdline`,
+  `/proc/<pid>/cwd`, and `/proc/<pid>/fd` links are read to track sandboxed `bwrap`, headless/ACP
+  Claude, and open conversation files; `/proc/<pid>/environ` is never read. None of these files is
   written or created. A Claude Code session's title (the one VS Code and `/resume` show: the
   `customTitle` of its transcript's last `custom-title` line, the name the user gave it with
   `/rename`, else the `aiTitle` of its last `ai-title` line; a rename shows within a pass) is stored in its session records and the live report, so

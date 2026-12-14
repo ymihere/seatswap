@@ -2706,15 +2706,6 @@ fn write_token_lines<T: Clone + PartialEq>(
     }
 }
 
-/// The rows of this host from the session files, with the project look-up the
-/// thread caches and what [`prepare_rows_context`] built.
-///
-/// The Harness rows come first: their token lines are written after the rows,
-/// so a running Claude Code row counts its linked workers' growth of this pass
-/// from them, with `unwritten` (the transcript lines this pass could not
-/// write), beside the records the history holds; `running` puts its workers
-/// under it without adding their tokens again. Without records the rows count
-/// their transcripts ([`live_sessions::RowTokens::Transcripts`]).
 /// Synthesize running [`SessionFile`] entries for live headless / ACP Claude
 /// Code processes whose `session_id` is not already listed in `running`.
 /// Returns the synthesized session ids so first-pass start times can be
@@ -2805,6 +2796,15 @@ fn find_session_transcript(
     None
 }
 
+/// The rows of this host from the session files, with the project look-up the
+/// thread caches and what [`prepare_rows_context`] built.
+///
+/// The Harness rows come first: their token lines are written after the rows,
+/// so a running Claude Code row counts its linked workers' growth of this pass
+/// from them, with `unwritten` (the transcript lines this pass could not
+/// write), beside the records the history holds; `running` puts its workers
+/// under it without adding their tokens again. Without records the rows count
+/// their transcripts ([`live_sessions::RowTokens::Transcripts`]).
 #[allow(clippy::too_many_arguments)]
 fn live_rows(
     files: &[SessionFile],

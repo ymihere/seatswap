@@ -6,6 +6,31 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Antigravity (`agy` and `agy acp`) sessions and subagents:** the Sessions area now lists live
+  Antigravity sessions (across `~/.gemini/antigravity-cli`,
+  `~/.local/share/botrave-agy/antigravity-cli`, and any live `--gemini-dir`), including nested
+  subagents, `.pbtxt` titles, live `cwd` resolution, `Waiting` notifications on `ask_question`, and
+  exited-process `Idle` detection on Linux.
+- **Google token recording and valuation:** Antigravity's per-step tokens are recorded into history
+  as 5-minute `TokenRecord` lines carrying `"company": "google"`, priced via `models.dev`'s `"google"`
+  provider (with effort-suffix fallback `-none|-low|-medium|-high|-xhigh|-max`) and valued against
+  Google's Gemini week in Sessions and Statistics without leaking third-party models run inside `agy`
+  into Claude Code or Codex subscriptions or Anthropic burn replay.
+- **Namespaced (`bwrap --unshare-pid`) and headless/ACP Claude Code sessions:** on Linux, seatswap
+  now resolves PID-namespaced Claude session files via `/proc/<pid>/status` (`NSpid`) + start time
+  and tracks persistent headless/ACP `claude` processes (`--session-id` / `--resume`, excluding
+  `--no-session-persistence`) across turns until the process exits.
+
+### Changed
+
+- **Statistics for Google (`GO`):** Google's work is now recorded (`work_recorded = true`):
+  Subscriptions shows `GO`'s API value and `× paid`, Projects attributes priced Antigravity work to
+  its projects, and Google weeks with usage but no priced records appear outside the tree as
+  `noRecord` instead of `notRecorded`.
+
+
 ## [1.8.0] - 2026-12-13
 
 ### Changed
