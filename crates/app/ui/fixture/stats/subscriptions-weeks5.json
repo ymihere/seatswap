@@ -655,16 +655,16 @@
         "extra": 0.0
       },
       "api": {
-        "api": 0.0,
+        "api": 15.419999999999998,
         "apiCurrency": "EUR",
         "apiMissing": null,
         "apiPartial": false,
-        "subscription": 0.0,
+        "subscription": 3.2985,
         "currency": "EUR",
         "subscriptionMissing": null,
         "subscriptionPartial": false
       },
-      "timesPaid": 0.0,
+      "timesPaid": 1.0128846445353947,
       "grid": [
         "none",
         "none",
@@ -789,16 +789,16 @@
       "extra": 19.93846153846154
     },
     "api": {
-      "api": 641.7699999999999,
+      "api": 657.1899999999999,
       "apiCurrency": "EUR",
       "apiMissing": null,
       "apiPartial": false,
-      "subscription": 280.26153846153846,
+      "subscription": 283.5600384615385,
       "currency": "EUR",
       "subscriptionMissing": "no account was in use at that time",
       "subscriptionPartial": true
     },
-    "timesPaid": 1.57596370168741
+    "timesPaid": 1.6138298535487
   },
   "notes": {
     "currency": "EUR",

@@ -10,7 +10,7 @@ use crate::api::LimitKind;
 use crate::history::{
     AccountRef, HistoryDir, HistoryError, Hosted, Hosts, Range, Record, Sample, TokenRecord,
 };
-use crate::money::{api_usd, is_plan_model, Prices};
+use crate::money::{api_usd, is_plan_model, Company, Prices};
 use crate::transcripts::hour_start;
 
 use super::plan::{play, AccountState, Inputs, PlanError, Policy, SessionState, Walk, Work};
@@ -216,7 +216,7 @@ fn recorded_hours(tokens: &[Hosted<TokenRecord>], prices: &Prices) -> BTreeMap<D
     let mut hours: BTreeMap<DateTime<Utc>, f64> = BTreeMap::new();
     for hosted in tokens {
         let record = &hosted.record;
-        if !is_plan_model(&record.model) {
+        if record.company() != Company::Anthropic || !is_plan_model(&record.model) {
             continue;
         }
         let Some(usd) = api_usd(record, prices) else {
@@ -711,5 +711,39 @@ mod tests {
             replay(&history, &range, &rates, &[], Policy::Lazy, &prices()).expect("the replay");
 
         assert_eq!(after, before);
+    }
+
+    /// A Claude model run inside Antigravity (`company: Some(Company::Google)`)
+    /// uses no Claude account and must not enter Anthropic burn replay.
+    #[test]
+    fn replay_leaves_out_claude_model_run_under_google() {
+        let (_dir, history, rates, range) = setup();
+        let before =
+            replay(&history, &range, &rates, &[], Policy::Lazy, &prices()).expect("the replay");
+
+        history
+            .append(&TokenRecord {
+                t: range.from + Duration::hours(3),
+                minutes: 5,
+                session: "5d2f8a1c-3e7b-4c9d-a0f6-8b1e4d7c2a95".to_string(),
+                cwd: "/home/sam/projects/ledger".to_string(),
+                project: ProjectKey::Repo("github.com/sam/ledger".to_string()),
+                model: "claude-opus-5-5".to_string(),
+                input: 40_000_000,
+                out: 2_000_000,
+                cw: 0,
+                cr: 0,
+                answers: 12,
+                agent_answers: 0,
+                company: Some(crate::money::Company::Google),
+            })
+            .expect("write the google-hosted claude record");
+        let after =
+            replay(&history, &range, &rates, &[], Policy::Lazy, &prices()).expect("the replay");
+
+        assert_eq!(
+            after, before,
+            "agy claude work must not affect Anthropic replay"
+        );
     }
 }

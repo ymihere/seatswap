@@ -7,18 +7,18 @@
       "key": null,
       "orgAccounts": [],
       "tokens": {
-        "input": 3575000,
-        "out": 20300000,
+        "input": 3925000,
+        "out": 21500000,
         "cw": 2860000,
-        "cr": 37300000
+        "cr": 38900000
       },
-      "share": 66.27140564376647,
+      "share": 67.06279766886288,
       "values": {
-        "api": 425.31,
+        "api": 440.72999999999996,
         "apiCurrency": "EUR",
         "apiMissing": null,
         "apiPartial": false,
-        "subscription": 175.0107432060268,
+        "subscription": 178.3092432060268,
         "currency": "EUR",
         "subscriptionMissing": null,
         "subscriptionPartial": false
@@ -26,18 +26,22 @@
       "bySubscription": [
         [
           "7c1e4b2a9d3f4e6ab8c52f0a1d7e9b34",
-          75.32153017798782
+          72.68622512649469
         ],
         [
           "2b7d9c1e5a4f4c3b9e8d7f6a5b4c3d2e",
-          21.518421856998422
+          20.76554806797813
+        ],
+        [
+          "sam@mail.example",
+          3.4987407256143217
         ],
         [
           null,
-          3.1600479650137547
+          3.049486079912872
         ]
       ],
-      "sessions": 8
+      "sessions": 9
     },
     {
       "kind": "project",
@@ -49,18 +53,18 @@
       },
       "orgAccounts": [],
       "tokens": {
-        "input": 3575000,
-        "out": 20300000,
+        "input": 3925000,
+        "out": 21500000,
         "cw": 2860000,
-        "cr": 37300000
+        "cr": 38900000
       },
-      "share": 66.27140564376647,
+      "share": 67.06279766886288,
       "values": {
-        "api": 425.31,
+        "api": 440.72999999999996,
         "apiCurrency": "EUR",
         "apiMissing": null,
         "apiPartial": false,
-        "subscription": 175.0107432060268,
+        "subscription": 178.3092432060268,
         "currency": "EUR",
         "subscriptionMissing": null,
         "subscriptionPartial": false
@@ -68,18 +72,22 @@
       "bySubscription": [
         [
           "7c1e4b2a9d3f4e6ab8c52f0a1d7e9b34",
-          75.32153017798782
+          72.68622512649469
         ],
         [
           "2b7d9c1e5a4f4c3b9e8d7f6a5b4c3d2e",
-          21.518421856998422
+          20.76554806797813
+        ],
+        [
+          "sam@mail.example",
+          3.4987407256143217
         ],
         [
           null,
-          3.1600479650137547
+          3.049486079912872
         ]
       ],
-      "sessions": 8
+      "sessions": 9
     },
     {
       "kind": "folder",
@@ -88,18 +96,18 @@
       "key": null,
       "orgAccounts": [],
       "tokens": {
-        "input": 1725000,
-        "out": 9900000,
+        "input": 2075000,
+        "out": 11100000,
         "cw": 1380000,
-        "cr": 17700000
+        "cr": 19300000
       },
-      "share": 32.82172741013136,
+      "share": 34.39796710236005,
       "values": {
-        "api": 210.64,
+        "api": 226.05999999999997,
         "apiCurrency": "EUR",
         "apiMissing": null,
         "apiPartial": false,
-        "subscription": 105.34871537302479,
+        "subscription": 108.64721537302478,
         "currency": "EUR",
         "subscriptionMissing": null,
         "subscriptionPartial": false
@@ -107,14 +115,18 @@
       "bySubscription": [
         [
           "7c1e4b2a9d3f4e6ab8c52f0a1d7e9b34",
-          93.61944549943031
+          87.2334778377422
+        ],
+        [
+          "sam@mail.example",
+          6.821197912058745
         ],
         [
           null,
-          6.380554500569692
+          5.945324250199063
         ]
       ],
-      "sessions": 4
+      "sessions": 5
     },
     {
       "kind": "folder",
@@ -128,7 +140,7 @@
         "cw": 600000,
         "cr": 8000000
       },
-      "share": 18.986552814871374,
+      "share": 18.541061184741096,
       "values": {
         "api": 121.85,
         "apiCurrency": "EUR",
@@ -163,7 +175,7 @@
         "cw": 600000,
         "cr": 8000000
       },
-      "share": 9.551708556024746,
+      "share": 9.327591716246443,
       "values": {
         "api": 61.3,
         "apiCurrency": "EUR",
@@ -194,7 +206,7 @@
         "cw": 280000,
         "cr": 3600000
       },
-      "share": 4.911416862738989,
+      "share": 4.796177665515301,
       "values": {
         "api": 31.52,
         "apiCurrency": "EUR",
@@ -227,7 +239,7 @@
         "cw": 780000,
         "cr": 10500000
       },
-      "share": 16.812876887358403,
+      "share": 16.41838737655777,
       "values": {
         "api": 107.89999999999999,
         "apiCurrency": "EUR",
@@ -261,7 +273,7 @@
         "cw": 780000,
         "cr": 10500000
       },
-      "share": 16.812876887358403,
+      "share": 16.41838737655777,
       "values": {
         "api": 107.89999999999999,
         "apiCurrency": "EUR",
@@ -292,7 +304,7 @@
         "cw": 1160000,
         "cr": 12100000
       },
-      "share": 14.99914299515403,
+      "share": 14.647210091449963,
       "values": {
         "api": 96.26,
         "apiCurrency": "EUR",
@@ -334,7 +346,7 @@
         "cw": 1160000,
         "cr": 12100000
       },
-      "share": 14.99914299515403,
+      "share": 14.647210091449963,
       "values": {
         "api": 96.26,
         "apiCurrency": "EUR",
@@ -373,7 +385,7 @@
         "cw": 1160000,
         "cr": 12100000
       },
-      "share": 14.99914299515403,
+      "share": 14.647210091449963,
       "values": {
         "api": 96.26,
         "apiCurrency": "EUR",
@@ -412,7 +424,7 @@
         "cw": 240000,
         "cr": 0
       },
-      "share": 1.9165744737211154,
+      "share": 1.8716048631293847,
       "values": {
         "api": 12.3,
         "apiCurrency": "EUR",
@@ -446,7 +458,7 @@
         "cw": 240000,
         "cr": 0
       },
-      "share": 1.9165744737211154,
+      "share": 1.8716048631293847,
       "values": {
         "api": 12.3,
         "apiCurrency": "EUR",
@@ -488,7 +500,7 @@
         0.0,
         0.0,
         0.0,
-        0.0
+        3.2985
       ],
       [
         0.0,
@@ -517,11 +529,11 @@
     ],
     "rowTotals": [
       {
-        "api": 411.87,
+        "api": 427.28999999999996,
         "apiCurrency": "EUR",
         "apiMissing": null,
         "apiPartial": false,
-        "subscription": 175.0107432060268,
+        "subscription": 178.3092432060268,
         "currency": "EUR",
         "subscriptionMissing": null,
         "subscriptionPartial": false
@@ -609,22 +621,22 @@
         "subscriptionPartial": false
       },
       {
-        "api": 0.0,
+        "api": 15.419999999999998,
         "apiCurrency": "EUR",
         "apiMissing": null,
         "apiPartial": false,
-        "subscription": 0.0,
+        "subscription": 3.2985,
         "currency": "EUR",
         "subscriptionMissing": null,
         "subscriptionPartial": false
       }
     ],
     "total": {
-      "api": 628.3299999999999,
+      "api": 643.7499999999999,
       "apiCurrency": "EUR",
       "apiMissing": null,
       "apiPartial": false,
-      "subscription": 280.2615384615385,
+      "subscription": 283.5600384615385,
       "currency": "EUR",
       "subscriptionMissing": null,
       "subscriptionPartial": false
@@ -635,19 +647,19 @@
     ]
   },
   "total": {
-    "tokensOut": 32200002,
+    "tokensOut": 33400002,
     "used": 290.0315,
     "api": {
-      "api": 641.7699999999999,
+      "api": 657.1899999999999,
       "apiCurrency": "EUR",
       "apiMissing": null,
       "apiPartial": false,
-      "subscription": 280.26153846153846,
+      "subscription": 283.5600384615385,
       "currency": "EUR",
       "subscriptionMissing": "no account was in use at that time",
       "subscriptionPartial": true
     },
-    "sessions": 19
+    "sessions": 20
   },
   "outside": [
     {
@@ -658,7 +670,7 @@
     {
       "kind": "noRecord",
       "subscription": "sam@mail.example",
-      "money": 6.85073076923077
+      "money": 3.5522307692307695
     }
   ],
   "notes": {

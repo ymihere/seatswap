@@ -7,18 +7,18 @@
     "detail": {
       "name": "atlas",
       "tokens": {
-        "input": 3575000,
-        "out": 20300000,
+        "input": 3925000,
+        "out": 21500000,
         "cw": 2860000,
-        "cr": 37300000
+        "cr": 38900000
       },
-      "agentShare": 32.69230769230769,
+      "agentShare": 32.73809523809524,
       "values": {
-        "api": 425.31,
+        "api": 440.72999999999996,
         "apiCurrency": "EUR",
         "apiMissing": null,
         "apiPartial": false,
-        "subscription": 175.0107432060268,
+        "subscription": 178.3092432060268,
         "currency": "EUR",
         "subscriptionMissing": null,
         "subscriptionPartial": false
@@ -26,15 +26,19 @@
       "bySubscription": [
         [
           "7c1e4b2a9d3f4e6ab8c52f0a1d7e9b34",
-          75.32153017798782
+          72.68622512649469
         ],
         [
           "2b7d9c1e5a4f4c3b9e8d7f6a5b4c3d2e",
-          21.518421856998422
+          20.76554806797813
+        ],
+        [
+          "sam@mail.example",
+          3.4987407256143217
         ],
         [
           null,
-          3.1600479650137547
+          3.049486079912872
         ]
       ],
       "bySubscriptionMoney": [
@@ -47,12 +51,16 @@
           29.07692307692308
         ],
         [
+          "sam@mail.example",
+          3.2985
+        ],
+        [
           null,
           null
         ]
       ],
-      "share": 66.27140564376647,
-      "sessions": 8,
+      "share": 67.06279766886288,
+      "sessions": 9,
       "largest": [
         {
           "label": "atlas-s1",
@@ -158,13 +166,13 @@
       "folders": [
         [
           "engine",
-          9900000,
+          11100000,
           {
-            "api": 210.64,
+            "api": 226.05999999999997,
             "apiCurrency": "EUR",
             "apiMissing": null,
             "apiPartial": false,
-            "subscription": 105.34871537302479,
+            "subscription": 108.64721537302478,
             "currency": "EUR",
             "subscriptionMissing": null,
             "subscriptionPartial": false
@@ -237,7 +245,7 @@
           60.1773582772848
         ]
       ],
-      "share": 16.812876887358403,
+      "share": 16.41838737655777,
       "sessions": 4,
       "largest": [
         {
@@ -396,7 +404,7 @@
           2.123076923076923
         ]
       ],
-      "share": 14.99914299515403,
+      "share": 14.647210091449963,
       "sessions": 4,
       "largest": [
         {
@@ -554,7 +562,7 @@
           17.0
         ]
       ],
-      "share": 1.9165744737211154,
+      "share": 1.8716048631293847,
       "sessions": 3,
       "largest": [
         {

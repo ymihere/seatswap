@@ -49,7 +49,7 @@ pub struct SubscriptionRow {
     /// e.g. `"Max 5x until 2 Dec"` when a plan changed inside the range.
     pub plan_note: Option<String>,
     pub money: Option<Split>,
-    /// `None` when the company's work is not recorded (Google).
+    /// `None` when the company's work is not recorded.
     pub api: Option<Values>,
     pub times_paid: Option<f64>,
     /// One entry per week in [`SubscriptionsPage::weeks`].

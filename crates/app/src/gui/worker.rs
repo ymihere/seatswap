@@ -548,18 +548,38 @@ pub(crate) fn spawn(
     let providers_client = providers.as_ref().map(ProvidersHandle::client);
 
     let sessions = match settings.as_ref().filter(|settings| settings.read_sessions) {
-        Some(settings) => Some(sessions_rt::spawn(
-            app.clone(),
-            claude.clone(),
-            history.clone(),
-            seatswap_core::harness::HarnessPaths::resolve()
-                .map_err(|error| format!("the Harness folders cannot be found: {error}")),
-            seatswap_core::paths::CodexPaths::resolve(settings.codex_home.as_deref())
-                .map_err(|error| format!("the Codex folder cannot be found: {error}")),
-            lookup.as_ref().map(LookupHandle::client),
-            ui,
-            engine_tx.clone(),
-        )?),
+        Some(settings) => {
+            let agy = match (
+                seatswap_core::paths::AgyPaths::resolve(),
+                seatswap_core::paths::AgyPaths::botrave_resolve(),
+            ) {
+                (Ok(main), Ok(botrave)) => {
+                    let mut seeds = vec![main];
+                    if !seeds.contains(&botrave) {
+                        seeds.push(botrave);
+                    }
+                    Ok(seeds)
+                }
+                (Ok(main), Err(_)) => Ok(vec![main]),
+                (Err(_), Ok(botrave)) => Ok(vec![botrave]),
+                (Err(error), Err(_)) => {
+                    Err(format!("the Antigravity folders cannot be found: {error}"))
+                }
+            };
+            Some(sessions_rt::spawn(
+                app.clone(),
+                claude.clone(),
+                history.clone(),
+                seatswap_core::harness::HarnessPaths::resolve()
+                    .map_err(|error| format!("the Harness folders cannot be found: {error}")),
+                seatswap_core::paths::CodexPaths::resolve(settings.codex_home.as_deref())
+                    .map_err(|error| format!("the Codex folder cannot be found: {error}")),
+                agy,
+                lookup.as_ref().map(LookupHandle::client),
+                ui,
+                engine_tx.clone(),
+            )?)
+        }
         None => None,
     };
     let lookup_client = lookup.as_ref().map(LookupHandle::client);

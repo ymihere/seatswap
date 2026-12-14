@@ -500,6 +500,35 @@ function fixtureSessionRows() {
       "DeepSeek Harness"
     ),
   ];
+  // An Antigravity (`agy`) session with one running and one finished subagent.
+  const agyAgents = [
+    fixtureAgent(
+      "atlas-ag",
+      "sub-1",
+      null,
+      "research",
+      "check token bucket boundaries",
+      "gemini-3.5-pro-high",
+      true,
+      isoIn(-7 * 60000),
+      null,
+      0.25,
+      "Antigravity"
+    ),
+    fixtureAgent(
+      "atlas-ag",
+      "sub-2",
+      null,
+      "research",
+      "read the annotation titles",
+      "gemini-3.5-pro-high",
+      false,
+      isoIn(-18 * 60000),
+      isoIn(-9 * 60000),
+      0.15,
+      "Antigravity"
+    ),
+  ];
 
   const make = (name, project, host, status, model, since, million, lastHour, running, done, agents, options = {}) => ({
     session: name,
@@ -583,6 +612,10 @@ function fixtureSessionRows() {
     make("dsh-b7", "atlas", "atlas", "busy", DEEPSEEK_MODEL, isoIn(-11 * 60000), 0.7, 0.6, 2, 1, harnessAgents, {
       provider: "DeepSeek Harness",
       title: "Atlas link test",
+    }),
+    make("atlas-ag", "atlas", "atlas", "busy", "gemini-3.5-pro-high", isoIn(-14 * 60000), 1.4, 0.7, 1, 1, agyAgents, {
+      provider: "Antigravity",
+      title: "Audit the Antigravity reader",
     }),
     make("notes-62", "notes", "atlas", "busy", "claude-fable-5-2", isoIn(-20 * 1000), 1.8, 0.5, 3, 0, flashAgents, {
       title: "Patch the release notes",

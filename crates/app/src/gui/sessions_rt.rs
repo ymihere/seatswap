@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 
+use seatswap_core::agy_sessions::{self, AgyCwdHints, AgySession};
 use seatswap_core::codex_sessions::{self, CodexSession};
 use seatswap_core::feed;
 use seatswap_core::harness::{self, HarnessPaths, HarnessSession};
@@ -24,13 +25,16 @@ use seatswap_core::history::{EventKind, HistoryDir, Range, Recorder, SessionReco
 use seatswap_core::live_sessions::{
     self, LiveSession, LiveStatus, OtherHost, RecordedTokens, Rows,
 };
-use seatswap_core::money::{is_plan_model, Fx, Prices, Valuer};
-use seatswap_core::paths::{AppPaths, ClaudePaths, CodexPaths};
+use seatswap_core::money::{is_plan_model, Company, Fx, Prices, Valuer};
+use seatswap_core::paths::{AgyPaths, AppPaths, ClaudePaths, CodexPaths};
 use seatswap_core::project::{self, ProjectKey};
 use seatswap_core::projects;
+use seatswap_core::providers::google;
 use seatswap_core::sessions::{self, Liveness, SessionFile, SessionStatus, SystemProbe};
 use seatswap_core::store::{self, Settings};
-use seatswap_core::transcripts::{self, HarnessRecorded, RecordedSession, ScanState, SessionSeen};
+use seatswap_core::transcripts::{
+    self, AgyRecorded, HarnessRecorded, RecordedSession, ScanState, SessionSeen,
+};
 use seatswap_core::watcher::{watch_folder, FolderWatch, WatchError};
 
 use super::lookup_rt::LookupClient;
@@ -294,6 +298,10 @@ pub(crate) struct SessionMemory {
     codex_paths: Option<CodexPaths>,
     /// Why Codex's home cannot be found, said in the view's warnings.
     codex_error: Option<String>,
+    /// Seed Antigravity (`agy`) stores; empty in tests unless a test sets them.
+    agy_seeds: Vec<AgyPaths>,
+    /// Why Antigravity's seed folders cannot be found, said in the view's warnings.
+    agy_error: Option<String>,
     /// The rows of the last pass, which the view is built from.
     rows: Option<Rows>,
     /// Each running session's answers with thinking since the user's last turn.
@@ -359,6 +367,8 @@ impl SessionMemory {
             job_reports: harness::JobReports::default(),
             codex_paths: None,
             codex_error: None,
+            agy_seeds: Vec::new(),
+            agy_error: None,
             rows: None,
             thinking: BTreeMap::new(),
             unavailable: None,
@@ -781,6 +791,7 @@ pub(crate) fn spawn(
     history: Result<HistoryDir, String>,
     harness: Result<HarnessPaths, String>,
     codex: Result<CodexPaths, String>,
+    agy: Result<Vec<AgyPaths>, String>,
     lookup: Option<LookupClient>,
     ui: Sender<UiEvent>,
     engine: Sender<EngineCommand>,
@@ -803,6 +814,7 @@ pub(crate) fn spawn(
                 history,
                 harness,
                 codex,
+                agy,
                 lookup,
                 ui,
                 engine,
@@ -829,6 +841,7 @@ fn run(
     history: Result<HistoryDir, String>,
     harness: Result<HarnessPaths, String>,
     codex: Result<CodexPaths, String>,
+    agy: Result<Vec<AgyPaths>, String>,
     lookup: Option<LookupClient>,
     ui: Sender<UiEvent>,
     engine: Sender<EngineCommand>,
@@ -851,6 +864,10 @@ fn run(
     match codex {
         Ok(paths) => memory.codex_paths = Some(paths),
         Err(error) => memory.codex_error = Some(error),
+    }
+    match agy {
+        Ok(paths) => memory.agy_seeds = paths,
+        Err(error) => memory.agy_error = Some(error),
     }
     memory.ui = Some(ui.clone());
     // A model without a price is asked for through the look-up thread, which
@@ -1174,7 +1191,7 @@ fn want_missing_prices(memory: &mut SessionMemory, rows: &[LiveSession], now: Da
         }
         models
             .into_iter()
-            .filter(|model| is_plan_model(model))
+            .filter(|model| is_plan_model(model) || Company::of_model(model) == Company::Google)
             .filter(|model| prices.of_model(model, now).is_none())
             .collect()
     };
@@ -1230,6 +1247,87 @@ fn one_pass(
     outcome
 }
 
+type CachedIoResult<T> = Result<T, (std::io::ErrorKind, String)>;
+
+/// Per-pass memoizing wrapper around a [`harness::ProcSource`] so `pids`,
+/// `cmdline`, `cwd`, `parent`, and `open_files` are each read from `/proc` at
+/// most once per pass across headless Claude discovery, Antigravity store/holder
+/// lookup, and Harness/Codex process links.
+struct CachedProcs<'a> {
+    inner: &'a dyn harness::ProcSource,
+    pids: RefCell<Option<CachedIoResult<Vec<u32>>>>,
+    open_files: RefCell<HashMap<u32, CachedIoResult<Vec<PathBuf>>>>,
+    parents: RefCell<HashMap<u32, Option<u32>>>,
+    cmdlines: RefCell<HashMap<u32, Option<Vec<String>>>>,
+    cwds: RefCell<HashMap<u32, Option<PathBuf>>>,
+}
+
+impl<'a> CachedProcs<'a> {
+    fn new(inner: &'a dyn harness::ProcSource) -> CachedProcs<'a> {
+        CachedProcs {
+            inner,
+            pids: RefCell::new(None),
+            open_files: RefCell::new(HashMap::new()),
+            parents: RefCell::new(HashMap::new()),
+            cmdlines: RefCell::new(HashMap::new()),
+            cwds: RefCell::new(HashMap::new()),
+        }
+    }
+}
+
+impl harness::ProcSource for CachedProcs<'_> {
+    fn pids(&self) -> std::io::Result<Vec<u32>> {
+        let mut slot = self.pids.borrow_mut();
+        let entry = slot.get_or_insert_with(|| {
+            self.inner
+                .pids()
+                .map_err(|err| (err.kind(), err.to_string()))
+        });
+        match entry {
+            Ok(pids) => Ok(pids.clone()),
+            Err((kind, msg)) => Err(std::io::Error::new(*kind, msg.clone())),
+        }
+    }
+
+    fn open_files(&self, pid: u32) -> std::io::Result<Vec<PathBuf>> {
+        let mut cache = self.open_files.borrow_mut();
+        let entry = cache.entry(pid).or_insert_with(|| {
+            self.inner
+                .open_files(pid)
+                .map_err(|err| (err.kind(), err.to_string()))
+        });
+        match entry {
+            Ok(files) => Ok(files.clone()),
+            Err((kind, msg)) => Err(std::io::Error::new(*kind, msg.clone())),
+        }
+    }
+
+    fn parent(&self, pid: u32) -> Option<u32> {
+        let mut cache = self.parents.borrow_mut();
+        *cache.entry(pid).or_insert_with(|| self.inner.parent(pid))
+    }
+
+    fn cmdline(&self, pid: u32) -> Option<Vec<String>> {
+        let mut cache = self.cmdlines.borrow_mut();
+        cache
+            .entry(pid)
+            .or_insert_with(|| self.inner.cmdline(pid))
+            .clone()
+    }
+
+    fn cwd(&self, pid: u32) -> Option<PathBuf> {
+        let mut cache = self.cwds.borrow_mut();
+        cache
+            .entry(pid)
+            .or_insert_with(|| self.inner.cwd(pid))
+            .clone()
+    }
+
+    fn has_proc_table(&self) -> bool {
+        self.inner.has_proc_table()
+    }
+}
+
 /// One pass: running sessions, transcripts, tokens, session records, waits.
 /// The thread calls it with [`SystemProbe`]; the tests call it with a fake probe.
 #[allow(clippy::too_many_arguments)]
@@ -1244,6 +1342,8 @@ pub(crate) fn run_pass(
     now: DateTime<Utc>,
     state_error: Option<&str>,
 ) -> PassOutcome {
+    let cached_procs = CachedProcs::new(procs);
+    let procs: &dyn harness::ProcSource = &cached_procs;
     let mut summary = SessionsSummary {
         running: 0,
         busy: 0,
@@ -1253,7 +1353,7 @@ pub(crate) fn run_pass(
         unavailable: None,
         warning: state_error.map(str::to_string),
     };
-    let running = match sessions::running(claude, probe) {
+    let mut running = match sessions::running(claude, probe) {
         Ok(running) => running,
         Err(error) => {
             add_unavailable(
@@ -1262,6 +1362,11 @@ pub(crate) fn run_pass(
             );
             return pass_without_running(app, recorder, memory, now, summary);
         }
+    };
+    let synthesized_ids = if procs.has_proc_table() {
+        synthesize_headless_claude(&mut running.sessions, claude, procs, state, now)
+    } else {
+        HashSet::new()
     };
 
     summary.running = match count_u32(running.sessions.len(), "the running session count") {
@@ -1469,6 +1574,21 @@ pub(crate) fn run_pass(
             }
         }
     }
+    // If a synthesized headless Claude session had no process cwd or transcript
+    // start time on its first pass, pick up what the transcript scan just saw.
+    for session in &mut running.sessions {
+        if let Some(seen) = state.sessions.get(&session.session_id) {
+            if session.cwd.is_empty() && !seen.cwd.is_empty() {
+                session.cwd = seen.cwd.clone();
+            }
+            if synthesized_ids.contains(&session.session_id) {
+                let first_ms = seen.first.timestamp_millis();
+                if first_ms < session.started_at {
+                    session.started_at = first_ms;
+                }
+            }
+        }
+    }
 
     let running_ids: BTreeSet<String> = running
         .sessions
@@ -1654,17 +1774,41 @@ pub(crate) fn run_pass(
             ),
         };
 
-    // One walk of the process table serves both stores: the Harness locks and
-    // owners, and the files a process holds open. A Codex session needs it only
-    // when its last event is old enough that a holder is what makes it running.
+    // Discover Antigravity (`agy` / `agy acp`) stores from seeds plus any live
+    // `--gemini-dir` flags before the single process walk below.
+    if let Some(error) = &memory.agy_error {
+        add_warning(&mut summary, error.clone());
+    }
+    let agy_stores = if procs.has_proc_table() {
+        AgyPaths::discover_stores(&memory.agy_seeds, procs)
+    } else {
+        memory.agy_seeds.clone()
+    };
+    let agy_walk = agy_stores.iter().any(|store| {
+        std::fs::read_dir(store.brain_dir())
+            .ok()
+            .and_then(|mut entries| entries.next())
+            .is_some()
+    });
+
+    // One memoized walk of the process table serves Harness, Codex, and
+    // Antigravity: Harness locks and owners (only when Harness or Codex asked,
+    // so unreadable other-user fds never warn when only Antigravity runs), open
+    // files, and Antigravity holder cwds.
     let codex_walk = live_sessions::codex_needs_process_walk(&codex_sessions, now);
     let mut harness_locks = BTreeSet::new();
     let mut codex_open_files = BTreeSet::new();
+    let mut agy_holder_cwds = BTreeMap::new();
     if harness_walk || codex_walk {
         let claude_pids: BTreeMap<u32, String> = running
             .sessions
             .iter()
-            .map(|session| (session.pid, session.session_id.clone()))
+            .map(|session| {
+                (
+                    session.host_pid.unwrap_or(session.pid),
+                    session.session_id.clone(),
+                )
+            })
             .collect();
         // Without a Harness store only the open files are collected; Codex
         // still needs them.
@@ -1686,6 +1830,44 @@ pub(crate) fn run_pass(
         }
         codex_open_files = found.files;
     }
+    if agy_walk && procs.has_proc_table() {
+        agy_holder_cwds = agy_sessions::holder_cwds_from_procs(procs);
+        for path in agy_holder_cwds.keys() {
+            codex_open_files.insert(path.clone());
+        }
+    }
+
+    let agy_sessions = if agy_stores.is_empty() {
+        Vec::new()
+    } else {
+        let statusline_cwds = google::session_cwds(app);
+        let recorded_cwds: BTreeMap<String, String> = state
+            .agy_recorded
+            .iter()
+            .filter_map(|(id, rec)| rec.cwd.as_ref().map(|cwd| (id.clone(), cwd.clone())))
+            .collect();
+        let hints = AgyCwdHints {
+            holder_cwds: &agy_holder_cwds,
+            recorded_cwds: &recorded_cwds,
+            statusline_cwds: &statusline_cwds,
+            open_files: &codex_open_files,
+        };
+        let read = agy_sessions::sessions(&agy_stores, since, now, &hints);
+        for warning in &read.warnings {
+            add_warning(&mut summary, warning.clone());
+        }
+        if agy_stores.iter().any(|store| store.brain_dir().exists()) {
+            let read_ids: BTreeSet<String> = read
+                .sessions
+                .iter()
+                .map(|session| session.id.clone())
+                .collect();
+            state.prune_agy_recorded(&agy_stores, &read_ids);
+        }
+        read.sessions
+    };
+    let agy_recorded_in = state.agy_recorded.clone();
+    let has_proc_table = procs.has_proc_table();
 
     // The rows of this host, and the report the other hosts read. The session
     // files alone are enough to build them: a history that cannot be read gives
@@ -1724,6 +1906,9 @@ pub(crate) fn run_pass(
                     &harness,
                     &codex_sessions,
                     &codex_open_files,
+                    &agy_sessions,
+                    &agy_recorded_in,
+                    has_proc_table,
                 )
             };
             memory.rows_context = Some(context);
@@ -1755,6 +1940,9 @@ pub(crate) fn run_pass(
                 &harness,
                 &codex_sessions,
                 &codex_open_files,
+                &agy_sessions,
+                &agy_recorded_in,
+                has_proc_table,
             );
             (Some(rows), live)
         }
@@ -1763,6 +1951,8 @@ pub(crate) fn run_pass(
         tokens: harness_tokens,
         recorded: harness_recorded,
         linked: harness_agent_counts,
+        agy_tokens,
+        agy_recorded,
     } = live;
     // The Codex lines are the growth of each rollout's token_count lines since
     // the recorded totals, per 5-minute bucket and model. They are written
@@ -1958,10 +2148,45 @@ pub(crate) fn run_pass(
             memory,
             &mut summary,
         );
+        write_token_lines(
+            recorder,
+            state,
+            claude,
+            app,
+            now,
+            &agy_tokens,
+            &agy_recorded,
+            |state| state.agy_recorded.clone(),
+            |state, recorded| state.set_agy_recorded(recorded),
+            "Antigravity",
+            memory,
+            &mut summary,
+        );
     }
     if let Some(rows) = &rows {
         for warning in &rows.warnings {
             add_warning(&mut summary, warning.clone());
+        }
+        let agy_running = rows
+            .sessions
+            .iter()
+            .filter(|session| session.provider == live_sessions::AGY_PROVIDER)
+            .count();
+        let agy_busy = rows
+            .sessions
+            .iter()
+            .filter(|session| {
+                session.provider == live_sessions::AGY_PROVIDER
+                    && session.status == LiveStatus::Busy
+            })
+            .count();
+        match count_u32(agy_running, "the running Antigravity session count") {
+            Ok(count) => summary.running = summary.running.saturating_add(count),
+            Err(error) => add_warning(&mut summary, error),
+        }
+        match count_u32(agy_busy, "the busy Antigravity session count") {
+            Ok(count) => summary.busy = summary.busy.saturating_add(count),
+            Err(error) => add_warning(&mut summary, error),
         }
         for session in rows
             .sessions
@@ -2389,6 +2614,8 @@ struct LiveParts {
     tokens: Vec<TokenRecord>,
     recorded: BTreeMap<String, HarnessRecorded>,
     linked: BTreeMap<String, AgentCounts>,
+    agy_tokens: Vec<TokenRecord>,
+    agy_recorded: BTreeMap<String, AgyRecorded>,
 }
 
 /// What one session record counts: Claude Code's agent metas and the linked
@@ -2488,6 +2715,96 @@ fn write_token_lines<T: Clone + PartialEq>(
 /// write), beside the records the history holds; `running` puts its workers
 /// under it without adding their tokens again. Without records the rows count
 /// their transcripts ([`live_sessions::RowTokens::Transcripts`]).
+/// Synthesize running [`SessionFile`] entries for live headless / ACP Claude
+/// Code processes whose `session_id` is not already listed in `running`.
+/// Returns the synthesized session ids so first-pass start times can be
+/// backfilled once the transcript scan finishes.
+fn synthesize_headless_claude(
+    running: &mut Vec<SessionFile>,
+    claude: &ClaudePaths,
+    procs: &dyn harness::ProcSource,
+    state: &ScanState,
+    now: DateTime<Utc>,
+) -> HashSet<String> {
+    let existing: HashSet<String> = running
+        .iter()
+        .map(|session| session.session_id.clone())
+        .collect();
+    let mut added = HashSet::new();
+    let projects_dir = claude.projects_dir();
+    for headless in sessions::headless_claude_processes(procs) {
+        if existing.contains(&headless.session_id) {
+            continue;
+        }
+        let seen = state.sessions.get(&headless.session_id);
+        let cwd = headless
+            .cwd
+            .or_else(|| seen.map(|seen| seen.cwd.clone()))
+            .unwrap_or_default();
+        let started_at = seen
+            .map(|seen| seen.first.timestamp_millis())
+            .unwrap_or_else(|| now.timestamp_millis());
+        let transcript = find_session_transcript(&projects_dir, state, &headless.session_id);
+        let status = match transcript
+            .as_deref()
+            .and_then(transcripts::transcript_ended)
+        {
+            Some(false) => SessionStatus::Busy,
+            Some(true) | None => SessionStatus::Idle,
+        };
+        let status_updated_at = transcript
+            .as_deref()
+            .and_then(|path| std::fs::metadata(path).ok())
+            .and_then(|meta| meta.modified().ok())
+            .map(|modified| DateTime::<Utc>::from(modified).timestamp_millis())
+            .or_else(|| seen.map(|seen| seen.last.timestamp_millis()))
+            .unwrap_or_else(|| now.timestamp_millis());
+        added.insert(headless.session_id.clone());
+        running.push(SessionFile {
+            pid: headless.host_pid,
+            host_pid: Some(headless.host_pid),
+            session_id: headless.session_id,
+            cwd,
+            started_at,
+            proc_start: String::new(),
+            version: None,
+            kind: None,
+            entrypoint: None,
+            name: None,
+            messaging_socket_path: None,
+            status,
+            status_updated_at,
+        });
+    }
+    added
+}
+
+/// Locate `<projects_dir>/<folder>/<session_id>.jsonl`, checking `state` first
+/// and falling back to checking immediate subdirectories of `projects_dir`.
+fn find_session_transcript(
+    projects_dir: &Path,
+    state: &ScanState,
+    session_id: &str,
+) -> Option<PathBuf> {
+    let file_name = format!("{session_id}.jsonl");
+    if let Some(seen) = state.sessions.get(session_id) {
+        if !seen.folder.is_empty() {
+            let candidate = projects_dir.join(&seen.folder).join(&file_name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    let entries = std::fs::read_dir(projects_dir).ok()?;
+    for entry in entries.flatten() {
+        let candidate = entry.path().join(&file_name);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
 #[allow(clippy::too_many_arguments)]
 fn live_rows(
     files: &[SessionFile],
@@ -2501,9 +2818,13 @@ fn live_rows(
     harness: &HarnessInputs,
     codex_sessions: &[CodexSession],
     codex_open_files: &BTreeSet<PathBuf>,
+    agy_sessions: &[AgySession],
+    agy_recorded: &BTreeMap<String, AgyRecorded>,
+    has_proc_table: bool,
 ) -> (live_sessions::Rows, LiveParts) {
     let metas = |session: &str| agents.get(session).cloned().unwrap_or_default();
     let reports = std::mem::take(&mut memory.job_reports);
+    let home = memory.home.clone();
     let project_of = {
         let memory = RefCell::new(&mut *memory);
         move |cwd: &str| memory.borrow_mut().project_for(cwd)
@@ -2557,12 +2878,8 @@ fn live_rows(
         now,
         &project_of,
     );
-    let parts = match harness_rows {
-        None => LiveParts {
-            tokens: Vec::new(),
-            recorded: harness.recorded.clone(),
-            linked: BTreeMap::new(),
-        },
+    let (harness_tokens, harness_recorded, harness_linked) = match harness_rows {
+        None => (Vec::new(), harness.recorded.clone(), BTreeMap::new()),
         Some(out) => {
             // The same agents `running` puts on the running row: a session
             // record counts them too, so its agent counts do not change when it
@@ -2578,11 +2895,7 @@ fn live_rows(
                 .collect();
             rows.warnings.extend(out.rows.warnings);
             rows.sessions.extend(out.rows.sessions);
-            LiveParts {
-                tokens: out.tokens,
-                recorded: out.recorded,
-                linked,
-            }
+            (out.tokens, out.recorded, linked)
         }
     };
     if !codex_sessions.is_empty() {
@@ -2598,6 +2911,39 @@ fn live_rows(
         rows.warnings.extend(codex.warnings);
         rows.sessions.extend(codex.sessions);
     }
+    let agy_added = if agy_sessions.is_empty() {
+        live_sessions::AgyAdded {
+            tokens: Vec::new(),
+            recorded: agy_recorded.clone(),
+        }
+    } else {
+        let fallback_projects;
+        let agy_projects = match projects {
+            Some(projects) => projects,
+            None => {
+                fallback_projects = projects::Projects::resolve(&[], &[], &[]);
+                &fallback_projects
+            }
+        };
+        live_sessions::add_agy(
+            &mut rows,
+            agy_sessions,
+            agy_recorded,
+            agy_projects,
+            pricing,
+            host,
+            &home,
+            has_proc_table,
+            now,
+        )
+    };
+    let parts = LiveParts {
+        tokens: harness_tokens,
+        recorded: harness_recorded,
+        linked: harness_linked,
+        agy_tokens: agy_added.tokens,
+        agy_recorded: agy_added.recorded,
+    };
     memory.job_reports = reports;
     (rows, parts)
 }
@@ -6555,6 +6901,7 @@ mod tests {
                 tmp.path().join("reports"),
             )),
             Ok(CodexPaths::at(&tmp.path().join("codex"))),
+            Ok(Vec::new()),
             None,
             ui,
             engine,
@@ -8246,5 +8593,453 @@ mod tests {
             context.pricing.as_ref().map(|built| built.from),
             older.map(|from| from.min(fixed - ChronoDuration::days(1)))
         );
+    }
+
+    type RichProcEntry = (Vec<String>, Option<PathBuf>, Vec<PathBuf>);
+
+    struct RichFakeProcs {
+        procs: BTreeMap<u32, RichProcEntry>,
+        has_table: bool,
+    }
+
+    impl harness::ProcSource for RichFakeProcs {
+        fn pids(&self) -> std::io::Result<Vec<u32>> {
+            Ok(self.procs.keys().copied().collect())
+        }
+
+        fn open_files(&self, pid: u32) -> std::io::Result<Vec<PathBuf>> {
+            Ok(self
+                .procs
+                .get(&pid)
+                .map(|entry| entry.2.clone())
+                .unwrap_or_default())
+        }
+
+        fn parent(&self, _pid: u32) -> Option<u32> {
+            None
+        }
+
+        fn cmdline(&self, pid: u32) -> Option<Vec<String>> {
+            self.procs.get(&pid).map(|entry| entry.0.clone())
+        }
+
+        fn cwd(&self, pid: u32) -> Option<PathBuf> {
+            self.procs.get(&pid).and_then(|entry| entry.1.clone())
+        }
+
+        fn has_proc_table(&self) -> bool {
+            self.has_table
+        }
+    }
+
+    struct HostPidProbe(BTreeMap<(u32, String), u32>);
+
+    impl Liveness for HostPidProbe {
+        fn alive(&self, file: &SessionFile) -> bool {
+            self.host_pid(file).is_some()
+        }
+
+        fn host_pid(&self, file: &SessionFile) -> Option<u32> {
+            self.0.get(&(file.pid, file.proc_start.clone())).copied()
+        }
+    }
+
+    fn in_flight_transcript_line(
+        session: &str,
+        id: &str,
+        at: DateTime<Utc>,
+        cwd: &str,
+        model: &str,
+        usage: (u64, u64, u64, u64),
+    ) -> String {
+        serde_json::json!({
+            "type": "assistant",
+            "uuid": "0b6f4c1a-2d3e-4f50-8a9b-0c1d2e3f4a5b",
+            "parentUuid": "91c2a7b3-4c5d-4e6f-8a90-1b2c3d4e5f60",
+            "sessionId": session,
+            "timestamp": at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            "cwd": cwd,
+            "gitBranch": "main",
+            "isSidechain": false,
+            "requestId": format!("req_{id}"),
+            "version": "2.1.322",
+            "message": {
+                "id": id,
+                "type": "message",
+                "role": "assistant",
+                "model": model,
+                "content": [{"type": "tool_use", "id": "toolu_1", "name": "Read", "input": {}}],
+                "stop_reason": "tool_use",
+                "usage": {
+                    "input_tokens": usage.0,
+                    "output_tokens": usage.1,
+                    "cache_creation_input_tokens": usage.2,
+                    "cache_read_input_tokens": usage.3,
+                    "service_tier": "standard",
+                }
+            }
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn headless_claude_acp_session_stays_live_across_turns_and_closes_when_process_exits() {
+        let (tmp, claude, app) = fixture();
+        let atlas_dir = repo(tmp.path(), "atlas");
+        let atlas_cwd = atlas_dir.to_string_lossy().to_string();
+        let history_root = tmp.path().join("history");
+        let dir = history(&history_root);
+        let recorder = Recorder::new(dir.clone());
+        let session_id = "6e3a8b2c-4d5f-4190-9a1b-2c3d4e5f6a70";
+        let now = time("2026-11-14T10:00:00Z");
+
+        let mut state = ScanState::default();
+        let mut memory = SessionMemory::new(tmp.path().to_path_buf());
+        let empty_probe = probe(&[]);
+
+        // Pass 1: headless stream-json Claude process mid-turn (stop_reason = tool_use).
+        append_transcript(
+            &claude,
+            "-home-sam-projects-atlas",
+            session_id,
+            &in_flight_transcript_line(
+                session_id,
+                "msg_01",
+                now - ChronoDuration::seconds(10),
+                &atlas_cwd,
+                "claude-opus-5-5",
+                (100, 50, 0, 0),
+            ),
+        );
+        let mut proc_map = BTreeMap::new();
+        proc_map.insert(
+            7001,
+            (
+                vec![
+                    "claude".to_string(),
+                    "-p".to_string(),
+                    "--input-format".to_string(),
+                    "stream-json".to_string(),
+                    "--session-id".to_string(),
+                    session_id.to_string(),
+                ],
+                Some(atlas_dir.clone()),
+                Vec::new(),
+            ),
+        );
+        let procs_live = RichFakeProcs {
+            procs: proc_map,
+            has_table: true,
+        };
+
+        let out1 = run_pass(
+            &app,
+            &claude,
+            &empty_probe,
+            &procs_live,
+            Some(&recorder),
+            &mut state,
+            &mut memory,
+            now,
+            None,
+        );
+        assert_eq!(out1.summary.running, 1);
+        assert_eq!(out1.summary.busy, 1);
+        let rows1 = &memory.rows.as_ref().unwrap().sessions;
+        assert_eq!(rows1.len(), 1);
+        assert_eq!(rows1[0].session, session_id);
+        assert_eq!(rows1[0].status, LiveStatus::Busy);
+
+        // Pass 2: turn finishes (`end_turn`), process still alive -> stays live as Idle.
+        append_transcript(
+            &claude,
+            "-home-sam-projects-atlas",
+            session_id,
+            &transcript_line(
+                session_id,
+                "msg_02",
+                now + ChronoDuration::seconds(5),
+                &atlas_cwd,
+                "claude-opus-5-5",
+                (120, 80, 0, 0),
+            ),
+        );
+        let out2 = run_pass(
+            &app,
+            &claude,
+            &empty_probe,
+            &procs_live,
+            Some(&recorder),
+            &mut state,
+            &mut memory,
+            now + ChronoDuration::seconds(10),
+            None,
+        );
+        assert_eq!(out2.summary.running, 1);
+        assert_eq!(out2.summary.busy, 0);
+        let rows2 = &memory.rows.as_ref().unwrap().sessions;
+        assert_eq!(rows2.len(), 1);
+        assert_eq!(rows2[0].session, session_id);
+        assert_eq!(rows2[0].status, LiveStatus::Idle);
+
+        let range = Range::between(
+            Some(now - ChronoDuration::hours(1)),
+            Some(now + ChronoDuration::hours(1)),
+        )
+        .unwrap();
+        let closed_mid: Vec<SessionRecord> = dir
+            .read::<SessionRecord>(&range, &seatswap_core::history::Hosts::All)
+            .unwrap()
+            .records
+            .into_iter()
+            .map(|h| h.record)
+            .filter(|r| r.session == session_id && r.closed)
+            .collect();
+        assert!(
+            closed_mid.is_empty(),
+            "must not close while process is alive"
+        );
+
+        // Pass 3: process exits -> leaves running rows and writes a closed SessionRecord.
+        let procs_dead = RichFakeProcs {
+            procs: BTreeMap::new(),
+            has_table: true,
+        };
+        let out3 = run_pass(
+            &app,
+            &claude,
+            &empty_probe,
+            &procs_dead,
+            Some(&recorder),
+            &mut state,
+            &mut memory,
+            now + ChronoDuration::seconds(20),
+            None,
+        );
+        assert_eq!(out3.summary.running, 0);
+        assert!(memory.rows.as_ref().unwrap().sessions.is_empty());
+        let closed_after: Vec<SessionRecord> = dir
+            .read::<SessionRecord>(&range, &seatswap_core::history::Hosts::All)
+            .unwrap()
+            .records
+            .into_iter()
+            .map(|h| h.record)
+            .filter(|r| r.session == session_id && r.closed)
+            .collect();
+        assert_eq!(closed_after.len(), 1, "must close when process exits");
+    }
+
+    #[test]
+    fn two_bwrap_claude_sessions_with_same_inner_pid_both_appear_as_running_rows() {
+        let (tmp, claude, app) = fixture();
+        let atlas_dir = repo(tmp.path(), "atlas");
+        let ledger_dir = repo(tmp.path(), "ledger");
+        let atlas_cwd = atlas_dir.to_string_lossy().to_string();
+        let ledger_cwd = ledger_dir.to_string_lossy().to_string();
+        let history_root = tmp.path().join("history");
+        let recorder = Recorder::new(history(&history_root));
+        let now = time("2026-11-14T10:00:00Z");
+
+        let session_a = "11111111-aaaa-4111-8111-111111111111";
+        let session_b = "22222222-bbbb-4222-8222-222222222222";
+
+        // Both bwrap sandboxes share inner PID 2, so `2.json` holds only session_b.
+        write_session(
+            &claude,
+            2,
+            &session_json(
+                2,
+                session_b,
+                &ledger_cwd,
+                Some("ledger-b2"),
+                "busy",
+                now.timestamp_millis(),
+            ),
+        );
+        let mut liveness_map = BTreeMap::new();
+        liveness_map.insert((2, "proc-2".to_string()), 5002);
+        let bwrap_probe = HostPidProbe(liveness_map);
+
+        let mut proc_map = BTreeMap::new();
+        proc_map.insert(
+            5001,
+            (
+                vec![
+                    "claude".to_string(),
+                    "--session-id".to_string(),
+                    session_a.to_string(),
+                ],
+                Some(atlas_dir.clone()),
+                Vec::new(),
+            ),
+        );
+        proc_map.insert(
+            5002,
+            (
+                vec![
+                    "claude".to_string(),
+                    "--session-id".to_string(),
+                    session_b.to_string(),
+                ],
+                Some(ledger_dir.clone()),
+                Vec::new(),
+            ),
+        );
+        let procs = RichFakeProcs {
+            procs: proc_map,
+            has_table: true,
+        };
+
+        let mut state = ScanState::default();
+        let mut memory = SessionMemory::new(tmp.path().to_path_buf());
+        let out = run_pass(
+            &app,
+            &claude,
+            &bwrap_probe,
+            &procs,
+            Some(&recorder),
+            &mut state,
+            &mut memory,
+            now,
+            None,
+        );
+
+        assert_eq!(out.summary.running, 2);
+        let rows = &memory.rows.as_ref().unwrap().sessions;
+        let cwds: BTreeMap<&str, &str> = rows
+            .iter()
+            .map(|r| (r.session.as_str(), r.cwd.as_str()))
+            .collect();
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert_eq!(cwds.get(session_a), Some(&atlas_cwd.as_str()));
+        assert_eq!(cwds.get(session_b), Some(&ledger_cwd.as_str()));
+    }
+
+    #[test]
+    fn sessions_pass_records_agy_tokens_once_and_counts_waiting_agy_session() {
+        let (tmp, claude, app) = fixture();
+        let atlas_dir = repo(tmp.path(), "atlas");
+        let atlas_cwd = atlas_dir.to_string_lossy().to_string();
+        let history_root = tmp.path().join("history");
+        let dir = history(&history_root);
+        let recorder = Recorder::new(dir.clone());
+        let now = time("2026-11-14T10:12:00Z");
+
+        let agy_dir = tmp.path().join("botrave-agy/antigravity-cli");
+        let agy_store = seatswap_core::paths::AgyPaths::at(&agy_dir);
+        let conv_id = "e1f2a3b4-5c6d-47e8-9f01-23456789abcd";
+        let log_dir = agy_store
+            .brain_dir()
+            .join(conv_id)
+            .join(".system_generated/logs");
+        fs::create_dir_all(&log_dir).unwrap();
+        let db_path = agy_store.conversations_dir().join(format!("{conv_id}.db"));
+        fs::create_dir_all(agy_store.conversations_dir()).unwrap();
+        fs::write(&db_path, b"").unwrap();
+        fs::create_dir_all(agy_store.annotations_dir()).unwrap();
+        fs::write(
+            agy_store.annotations_dir().join(format!("{conv_id}.pbtxt")),
+            "title: \"Plan the migration\"\n",
+        )
+        .unwrap();
+
+        let step_line = serde_json::json!({
+            "step_index": 1,
+            "created_at": "2026-11-14T10:11:00Z",
+            "type": "PLANNER_RESPONSE",
+            "status": "DONE",
+            "model": "gemini-3.5-pro-high",
+            "input_tokens": 1200,
+            "output_tokens": 300,
+            "cache_read_tokens": 400,
+            "tool_calls": [{"name": "ask_question"}]
+        });
+        fs::write(log_dir.join("transcript.jsonl"), format!("{step_line}\n")).unwrap();
+
+        let mut proc_map = BTreeMap::new();
+        proc_map.insert(
+            8100,
+            (
+                vec!["agy".to_string(), "acp".to_string()],
+                Some(atlas_dir.clone()),
+                vec![db_path],
+            ),
+        );
+        let procs = RichFakeProcs {
+            procs: proc_map,
+            has_table: true,
+        };
+
+        let mut state = ScanState::default();
+        let mut memory = SessionMemory::new(tmp.path().to_path_buf());
+        memory.agy_seeds = vec![agy_store.clone()];
+        let empty_probe = probe(&[]);
+
+        let out1 = one_pass(
+            &app,
+            &claude,
+            &empty_probe,
+            &procs,
+            Some(&recorder),
+            &mut state,
+            &mut memory,
+            now,
+            None,
+            None,
+        );
+        assert_eq!(out1.summary.running, 1, "{:?}", out1.summary);
+        assert_eq!(out1.summary.busy, 0, "{:?}", out1.summary);
+        assert_eq!(out1.summary.waiting.len(), 1, "{:?}", out1.summary.waiting);
+        assert_eq!(out1.summary.waiting[0].session, conv_id);
+        assert_eq!(
+            out1.summary.waiting[0].title.as_deref(),
+            Some("Plan the migration")
+        );
+        let rows1 = &memory.rows.as_ref().unwrap().sessions;
+        assert_eq!(rows1.len(), 1);
+        assert_eq!(rows1[0].provider, live_sessions::AGY_PROVIDER);
+        assert_eq!(rows1[0].status, LiveStatus::Waiting);
+        assert_eq!(rows1[0].cwd, atlas_cwd);
+
+        let range = Range::between(
+            Some(now - ChronoDuration::hours(1)),
+            Some(now + ChronoDuration::hours(1)),
+        )
+        .unwrap();
+        let tokens1 = dir
+            .read::<TokenRecord>(&range, &seatswap_core::history::Hosts::All)
+            .unwrap()
+            .records;
+        assert_eq!(tokens1.len(), 1, "{tokens1:?}");
+        assert_eq!(
+            tokens1[0].record.company,
+            Some(seatswap_core::money::Company::Google)
+        );
+        assert_eq!(tokens1[0].record.model, "gemini-3.5-pro-high");
+        assert_eq!(tokens1[0].record.input, 1200);
+        assert_eq!(tokens1[0].record.out, 300);
+        assert_eq!(tokens1[0].record.cr, 400);
+
+        // Reload state from disk and run a second pass: tokens must not be recorded twice.
+        let mut reloaded = ScanState::load(&app).unwrap();
+        let out2 = one_pass(
+            &app,
+            &claude,
+            &empty_probe,
+            &procs,
+            Some(&recorder),
+            &mut reloaded,
+            &mut memory,
+            now + ChronoDuration::seconds(10),
+            None,
+            None,
+        );
+        assert_eq!(out2.summary.running, 1);
+        assert_eq!(out2.summary.waiting.len(), 1);
+        let tokens2 = dir
+            .read::<TokenRecord>(&range, &seatswap_core::history::Hosts::All)
+            .unwrap()
+            .records;
+        assert_eq!(tokens2.len(), 1, "agy tokens must be recorded once");
     }
 }

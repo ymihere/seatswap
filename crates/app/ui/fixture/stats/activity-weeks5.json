@@ -10,22 +10,22 @@
         "extra": 19.93846153846154
       },
       "api": {
-        "api": 641.7699999999999,
+        "api": 657.1899999999999,
         "apiCurrency": "EUR",
         "apiMissing": null,
         "apiPartial": false,
-        "subscription": 280.26153846153846,
+        "subscription": 283.5600384615385,
         "currency": "EUR",
         "subscriptionMissing": "no account was in use at that time",
         "subscriptionPartial": true
       },
-      "tokensOut": 32200002,
+      "tokensOut": 33400002,
       "blockedHours": 0.8333333333333334
     },
-    "sessions": 19,
+    "sessions": 20,
     "busiestHost": {
       "host": "atlas",
-      "hours": 21,
+      "hours": 22,
       "of": 754
     },
     "busiestHour": [
@@ -100,7 +100,7 @@
     540000.0,
     0.0,
     0.0,
-    0.0,
+    240000.0,
     320000.0,
     0.2,
     0.0,
@@ -207,7 +207,7 @@
     0.0,
     0.0
   ],
-  "emptyHours": 146,
+  "emptyHours": 145,
   "blockedByWeekday": [
     0.0,
     0.0,
@@ -220,14 +220,14 @@
   "hosts": [
     {
       "host": "atlas",
-      "hours": 21,
-      "tokensOut": 26600002,
+      "hours": 22,
+      "tokensOut": 27800002,
       "api": {
-        "api": 531.09,
+        "api": 546.5100000000001,
         "apiCurrency": "EUR",
         "apiMissing": null,
         "apiPartial": false,
-        "subscription": 244.29692343059506,
+        "subscription": 247.59542343059508,
         "currency": "EUR",
         "subscriptionMissing": null,
         "subscriptionPartial": false
@@ -265,27 +265,32 @@
     {
       "model": "claude-opus-5-5",
       "tokensOut": 23300000,
-      "share": 72.36024395277988
+      "share": 69.76047486464222
     },
     {
       "model": "claude-sonnet-5-5",
       "tokensOut": 6100000,
-      "share": 18.944098202229924
+      "share": 18.26347196027114
     },
     {
       "model": "gpt-5-codex",
       "tokensOut": 1600000,
-      "share": 4.968943790748833
+      "share": 4.7904188748252166
     },
     {
       "model": "deepseek-v4.1-flash:cloud",
       "tokensOut": 1200000,
-      "share": 3.7267078430616247
+      "share": 3.5928141561189126
+    },
+    {
+      "model": "gemini-3.5-pro-high",
+      "tokensOut": 1200000,
+      "share": 3.5928141561189126
     },
     {
       "model": "qwen-local",
       "tokensOut": 2,
-      "share": 6.2111797384360415e-6
+      "share": 5.988023593531522e-6
     }
   ],
   "largest": [

@@ -9,16 +9,16 @@
       "extra": 19.93846153846154
     },
     "api": {
-      "api": 641.7699999999999,
+      "api": 657.1899999999999,
       "apiCurrency": "EUR",
       "apiMissing": null,
       "apiPartial": false,
-      "subscription": 280.26153846153846,
+      "subscription": 283.5600384615385,
       "currency": "EUR",
       "subscriptionMissing": "no account was in use at that time",
       "subscriptionPartial": true
     },
-    "tokensOut": 32200002,
+    "tokensOut": 33400002,
     "blockedHours": 0.8333333333333334
   },
   "subscriptions": 5,
@@ -280,16 +280,16 @@
           "extra": 0.0
         },
         "api": {
-          "api": 179.28,
+          "api": 194.7,
           "apiCurrency": "EUR",
           "apiMissing": null,
           "apiPartial": false,
-          "subscription": 57.69230769230769,
+          "subscription": 60.9908076923077,
           "currency": "EUR",
           "subscriptionMissing": null,
           "subscriptionPartial": false
         },
-        "tokensOut": 8700000,
+        "tokensOut": 9900000,
         "blockedHours": 0.8333333333333334
       },
       "cells": [
@@ -408,15 +408,15 @@
       "projects": [
         [
           "atlas",
-          72.51227130745202
+          74.68926553672316
         ],
         [
           "ledger",
-          16.331994645247658
+          15.038520801232666
         ],
         [
           "acme-kb",
-          11.155734047300312
+          10.272213662044171
         ]
       ]
     },

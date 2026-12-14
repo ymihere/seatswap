@@ -637,6 +637,19 @@ pub fn write_demo(root: &Path) -> Result<Tiny, String> {
             },
         }],
     );
+    tiny.prices.models.insert(
+        price_key("google", "gemini-3.5-pro"),
+        vec![PricePoint {
+            from: jan1,
+            price: ModelPrice {
+                input: 2.0,
+                output: 12.0,
+                cache_write: 0.0,
+                cache_read: 0.2,
+                tiered: false,
+            },
+        }],
+    );
 
     let atlas = ProjectKey::Repo("github.com/sam/atlas".to_string());
     let acme_kb = ProjectKey::Repo("github.com/acme/acme-kb".to_string());
@@ -744,7 +757,8 @@ pub fn write_demo(root: &Path) -> Result<Tiny, String> {
             reset: false,
             from: None,
         },
-        // GO: two finished read weeks (2 Nov, 9 Nov) and no recorded work.
+        // GO: two finished read weeks (2 Nov with Antigravity records on atlas,
+        // 9 Nov without records so Projects still shows noRecord).
         weekly_window(
             &go,
             utc("2026-11-02T06:00:00Z")?,
@@ -1038,6 +1052,38 @@ pub fn write_demo(root: &Path) -> Result<Tiny, String> {
             24,
             10,
         )?,
+        // Week 2 (4 Nov): Antigravity (`agy`) on atlas under GO's first read week
+        // (GO's second read week 9 Nov intentionally has no records -> noRecord).
+        TokenRecord {
+            t: utc("2026-11-04T14:00:00Z")?,
+            minutes: 5,
+            session: "d12".to_string(),
+            cwd: engine.to_string(),
+            project: atlas.clone(),
+            model: "gemini-3.5-pro-high".to_string(),
+            input: 250_000,
+            out: 900_000,
+            cw: 0,
+            cr: 1_200_000,
+            answers: 8,
+            agent_answers: 0,
+            company: Some(crate::money::Company::Google),
+        },
+        TokenRecord {
+            t: utc("2026-11-04T14:05:00Z")?,
+            minutes: 5,
+            session: "d12".to_string(),
+            cwd: engine.to_string(),
+            project: atlas.clone(),
+            model: "gemini-3.5-pro-high".to_string(),
+            input: 100_000,
+            out: 300_000,
+            cw: 0,
+            cr: 400_000,
+            answers: 4,
+            agent_answers: 4,
+            company: Some(crate::money::Company::Google),
+        },
         // Week 3 (9 Nov): Codex (OA) on ledger, Ollama (OL) on notes, first `qwen-local` on notes.
         tok(
             "2026-11-11T15:00:00Z",

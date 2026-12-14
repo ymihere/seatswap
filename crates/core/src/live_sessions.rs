@@ -5,22 +5,25 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 
+use crate::agy_sessions::{AgySession, AgyTurnState};
 use crate::atomic::{self, Access};
 use crate::burn::tied::thinking_tied;
 use crate::codex_sessions::CodexSession;
 use crate::harness::{self, HarnessSession};
 use crate::history::{HistoryDir, HistoryError, Hosted, Hosts, Range, SessionRecord, TokenRecord};
-use crate::money::{self, is_plan_model, Fx, Valued, Valuer};
-use crate::project::ProjectKey;
+use crate::money::{self, is_plan_model, Company, Fx, Valued, Valuer};
+use crate::project::{self, ProjectKey};
 use crate::projects::{ProjectId, Projects};
 use crate::sessions::{SessionFile, SessionStatus};
 use crate::store::Settings;
-use crate::transcripts::{self, AgentMeta, AgentSeen, HarnessRecorded, ScanState, Tokens};
+use crate::transcripts::{
+    self, AgentMeta, AgentSeen, AgyRecorded, HarnessRecorded, ScanState, Tokens,
+};
 
 /// A session idle longer than this pays nothing extra for a switch (spec V11).
 pub const CACHE_LIFE_MIN: i64 = 60;
@@ -1619,6 +1622,424 @@ fn codex_tokens_values(
     }
 }
 
+/// The provider of every Antigravity (`agy` and `agy acp`) row and subagent
+/// (spec §3.8).
+pub const AGY_PROVIDER: &str = "Antigravity";
+
+/// The token lines and updated recorded state produced by [`add_agy`].
+#[derive(Debug, Clone, Default)]
+pub struct AgyAdded {
+    /// New 5-minute bucketed Google token lines to append to the history.
+    pub tokens: Vec<TokenRecord>,
+    /// `ScanState::agy_recorded` after this pass.
+    pub recorded: BTreeMap<String, AgyRecorded>,
+}
+
+/// Whether an Antigravity conversation's last event is inside the quiet window.
+fn agy_recent(session: &AgySession, now: DateTime<Utc>) -> bool {
+    now.signed_duration_since(session.last) < Duration::minutes(harness::HARNESS_QUIET_MINUTES)
+}
+
+/// Whether an Antigravity conversation counts as currently open/live.
+fn agy_listed(session: &AgySession, now: DateTime<Utc>) -> bool {
+    session.holds_open || agy_recent(session, now)
+}
+
+/// Whether any Antigravity session needs the process table's open files: an
+/// older session that is still listed only if held open, a non-idle session
+/// whose exited process must read as Idle on Linux, or a session without a
+/// resolved working directory yet.
+pub fn agy_needs_process_walk(sessions: &[AgySession], now: DateTime<Utc>) -> bool {
+    sessions.iter().any(|session| {
+        !agy_recent(session, now) || session.turn != AgyTurnState::Idle || session.cwd.is_none()
+    })
+}
+
+/// Add live Antigravity (`agy` and `agy acp`) rows to `rows`, rolling
+/// descendant subagents under their root conversation, and return incremental
+/// 5-minute Google token lines for every conversation's new steps since
+/// `recorded`.
+#[allow(clippy::too_many_arguments)]
+pub fn add_agy(
+    rows: &mut Rows,
+    sessions: &[AgySession],
+    recorded: &BTreeMap<String, AgyRecorded>,
+    projects: &Projects,
+    pricing: &Pricing,
+    host: &str,
+    home: &Path,
+    has_proc_table: bool,
+    now: DateTime<Utc>,
+) -> AgyAdded {
+    let by_id: BTreeMap<&str, &AgySession> = sessions
+        .iter()
+        .map(|session| (session.id.as_str(), session))
+        .collect();
+    let mut components: BTreeMap<&str, Vec<&AgySession>> = BTreeMap::new();
+    for session in sessions {
+        components
+            .entry(agy_top_known_ancestor(session, &by_id))
+            .or_default()
+            .push(session);
+    }
+
+    let mut out = AgyAdded {
+        tokens: Vec::new(),
+        recorded: recorded.clone(),
+    };
+
+    for (root_id, mut component) in components {
+        component.sort_by(|a, b| a.started.cmp(&b.started).then_with(|| a.id.cmp(&b.id)));
+        let root = by_id[root_id];
+        let root_cwd = root.cwd.as_deref().unwrap_or("");
+        let root_project = project::identify(Path::new(root_cwd), home);
+
+        for session in &component {
+            let is_subagent = session.id.as_str() != root_id;
+            let cwd = session.cwd.as_deref().unwrap_or(root_cwd);
+            let project = if cwd == root_cwd {
+                root_project.clone()
+            } else {
+                project::identify(Path::new(cwd), home)
+            };
+            agy_token_lines(
+                session,
+                &root.id,
+                is_subagent,
+                cwd,
+                &project,
+                &mut out.recorded,
+                &mut out.tokens,
+                &mut rows.warnings,
+            );
+        }
+
+        let listed = component.iter().any(|session| agy_listed(session, now));
+        if !listed {
+            continue;
+        }
+
+        let id = ProjectId::of(&root_project, host);
+        let (project_id, project_name, org) = named_project(Some(projects), &id);
+
+        let mut agents = Vec::new();
+        let mut descendant_last_hour_values = Vec::new();
+        let mut total_tokens = root.tokens;
+        let mut total_last_hour = root.last_hour.unwrap_or_default();
+        let mut any_descendant_holds_open = false;
+
+        for session in component.iter().filter(|session| session.id != root.id) {
+            any_descendant_holds_open |= session.holds_open;
+            let cwd = session.cwd.as_deref().unwrap_or(root_cwd);
+            let project = if cwd == root_cwd {
+                root_project.clone()
+            } else {
+                project::identify(Path::new(cwd), home)
+            };
+            let is_running = session.turn != AgyTurnState::Idle
+                && if has_proc_table {
+                    session.holds_open
+                } else {
+                    agy_recent(session, now)
+                };
+            let parent = if session.parent.as_deref() == Some(root.id.as_str()) {
+                None
+            } else {
+                session.parent.clone()
+            };
+            let agent_values = agy_session_values(session, cwd, &project, pricing, host);
+            let agent_lh_values = agy_last_hour_values(session, cwd, &project, pricing, host, now);
+            total_tokens += session.tokens;
+            total_last_hour += session.last_hour.unwrap_or_default();
+            descendant_last_hour_values.push(agent_lh_values);
+            agents.push(LiveAgent {
+                agent: session.id.clone(),
+                parent,
+                provider: AGY_PROVIDER.to_string(),
+                kind: session.agent_kind.clone(),
+                task: session.title.clone(),
+                model: session.model.clone(),
+                running: is_running,
+                first: Some(session.started),
+                last: Some(session.last),
+                tokens: session.tokens,
+                values: agent_values,
+            });
+        }
+
+        let root_values = agy_session_values(root, root_cwd, &root_project, pricing, host);
+        let mut value_parts: Vec<&Values> = Vec::with_capacity(1 + agents.len());
+        value_parts.push(&root_values);
+        for agent in &agents {
+            value_parts.push(&agent.values);
+        }
+        let values = Values::sum(&value_parts);
+
+        let root_lh_values =
+            agy_last_hour_values(root, root_cwd, &root_project, pricing, host, now);
+        let mut lh_parts: Vec<&Values> = Vec::with_capacity(1 + descendant_last_hour_values.len());
+        lh_parts.push(&root_lh_values);
+        for part in &descendant_last_hour_values {
+            lh_parts.push(part);
+        }
+        let last_hour_values = Values::sum(&lh_parts);
+
+        let any_descendant_running = agents.iter().any(|agent| agent.running);
+        let status = if has_proc_table && !root.holds_open && !any_descendant_holds_open {
+            LiveStatus::Idle
+        } else {
+            match root.turn {
+                AgyTurnState::Busy => LiveStatus::Busy,
+                AgyTurnState::Waiting => LiveStatus::Waiting,
+                AgyTurnState::Idle => {
+                    if any_descendant_running {
+                        LiveStatus::Busy
+                    } else {
+                        LiveStatus::Idle
+                    }
+                }
+            }
+        };
+
+        let mut row = LiveSession {
+            session: root.id.clone(),
+            host: host.to_string(),
+            label: session_label(&project_name, &root.id),
+            title: root.title.clone(),
+            project_id,
+            project: project_name,
+            org,
+            cwd: root_cwd.to_string(),
+            provider: AGY_PROVIDER.to_string(),
+            model: root.model.clone(),
+            // Antigravity runs on Google's subscription, never the Claude account.
+            tied: false,
+            status,
+            since: root.last,
+            started: root.started,
+            agents_running: 0,
+            agents_done: 0,
+            agents: Vec::new(),
+            tokens: total_tokens,
+            last_hour: Some(total_last_hour),
+            last_hour_values,
+            agents_done_values: Values::sum(&[]),
+            values,
+        };
+        add_agents(&mut row, agents);
+        rows.sessions.push(row);
+    }
+
+    out.tokens.sort_by(|a, b| {
+        a.session
+            .cmp(&b.session)
+            .then_with(|| a.t.cmp(&b.t))
+            .then_with(|| a.model.cmp(&b.model))
+    });
+    out
+}
+
+/// Top known ancestor of an Antigravity conversation, breaking cycles.
+fn agy_top_known_ancestor<'a>(
+    session: &'a AgySession,
+    by_id: &BTreeMap<&'a str, &'a AgySession>,
+) -> &'a str {
+    let mut root = session.id.as_str();
+    let mut seen = BTreeSet::new();
+    let mut parent = session.parent.as_deref();
+    while let Some(id) = parent {
+        if !seen.insert(id) {
+            break;
+        }
+        let Some(next) = by_id.get(id) else {
+            break;
+        };
+        root = next.id.as_str();
+        parent = next.parent.as_deref();
+    }
+    root
+}
+
+/// Value an Antigravity conversation's full step list under Google's company
+/// discriminator so third-party models run inside `agy` still book to Google.
+fn agy_session_values(
+    session: &AgySession,
+    cwd: &str,
+    project: &ProjectKey,
+    pricing: &Pricing,
+    host: &str,
+) -> Values {
+    if session.steps.is_empty() {
+        let Some(model) = session.model.as_deref() else {
+            return pricing.missing(NO_AGENT_MODEL);
+        };
+        let mut record = token_record(
+            &session.id,
+            cwd,
+            project,
+            model,
+            session.last,
+            60,
+            session.tokens,
+        );
+        record.company = Some(Company::Google);
+        return match pricing {
+            Pricing::Known { valuer, .. } => pricing.of(&[valuer.value(host, &record)]),
+            Pricing::Unknown { .. } => pricing.of(&[]),
+        };
+    }
+    agy_steps_values(&session.id, &session.steps, cwd, project, pricing, host)
+}
+
+/// Value the steps of an Antigravity conversation inside `(now - 60 min, now]`.
+fn agy_last_hour_values(
+    session: &AgySession,
+    cwd: &str,
+    project: &ProjectKey,
+    pricing: &Pricing,
+    host: &str,
+    now: DateTime<Utc>,
+) -> Values {
+    let cutoff = now - Duration::minutes(60);
+    let recent: Vec<_> = session
+        .steps
+        .iter()
+        .filter(|(at, _, _)| *at > cutoff)
+        .cloned()
+        .collect();
+    if recent.is_empty() {
+        if session.model.is_none() && session.steps.is_empty() {
+            return pricing.missing(NO_AGENT_MODEL);
+        }
+        return pricing.of(&[]);
+    }
+    agy_steps_values(&session.id, &recent, cwd, project, pricing, host)
+}
+
+/// Group `steps` into 5-minute `(bucket, model)` records with
+/// `company: Some(Company::Google)` and value them through `pricing`.
+fn agy_steps_values(
+    session_id: &str,
+    steps: &[(DateTime<Utc>, String, Tokens)],
+    cwd: &str,
+    project: &ProjectKey,
+    pricing: &Pricing,
+    host: &str,
+) -> Values {
+    let Pricing::Known { valuer, .. } = pricing else {
+        return pricing.of(&[]);
+    };
+    let mut groups: BTreeMap<(DateTime<Utc>, &str), Tokens> = BTreeMap::new();
+    for (at, model, tokens) in steps {
+        *groups
+            .entry((transcripts::bucket_start(*at), model.as_str()))
+            .or_default() += *tokens;
+    }
+    let valued: Vec<Valued> = groups
+        .into_iter()
+        .map(|((bucket, model), tokens)| {
+            let mut record = token_record(
+                session_id,
+                cwd,
+                project,
+                model,
+                bucket,
+                transcripts::TOKEN_BUCKET_MINUTES as u32,
+                tokens,
+            );
+            record.company = Some(Company::Google);
+            valuer.value(host, &record)
+        })
+        .collect();
+    pricing.of(&valued)
+}
+
+/// Emit incremental 5-minute Google `TokenRecord`s for the steps gained since
+/// `recorded`, updating `recorded` on success.
+#[allow(clippy::too_many_arguments)]
+fn agy_token_lines(
+    session: &AgySession,
+    history_session: &str,
+    is_subagent: bool,
+    cwd: &str,
+    project: &ProjectKey,
+    recorded: &mut BTreeMap<String, AgyRecorded>,
+    lines: &mut Vec<TokenRecord>,
+    warnings: &mut Vec<String>,
+) {
+    let previous = recorded.get(&session.id).cloned().unwrap_or_default();
+    let current_steps = session.steps.len() as u64;
+    let current = AgyRecorded {
+        tokens: session.tokens,
+        steps: current_steps,
+        file: Some(session.recorded_file.clone()),
+        cwd: if cwd.is_empty() {
+            previous.cwd.clone()
+        } else {
+            Some(cwd.to_string())
+        },
+    };
+    if current == previous {
+        return;
+    }
+    let grew = current.tokens.input >= previous.tokens.input
+        && current.tokens.out >= previous.tokens.out
+        && current.tokens.cw >= previous.tokens.cw
+        && current.tokens.cr >= previous.tokens.cr
+        && current.steps >= previous.steps;
+    if !grew {
+        warnings.push(format!(
+            "Antigravity session {} has fewer tokens or steps than already recorded; the old totals are kept",
+            session.id
+        ));
+        return;
+    }
+    let start = previous.steps as usize;
+    let Some(new_steps) = session.steps.get(start..) else {
+        warnings.push(format!(
+            "Antigravity session {} counts {} steps but holds fewer; the old totals are kept",
+            session.id, current.steps
+        ));
+        return;
+    };
+    if new_steps.is_empty() {
+        if current.tokens != previous.tokens {
+            warnings.push(format!(
+                "Antigravity session {} has more tokens than recorded but no new step; the old totals are kept",
+                session.id
+            ));
+            return;
+        }
+        // Only metadata (`file` or `cwd`) updated: keep it without emitting a line.
+        recorded.insert(session.id.clone(), current);
+        return;
+    }
+    let mut groups: BTreeMap<(DateTime<Utc>, String), (Tokens, u32)> = BTreeMap::new();
+    for (at, model, tokens) in new_steps {
+        let group = groups
+            .entry((transcripts::bucket_start(*at), model.clone()))
+            .or_default();
+        group.0 += *tokens;
+        group.1 = group.1.saturating_add(1);
+    }
+    for ((bucket, model), (tokens, count)) in groups {
+        let mut record = token_record(
+            history_session,
+            cwd,
+            project,
+            &model,
+            bucket,
+            transcripts::TOKEN_BUCKET_MINUTES as u32,
+            tokens,
+        );
+        record.answers = count;
+        record.agent_answers = if is_subagent { count } else { 0 };
+        record.company = Some(Company::Google);
+        lines.push(record);
+    }
+    recorded.insert(session.id.clone(), current);
+}
+
 /// The sessions of every host that closed in `[since, now)` (spec §3.8). A row
 /// is a session whose last `SessionRecord` has `closed: true` and whose `last`
 /// is in the range; its tokens are the sum of every `TokenRecord` of the
@@ -1696,7 +2117,7 @@ pub fn closed(
         // record; a linked worker's model never becomes the row's model.
         let model = of_session
             .iter()
-            .filter(|token| is_plan_model(&token.model))
+            .filter(|token| token.company() == Company::Anthropic && is_plan_model(&token.model))
             .max_by_key(|token| token.t)
             .map(|token| token.model.clone());
         let id = ProjectId::of(&record.project, &hosted.host);
@@ -6712,6 +7133,400 @@ mod tests {
         assert_eq!(
             missing.api_missing.as_deref(),
             Some("set a currency in Settings → General")
+        );
+    }
+
+    #[test]
+    fn add_agy_builds_live_row_with_subagent_and_writes_incremental_google_token_lines() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let atlas_dir = home.join("projects/atlas");
+        fs::create_dir_all(atlas_dir.join(".git")).unwrap();
+        fs::write(
+            atlas_dir.join(".git/config"),
+            "[remote \"origin\"]\n\turl = https://github.com/sam/atlas.git\n",
+        )
+        .unwrap();
+        let atlas_cwd = atlas_dir.to_string_lossy().to_string();
+
+        let now = utc("2026-11-14T10:12:00Z");
+        let go_acc = AccountRef {
+            acc: "google-ai-pro".to_string(),
+            org: crate::providers::GOOGLE_ORG.to_string(),
+        };
+        let go_sub = crate::store::ProviderSubscription {
+            account: go_acc.clone(),
+            label: "Google".to_string(),
+            abbr: "GO".to_string(),
+            color: "#0d9488".to_string(),
+            plan: Some("Google AI Pro".to_string()),
+            price: Some(20.0),
+            price_currency: Some("EUR".to_string()),
+        };
+
+        let history_dir = HistoryDir::at(&tmp.path().join("history"), "atlas");
+        let week_end = utc("2026-11-16T06:00:00Z");
+        history_dir
+            .append(&WindowRecord {
+                account: go_acc.clone(),
+                k: LimitKind::WeeklyAll,
+                m: None,
+                start: Some(week_end - Duration::days(7)),
+                end: week_end,
+                final_percent: 50.0,
+                lost: Some(50.0),
+                last_sample: now - Duration::minutes(1),
+                plan: Some("Google AI Pro".to_string()),
+                uncertain: false,
+                reset: false,
+                from: None,
+            })
+            .unwrap();
+        // Record baseline Google tokens in the week so Valuer can price the week share.
+        history_dir
+            .append(&TokenRecord {
+                t: utc("2026-11-14T10:00:00Z"),
+                minutes: 5,
+                session: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa".to_string(),
+                cwd: atlas_cwd.clone(),
+                project: project_key(),
+                model: "gemini-3.5-pro".to_string(),
+                input: 1_000_000,
+                out: 500_000,
+                cw: 0,
+                cr: 0,
+                answers: 2,
+                agent_answers: 0,
+                company: Some(crate::money::Company::Google),
+            })
+            .unwrap();
+
+        let mut prices = Prices::default();
+        let mut list = BTreeMap::new();
+        list.insert(
+            "google/gemini-3.5-pro".to_string(),
+            ModelPrice {
+                input: 2.0,
+                output: 12.0,
+                cache_write: 0.0,
+                cache_read: 0.2,
+                tiered: false,
+            },
+        );
+        list.insert(
+            "anthropic/claude-sonnet-5-5".to_string(),
+            ModelPrice {
+                input: 3.0,
+                output: 15.0,
+                cache_write: 3.75,
+                cache_read: 0.3,
+                tiered: false,
+            },
+        );
+        prices.take(list, utc("2026-01-01T00:00:00Z"));
+        let mut fx = Fx {
+            currency: "EUR".to_string(),
+            ..Fx::default()
+        };
+        fx.take(now.date_naive(), 1.0);
+        let settings = settings_eur();
+        let range = Range::between(Some(now - Duration::days(1)), Some(now)).unwrap();
+        let valuer = Valuer::build(
+            &history_dir,
+            &range,
+            &prices,
+            &fx,
+            &settings,
+            &[],
+            &[go_sub],
+            &std::cell::RefCell::new(Vec::new()),
+            &chrono::FixedOffset::east_opt(0).unwrap(),
+        )
+        .unwrap();
+        let pricing = known_pricing(&valuer, &settings);
+        let projs = projects();
+
+        let root_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa".to_string();
+        let child_id = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb".to_string();
+        let step1 = Tokens {
+            input: 100_000,
+            out: 20_000,
+            cw: 0,
+            cr: 50_000,
+        };
+        let step2 = Tokens {
+            input: 80_000,
+            out: 10_000,
+            cw: 0,
+            cr: 0,
+        };
+        let child_step = Tokens {
+            input: 40_000,
+            out: 5_000,
+            cw: 0,
+            cr: 10_000,
+        };
+
+        let mut root_tokens = step1;
+        root_tokens += step2;
+        let mut combined_tokens = root_tokens;
+        combined_tokens += child_step;
+
+        let mut root = crate::agy_sessions::AgySession {
+            id: root_id.clone(),
+            cwd: Some(atlas_cwd.clone()),
+            model: Some("claude-sonnet-5-5".to_string()),
+            started: utc("2026-11-14T10:01:00Z"),
+            last: utc("2026-11-14T10:06:00Z"),
+            tokens: root_tokens,
+            steps: vec![
+                (
+                    utc("2026-11-14T10:01:00Z"),
+                    "gemini-3.5-pro-high".to_string(),
+                    step1,
+                ),
+                (
+                    utc("2026-11-14T10:06:00Z"),
+                    "claude-sonnet-5-5".to_string(),
+                    step2,
+                ),
+            ],
+            last_hour: Some(root_tokens),
+            turn: crate::agy_sessions::AgyTurnState::Busy,
+            title: Some("Refactor parser".to_string()),
+            parent: None,
+            agent_kind: None,
+            holds_open: true,
+            transcript_file: home.join("root/transcript.jsonl"),
+            recorded_file: PathBuf::from(format!(
+                "{root_id}/.system_generated/logs/transcript.jsonl"
+            )),
+        };
+        let child = crate::agy_sessions::AgySession {
+            id: child_id.clone(),
+            cwd: Some(atlas_cwd.clone()),
+            model: Some("gemini-3.5-pro".to_string()),
+            started: utc("2026-11-14T10:03:00Z"),
+            last: utc("2026-11-14T10:04:00Z"),
+            tokens: child_step,
+            steps: vec![(
+                utc("2026-11-14T10:04:00Z"),
+                "gemini-3.5-pro".to_string(),
+                child_step,
+            )],
+            last_hour: Some(child_step),
+            turn: crate::agy_sessions::AgyTurnState::Idle,
+            title: Some("Inspect callers".to_string()),
+            parent: Some(root_id.clone()),
+            agent_kind: Some("research".to_string()),
+            holds_open: false,
+            transcript_file: home.join("child/transcript.jsonl"),
+            recorded_file: PathBuf::from(format!(
+                "{child_id}/.system_generated/logs/transcript.jsonl"
+            )),
+        };
+
+        let mut rows = Rows {
+            sessions: Vec::new(),
+            warnings: Vec::new(),
+        };
+        let first = add_agy(
+            &mut rows,
+            &[root.clone(), child.clone()],
+            &BTreeMap::new(),
+            &projs,
+            &pricing,
+            "atlas",
+            home,
+            true,
+            now,
+        );
+
+        assert!(rows.warnings.is_empty(), "{:?}", rows.warnings);
+        assert_eq!(rows.sessions.len(), 1);
+        let row = &rows.sessions[0];
+        assert_eq!(row.provider, AGY_PROVIDER);
+        assert_eq!(row.session, root_id);
+        assert!(!row.tied);
+        assert_eq!(row.status, LiveStatus::Busy);
+        assert_eq!(row.title.as_deref(), Some("Refactor parser"));
+        assert_eq!(row.tokens, combined_tokens);
+        assert_eq!(row.last_hour, Some(combined_tokens));
+        assert_eq!(row.agents.len(), 1);
+        assert_eq!(row.agents_running, 0);
+        assert_eq!(row.agents_done, 1);
+        assert_eq!(row.agents[0].provider, AGY_PROVIDER);
+        assert_eq!(row.agents[0].parent, None);
+        assert_eq!(row.agents[0].kind.as_deref(), Some("research"));
+        assert!(!row.agents[0].running);
+        assert!(row.values.api.unwrap_or(0.0) > 0.0, "{:?}", row.values);
+        assert!(
+            row.values.subscription.unwrap_or(0.0) > 0.0,
+            "{:?}",
+            row.values
+        );
+
+        assert_eq!(first.tokens.len(), 3, "{:?}", first.tokens);
+        assert!(
+            first.tokens.iter().all(
+                |line| line.company == Some(crate::money::Company::Google) && line.minutes == 5
+            ),
+            "{:?}",
+            first.tokens
+        );
+        let sub_lines: Vec<&TokenRecord> = first
+            .tokens
+            .iter()
+            .filter(|line| line.agent_answers > 0)
+            .collect();
+        assert_eq!(sub_lines.len(), 1);
+        assert_eq!(sub_lines[0].agent_answers, 1);
+        assert_eq!(sub_lines[0].answers, 1);
+        assert_eq!(sub_lines[0].input, child_step.input);
+
+        // Append one new step to the root and run again with the saved recorded map.
+        let step3 = Tokens {
+            input: 25_000,
+            out: 4_000,
+            cw: 0,
+            cr: 0,
+        };
+        root.steps.push((
+            utc("2026-11-14T10:11:00Z"),
+            "gemini-3.5-pro-high".to_string(),
+            step3,
+        ));
+        root.tokens += step3;
+        root.last = utc("2026-11-14T10:11:00Z");
+
+        let mut rows2 = Rows {
+            sessions: Vec::new(),
+            warnings: Vec::new(),
+        };
+        let second = add_agy(
+            &mut rows2,
+            &[root, child],
+            &first.recorded,
+            &projs,
+            &pricing,
+            "atlas",
+            home,
+            true,
+            now,
+        );
+        assert_eq!(second.tokens.len(), 1, "{:?}", second.tokens);
+        assert_eq!(second.tokens[0].input, step3.input);
+        assert_eq!(second.tokens[0].out, step3.out);
+        assert_eq!(second.tokens[0].agent_answers, 0);
+        assert_eq!(second.tokens[0].answers, 1);
+        assert_eq!(
+            second.tokens[0].company,
+            Some(crate::money::Company::Google)
+        );
+        assert_eq!(second.recorded[&root_id].steps, 3);
+        assert_eq!(second.recorded[&child_id].steps, 1);
+    }
+
+    #[test]
+    fn an_exited_agy_process_on_linux_shows_idle_even_when_last_step_had_tool_calls() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let now = utc("2026-11-14T10:12:00Z");
+        let projs = projects();
+        let pricing = Pricing::Unknown {
+            reason: "no history".to_string(),
+        };
+        let step = Tokens {
+            input: 10_000,
+            out: 2_000,
+            cw: 0,
+            cr: 0,
+        };
+        let busy_exited = crate::agy_sessions::AgySession {
+            id: "cccccccc-cccc-4ccc-8ccc-cccccccccccc".to_string(),
+            cwd: Some(ATLAS_CWD.to_string()),
+            model: Some("gemini-3.5-pro".to_string()),
+            started: now - Duration::minutes(4),
+            last: now - Duration::minutes(1),
+            tokens: step,
+            steps: vec![(
+                now - Duration::minutes(1),
+                "gemini-3.5-pro".to_string(),
+                step,
+            )],
+            last_hour: Some(step),
+            turn: crate::agy_sessions::AgyTurnState::Busy,
+            title: Some("Mid-tool exit".to_string()),
+            parent: None,
+            agent_kind: None,
+            holds_open: false,
+            transcript_file: home.join("c/transcript.jsonl"),
+            recorded_file: PathBuf::from("c/.system_generated/logs/transcript.jsonl"),
+        };
+        let waiting_exited = crate::agy_sessions::AgySession {
+            id: "dddddddd-dddd-4ddd-8ddd-dddddddddddd".to_string(),
+            turn: crate::agy_sessions::AgyTurnState::Waiting,
+            ..busy_exited.clone()
+        };
+
+        assert!(agy_needs_process_walk(
+            std::slice::from_ref(&busy_exited),
+            now
+        ));
+
+        let mut linux_rows = Rows {
+            sessions: Vec::new(),
+            warnings: Vec::new(),
+        };
+        add_agy(
+            &mut linux_rows,
+            &[busy_exited.clone(), waiting_exited.clone()],
+            &BTreeMap::new(),
+            &projs,
+            &pricing,
+            "atlas",
+            home,
+            true,
+            now,
+        );
+        assert_eq!(linux_rows.sessions.len(), 2);
+        assert!(
+            linux_rows
+                .sessions
+                .iter()
+                .all(|row| row.status == LiveStatus::Idle),
+            "exited agy on Linux must show Idle: {:?}",
+            linux_rows.sessions
+        );
+
+        let mut non_linux_rows = Rows {
+            sessions: Vec::new(),
+            warnings: Vec::new(),
+        };
+        add_agy(
+            &mut non_linux_rows,
+            &[busy_exited, waiting_exited],
+            &BTreeMap::new(),
+            &projs,
+            &pricing,
+            "atlas",
+            home,
+            false,
+            now,
+        );
+        assert_eq!(non_linux_rows.sessions.len(), 2);
+        let statuses: BTreeMap<&str, &LiveStatus> = non_linux_rows
+            .sessions
+            .iter()
+            .map(|r| (r.session.as_str(), &r.status))
+            .collect();
+        assert_eq!(
+            statuses["cccccccc-cccc-4ccc-8ccc-cccccccccccc"],
+            &LiveStatus::Busy
+        );
+        assert_eq!(
+            statuses["dddddddd-dddd-4ddd-8ddd-dddddddddddd"],
+            &LiveStatus::Waiting
         );
     }
 }
