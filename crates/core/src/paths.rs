@@ -352,7 +352,25 @@ impl AgyPaths {
     /// The folder under the real home. `agy` names no variable that moves it.
     pub fn resolve() -> Result<AgyPaths, PathsError> {
         let home = dirs::home_dir().ok_or(PathsError::NoHome)?;
-        Ok(Self::at(&home.join(".gemini").join("antigravity-cli")))
+        Ok(Self::from_gemini_dir(&home.join(".gemini")))
+    }
+
+    /// The `botrave`-managed Antigravity store under the real home
+    /// (`~/.local/share/botrave-agy/antigravity-cli`).
+    pub fn botrave_resolve() -> Result<AgyPaths, PathsError> {
+        let home = dirs::home_dir().ok_or(PathsError::NoHome)?;
+        Ok(Self::botrave_in_home(&home))
+    }
+
+    /// The `botrave`-managed Antigravity store under `home`
+    /// (`<home>/.local/share/botrave-agy/antigravity-cli`).
+    pub fn botrave_in_home(home: &Path) -> AgyPaths {
+        Self::from_gemini_dir(&home.join(".local").join("share").join("botrave-agy"))
+    }
+
+    /// The `agy` store for a given `--gemini-dir` (`<gemini_dir>/antigravity-cli`).
+    pub fn from_gemini_dir(gemini_dir: &Path) -> AgyPaths {
+        Self::at(&gemini_dir.join("antigravity-cli"))
     }
 
     /// The files of a given `agy` folder.
@@ -366,6 +384,97 @@ impl AgyPaths {
     pub fn settings_file(&self) -> PathBuf {
         self.dir.join("settings.json")
     }
+
+    /// `<dir>/brain`: per-conversation logs and subagent messages.
+    pub fn brain_dir(&self) -> PathBuf {
+        self.dir.join("brain")
+    }
+
+    /// `<dir>/conversations`: SQLite conversation databases held open by live `agy`.
+    pub fn conversations_dir(&self) -> PathBuf {
+        self.dir.join("conversations")
+    }
+
+    /// `<dir>/annotations`: protobuf-text conversation annotations (titles).
+    pub fn annotations_dir(&self) -> PathBuf {
+        self.dir.join("annotations")
+    }
+
+    /// Preserve `seeds` in order and append [`Self::from_gemini_dir`] for any
+    /// `--gemini-dir <dir>` or `--gemini-dir=<dir>` found on a running `agy`
+    /// (or `agy.exe`) process, deduplicating by store path.
+    pub fn discover_stores(
+        seeds: &[AgyPaths],
+        procs: &dyn crate::harness::ProcSource,
+    ) -> Vec<AgyPaths> {
+        let mut stores = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        for seed in seeds {
+            if seen.insert(seed.dir.clone()) {
+                stores.push(seed.clone());
+            }
+        }
+        let Ok(mut pids) = procs.pids() else {
+            return stores;
+        };
+        pids.sort_unstable();
+        for pid in pids {
+            let Some(argv) = procs.cmdline(pid) else {
+                continue;
+            };
+            let Some(program) = argv.first() else {
+                continue;
+            };
+            let name = program.rsplit(['/', '\\']).next().unwrap_or(program);
+            if name != "agy" && !name.eq_ignore_ascii_case("agy.exe") {
+                continue;
+            }
+            for gemini_dir in agy_gemini_dirs(&argv[1..]) {
+                let path = Path::new(gemini_dir);
+                let store = if path.is_relative() {
+                    let Some(cwd) = procs.cwd(pid) else {
+                        continue;
+                    };
+                    Self::from_gemini_dir(&cwd.join(path))
+                } else {
+                    Self::from_gemini_dir(path)
+                };
+                if seen.insert(store.dir.clone()) {
+                    stores.push(store);
+                }
+            }
+        }
+        stores
+    }
+}
+
+/// Extract every `--gemini-dir <dir>` / `--gemini-dir=<dir>` value from `agy`
+/// arguments before `--`, requiring a non-empty value not starting with `-`.
+fn agy_gemini_dirs(args: &[String]) -> Vec<&str> {
+    let opts = match args.iter().position(|arg| arg == "--") {
+        Some(end) => &args[..end],
+        None => args,
+    };
+    let valid = |value: &str| !value.is_empty() && !value.starts_with('-');
+    let mut dirs = Vec::new();
+    let mut index = 0;
+    while index < opts.len() {
+        let arg = &opts[index];
+        if arg == "--gemini-dir" {
+            if let Some(value) = opts.get(index + 1) {
+                if valid(value) {
+                    dirs.push(value.as_str());
+                    index += 1;
+                }
+            }
+        } else if let Some(value) = arg.strip_prefix("--gemini-dir=") {
+            if valid(value) {
+                dirs.push(value);
+            }
+        }
+        index += 1;
+    }
+    dirs
 }
 
 /// The environment variables that place the Harness's sessions folder and
@@ -1818,5 +1927,107 @@ mod tests {
                 "an empty or relative PATH entry was searched: {value:?}"
             );
         }
+    }
+
+    #[test]
+    fn agy_discover_stores_collects_gemini_dir_from_agy_acp_command_line() {
+        use std::collections::BTreeMap;
+
+        struct FakeProcs {
+            cmdlines: BTreeMap<u32, Vec<String>>,
+        }
+
+        impl crate::harness::ProcSource for FakeProcs {
+            fn pids(&self) -> std::io::Result<Vec<u32>> {
+                Ok(self.cmdlines.keys().copied().collect())
+            }
+            fn open_files(&self, _pid: u32) -> std::io::Result<Vec<PathBuf>> {
+                Ok(Vec::new())
+            }
+            fn parent(&self, _pid: u32) -> Option<u32> {
+                None
+            }
+            fn cmdline(&self, pid: u32) -> Option<Vec<String>> {
+                self.cmdlines.get(&pid).cloned()
+            }
+            fn has_proc_table(&self) -> bool {
+                true
+            }
+        }
+
+        let botrave = AgyPaths::botrave_in_home(Path::new("/home/sam"));
+        assert_eq!(
+            botrave.dir,
+            Path::new("/home/sam/.local/share/botrave-agy/antigravity-cli")
+        );
+        assert_eq!(
+            botrave.brain_dir(),
+            Path::new("/home/sam/.local/share/botrave-agy/antigravity-cli/brain")
+        );
+        assert_eq!(
+            botrave.conversations_dir(),
+            Path::new("/home/sam/.local/share/botrave-agy/antigravity-cli/conversations")
+        );
+        assert_eq!(
+            botrave.annotations_dir(),
+            Path::new("/home/sam/.local/share/botrave-agy/antigravity-cli/annotations")
+        );
+
+        let default_store = AgyPaths::from_gemini_dir(Path::new("/home/sam/.gemini"));
+        let seeds = vec![default_store.clone(), botrave.clone()];
+
+        let s = |args: &[&str]| args.iter().map(|a| (*a).to_string()).collect::<Vec<_>>();
+        let procs = FakeProcs {
+            cmdlines: BTreeMap::from([
+                // Separate flag form on `agy acp`
+                (
+                    2001,
+                    s(&[
+                        "/usr/local/bin/agy",
+                        "acp",
+                        "--gemini-dir",
+                        "/home/sam/custom-gemini",
+                    ]),
+                ),
+                // Equals form on `agy.exe`
+                (
+                    2002,
+                    s(&[
+                        r"C:\Users\sam\bin\agy.exe",
+                        "--gemini-dir=/home/sam/alt-gemini",
+                        "acp",
+                    ]),
+                ),
+                // Duplicate of seed (with trailing slash) and duplicate of 2001
+                (
+                    2003,
+                    s(&[
+                        "agy",
+                        "acp",
+                        "--gemini-dir",
+                        "/home/sam/.local/share/botrave-agy/",
+                    ]),
+                ),
+                (2004, s(&["agy", "--gemini-dir=/home/sam/custom-gemini/"])),
+                // Non-agy binary ignored
+                (
+                    2005,
+                    s(&["/usr/bin/node", "--gemini-dir", "/home/sam/not-agy"]),
+                ),
+                // Missing / flag-like value ignored
+                (2006, s(&["agy", "--gemini-dir", "--acp"])),
+            ]),
+        };
+
+        let discovered = AgyPaths::discover_stores(&seeds, &procs);
+        assert_eq!(
+            discovered,
+            vec![
+                default_store,
+                botrave,
+                AgyPaths::from_gemini_dir(Path::new("/home/sam/custom-gemini")),
+                AgyPaths::from_gemini_dir(Path::new("/home/sam/alt-gemini")),
+            ]
+        );
     }
 }

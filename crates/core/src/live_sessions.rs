@@ -2115,6 +2115,7 @@ mod tests {
     fn session_file() -> SessionFile {
         SessionFile {
             pid: 41822,
+            host_pid: None,
             session_id: SESSION.to_string(),
             cwd: ATLAS_CWD.to_string(),
             started_at: 1794612960232,

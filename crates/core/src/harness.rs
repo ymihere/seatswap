@@ -841,6 +841,36 @@ pub trait ProcSource {
     fn open_files(&self, pid: u32) -> io::Result<Vec<PathBuf>>;
     /// The pid's parent, when the system says.
     fn parent(&self, pid: u32) -> Option<u32>;
+    /// The argv of `pid` (from `/proc/<pid>/cmdline` on Linux), when available.
+    fn cmdline(&self, _pid: u32) -> Option<Vec<String>> {
+        None
+    }
+    /// The current working directory of `pid` (from `/proc/<pid>/cwd` on Linux),
+    /// when available.
+    fn cwd(&self, _pid: u32) -> Option<PathBuf> {
+        None
+    }
+    /// Whether this source reads a real (or simulated) process table. `true`
+    /// for Linux [`RealProc`] and tests that set it.
+    fn has_proc_table(&self) -> bool {
+        false
+    }
+}
+
+/// Split `/proc/<pid>/cmdline` bytes on NUL terminators into argv strings.
+/// An empty buffer (kernel thread / zombie) or a lone NUL gives `None`.
+#[cfg(any(target_os = "linux", test))]
+fn parse_cmdline(bytes: &[u8]) -> Option<Vec<String>> {
+    let trimmed = bytes.strip_suffix(&[0]).unwrap_or(bytes);
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(
+        trimmed
+            .split(|byte| *byte == 0)
+            .map(|part| String::from_utf8_lossy(part).into_owned())
+            .collect(),
+    )
 }
 
 /// The real `/proc` on Linux; elsewhere it has no processes to walk, and
@@ -882,6 +912,19 @@ impl ProcSource for RealProc {
 
     fn parent(&self, pid: u32) -> Option<u32> {
         crate::sessions::proc_parent(pid)
+    }
+
+    fn cmdline(&self, pid: u32) -> Option<Vec<String>> {
+        let bytes = fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+        parse_cmdline(&bytes)
+    }
+
+    fn cwd(&self, pid: u32) -> Option<PathBuf> {
+        fs::read_link(format!("/proc/{pid}/cwd")).ok()
+    }
+
+    fn has_proc_table(&self) -> bool {
+        true
     }
 }
 
@@ -1907,5 +1950,29 @@ mod tests {
         let owners = proc_links(&paths, &procs, &claude_pids).owners;
 
         assert_eq!(owners.get(JOB).map(String::as_str), Some(SESSION));
+    }
+
+    #[test]
+    fn parse_cmdline_splits_nul_separated_argv() {
+        assert_eq!(parse_cmdline(b""), None);
+        assert_eq!(parse_cmdline(b"\0"), None);
+        assert_eq!(
+            parse_cmdline(b"/usr/local/bin/agy\0acp\0--gemini-dir\0/home/sam/agy\0"),
+            Some(vec![
+                "/usr/local/bin/agy".to_string(),
+                "acp".to_string(),
+                "--gemini-dir".to_string(),
+                "/home/sam/agy".to_string(),
+            ])
+        );
+        assert_eq!(
+            parse_cmdline(b"claude\0--flag\0\0"),
+            Some(vec![
+                "claude".to_string(),
+                "--flag".to_string(),
+                String::new(),
+            ])
+        );
+        assert_eq!(parse_cmdline(b"claude"), Some(vec!["claude".to_string()]));
     }
 }

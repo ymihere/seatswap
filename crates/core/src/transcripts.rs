@@ -23,7 +23,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::atomic::{self, Access};
 use crate::history::TokenRecord;
-use crate::paths::{AppPaths, ClaudePaths};
+use crate::paths::{AgyPaths, AppPaths, ClaudePaths};
 use crate::project::{self, ProjectKey};
 
 /// The version of the state files this module writes and reads.
@@ -61,6 +61,9 @@ const HARNESS_STATE_FILE: &str = "harness.json";
 /// The state file that remembers which Codex rollout totals were already
 /// written to the history, beside the Harness state file.
 const CODEX_STATE_FILE: &str = "codex.json";
+/// The state file that remembers which Antigravity conversation steps were
+/// already written to the history, beside the Harness and Codex state files.
+const AGY_STATE_FILE: &str = "agy.json";
 
 /// `file` below `root`, so a saved total finds the file again when the store
 /// moves; a file outside `root` is kept as it is. The one relative-path helper
@@ -172,6 +175,20 @@ pub struct CodexRecorded {
     /// The rollout file below `<codex home>/sessions`; an absolute path from an
     /// old or hand-written state file is used as it is.
     pub file: PathBuf,
+}
+
+/// What one Antigravity (`agy`) conversation already has in the history: its
+/// token totals, the number of `PLANNER_RESPONSE` steps already recorded, its
+/// transcript path below a store's `brain/` folder, and its last known `cwd`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgyRecorded {
+    pub tokens: Tokens,
+    pub steps: u64,
+    #[serde(default)]
+    pub file: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
 }
 
 /// A flash job link kept after its Claude Code session left the scan state: the
@@ -381,6 +398,12 @@ pub struct ScanState {
     /// means none.
     #[serde(default)]
     pub codex_recorded: BTreeMap<String, CodexRecorded>,
+    /// The tokens, recorded step count, transcript path, and last known `cwd`
+    /// of each Antigravity conversation already written to the history. Kept
+    /// in its own `agy.json` beside `harness.json` and `codex.json`; absent in
+    /// an old state folder means none.
+    #[serde(default)]
+    pub agy_recorded: BTreeMap<String, AgyRecorded>,
     /// The project folders whose state changed since the last save.
     #[serde(skip)]
     changed: BTreeSet<String>,
@@ -390,6 +413,9 @@ pub struct ScanState {
     /// Whether `codex_recorded` changed since the last save.
     #[serde(skip)]
     codex_changed: bool,
+    /// Whether `agy_recorded` changed since the last save.
+    #[serde(skip)]
+    agy_changed: bool,
 }
 
 impl ScanState {
@@ -423,10 +449,10 @@ impl ScanState {
             }
             if matches!(
                 path.file_name().and_then(|name| name.to_str()),
-                Some(HARNESS_STATE_FILE) | Some(CODEX_STATE_FILE)
+                Some(HARNESS_STATE_FILE) | Some(CODEX_STATE_FILE) | Some(AGY_STATE_FILE)
             ) {
-                // The Harness and Codex token memories are read on their own,
-                // and a transcript load must not delete them.
+                // The Harness, Codex and Antigravity token memories are read on
+                // their own, and a transcript load must not delete them.
                 continue;
             }
             let kind = entry.file_type().map_err(|source| TranscriptError::Io {
@@ -452,6 +478,8 @@ impl ScanState {
         let codex_path = dir.join(CODEX_STATE_FILE);
         RecordedTotals::of(&mut state.codex_recorded, &mut state.codex_changed)
             .load(&codex_path)?;
+        let agy_path = dir.join(AGY_STATE_FILE);
+        RecordedTotals::of(&mut state.agy_recorded, &mut state.agy_changed).load(&agy_path)?;
 
         for path in &paths {
             let bytes = fs::read(path).map_err(|source| TranscriptError::Io {
@@ -503,7 +531,7 @@ impl ScanState {
     /// a total. A total without a known file (an old state file) is kept.
     pub fn prune_harness_recorded(&mut self, sessions: &Path) {
         RecordedTotals::of(&mut self.harness_recorded, &mut self.harness_changed).prune(
-            sessions,
+            &[sessions.to_path_buf()],
             &BTreeSet::new(),
             |recorded| recorded.file.as_deref(),
         );
@@ -523,9 +551,30 @@ impl ScanState {
     /// state file is checked as it is.
     pub fn prune_codex_recorded(&mut self, sessions: &Path, read_ids: &BTreeSet<String>) {
         RecordedTotals::of(&mut self.codex_recorded, &mut self.codex_changed).prune(
-            sessions,
+            &[sessions.to_path_buf()],
             read_ids,
             |recorded| Some(recorded.file.as_path()),
+        );
+    }
+
+    /// Remember which Antigravity conversation totals were written to the
+    /// history, so the next pass writes only what grew. The state is saved
+    /// with the next [`save`](Self::save).
+    pub fn set_agy_recorded(&mut self, recorded: &BTreeMap<String, AgyRecorded>) {
+        RecordedTotals::of(&mut self.agy_recorded, &mut self.agy_changed).set(recorded);
+    }
+
+    /// Drop a recorded Antigravity conversation total when its transcript file
+    /// no longer exists below any store's `brain/` folder **and** its
+    /// conversation id was not read in this pass. Entries without a recorded
+    /// file path, or whose file cannot be checked because of an I/O error, are
+    /// kept.
+    pub fn prune_agy_recorded(&mut self, stores: &[AgyPaths], read_ids: &BTreeSet<String>) {
+        let roots: Vec<PathBuf> = stores.iter().map(AgyPaths::brain_dir).collect();
+        RecordedTotals::of(&mut self.agy_recorded, &mut self.agy_changed).prune(
+            &roots,
+            read_ids,
+            |recorded| recorded.file.as_deref(),
         );
     }
 
@@ -668,7 +717,11 @@ impl ScanState {
         }
 
         let dir = app.transcripts_state_dir();
-        if !self.changed.is_empty() || self.harness_changed || self.codex_changed {
+        if !self.changed.is_empty()
+            || self.harness_changed
+            || self.codex_changed
+            || self.agy_changed
+        {
             atomic::ensure_private_dir(&dir).map_err(|source| TranscriptError::Io {
                 path: dir.clone(),
                 source,
@@ -717,6 +770,16 @@ impl ScanState {
                 Some(BTreeMap::new())
             };
             written += RecordedTotals::of(&mut self.codex_recorded, &mut self.codex_changed)
+                .save(&path, extra)?;
+        }
+        if self.agy_changed {
+            let path = dir.join(AGY_STATE_FILE);
+            let extra = if self.agy_recorded.is_empty() {
+                None
+            } else {
+                Some(BTreeMap::new())
+            };
+            written += RecordedTotals::of(&mut self.agy_recorded, &mut self.agy_changed)
                 .save(&path, extra)?;
         }
         self.version = STATE_VERSION;
@@ -1253,16 +1316,18 @@ impl AgentEnds {
     }
 }
 
-/// Whether an agent's transcript ends with the agent's final answer: its last
-/// whole non-blank line is an `assistant` entry whose `message.stop_reason` is
-/// `"end_turn"`.
+/// Whether a transcript ends with a final answer: `Some(true)` if its last
+/// non-blank whole JSON line is an `assistant` entry whose `message.stop_reason`
+/// is `"end_turn"`; `Some(false)` if at least one non-blank whole line exists
+/// and the last one is anything else; `None` if the file is missing, unreadable,
+/// empty, or has no whole non-blank line yet.
 ///
 /// Only the end of the file is read. A torn last line (no newline yet, because
 /// the file is still being written) is ignored, and the line before it decides.
 /// Blank lines at the end are not entries either, so the last non-blank whole
-/// line decides. A missing or unreadable file is `false`.
-pub fn agent_ended(path: &Path) -> bool {
-    let decided = last_line_where(path, u64::MAX, |bytes| {
+/// line decides.
+pub fn transcript_ended(path: &Path) -> Option<bool> {
+    last_line_where(path, u64::MAX, |bytes| {
         let ended = serde_json::from_slice::<EndLine>(bytes).is_ok_and(|line| {
             line.kind.as_deref() == Some("assistant")
                 && line
@@ -1272,8 +1337,15 @@ pub fn agent_ended(path: &Path) -> bool {
                     == Some("end_turn")
         });
         Some(ended)
-    });
-    matches!(decided, Ok(Some(true)))
+    })
+    .ok()
+    .flatten()
+}
+
+/// Whether an agent's transcript ends with the agent's final answer (see
+/// [`transcript_ended`]). A missing, unreadable, or empty file is `false`.
+pub fn agent_ended(path: &Path) -> bool {
+    transcript_ended(path) == Some(true)
 }
 
 /// How far back from a transcript's end [`last_answer_at`] looks for an answer:
@@ -1547,10 +1619,10 @@ impl From<StateFileV1> for StateFile {
     }
 }
 
-/// One recorded-totals state file: `harness.json` or `codex.json`. Both hold
-/// the version, the recorded totals and, for the Harness store, the job links
-/// of Claude Code sessions that left the scan state. The extra keys come after
-/// `recorded`, as `harness.json` has always written them.
+/// One recorded-totals state file: `harness.json`, `codex.json`, or `agy.json`.
+/// Each holds the version, the recorded totals and, for the Harness store, the
+/// job links of Claude Code sessions that left the scan state. The extra keys
+/// come after `recorded`, as `harness.json` has always written them.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RecordedFile<T> {
@@ -1562,7 +1634,7 @@ struct RecordedFile<T> {
 
 /// One store's recorded token totals, seen through the map and changed flag it
 /// lives in. The loader, saver, setter and pruner are written once here for
-/// both `harness.json` and `codex.json`.
+/// `harness.json`, `codex.json`, and `agy.json`.
 struct RecordedTotals<'a, T> {
     recorded: &'a mut BTreeMap<String, T>,
     /// Whether `recorded` changed since the last save.
@@ -1624,13 +1696,13 @@ where
         }
     }
 
-    /// Drop a recorded total when its file no longer exists below `root` and no
-    /// rollout of its session id was read in this pass. One metadata call per
-    /// recorded id; a file that cannot be read is still there, so a failed read
-    /// never drops a total.
+    /// Drop a recorded total when its file no longer exists below any of
+    /// `roots` and its session id was not read in this pass. A file that cannot
+    /// be checked (permission or I/O error), or a relative file when `roots` is
+    /// empty, is kept.
     fn prune(
         &mut self,
-        root: &Path,
+        roots: &[PathBuf],
         read_ids: &BTreeSet<String>,
         file_of: impl Fn(&T) -> Option<&Path>,
     ) {
@@ -1642,20 +1714,26 @@ where
             let Some(file) = file_of(recorded) else {
                 return true;
             };
-            let path = if file.is_absolute() {
-                file.to_path_buf()
+            let gone = if file.is_absolute() {
+                matches!(
+                    fs::metadata(file),
+                    Err(source) if source.kind() == io::ErrorKind::NotFound
+                )
+            } else if roots.is_empty() {
+                false
             } else {
-                root.join(file)
+                roots.iter().all(|root| {
+                    matches!(
+                        fs::metadata(root.join(file)),
+                        Err(source) if source.kind() == io::ErrorKind::NotFound
+                    )
+                })
             };
-            match fs::metadata(&path) {
-                Ok(_) => true,
-                Err(source) if source.kind() == io::ErrorKind::NotFound => {
-                    dropped = true;
-                    false
-                }
-                // The file cannot be checked (a permission or an I/O error):
-                // it is not known to be gone, so its total stays.
-                Err(_) => true,
+            if gone {
+                dropped = true;
+                false
+            } else {
+                true
             }
         });
         if dropped {
@@ -6035,5 +6113,184 @@ mod tests {
             !state.codex_recorded.contains_key(SESSION_B),
             "a total whose file is gone and whose session was not read goes"
         );
+    }
+
+    #[test]
+    fn transcript_ended_distinguishes_end_turn_from_in_flight_turn_and_empty_file() {
+        let (_tmp, claude, _app) = fixture();
+        let dir = folder(&claude, FOLDER);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("{SESSION}.jsonl"));
+
+        assert_eq!(transcript_ended(&path), None, "a missing file");
+
+        fs::write(&path, "").unwrap();
+        assert_eq!(transcript_ended(&path), None, "an empty file");
+
+        fs::write(&path, "\n   \n").unwrap();
+        assert_eq!(transcript_ended(&path), None, "only blank lines");
+
+        fs::write(&path, assistant_ending("msg_torn", AT)).unwrap();
+        assert_eq!(
+            transcript_ended(&path),
+            None,
+            "a single torn line without newline is not a whole line yet"
+        );
+
+        let end_line = format!("{}\n", assistant_ending("msg_done", AT));
+        fs::write(&path, &end_line).unwrap();
+        assert_eq!(transcript_ended(&path), Some(true), "completed end_turn");
+
+        fs::write(&path, format!("{end_line}\n  \n{{\"type\":\"user\"")).unwrap();
+        assert_eq!(
+            transcript_ended(&path),
+            Some(true),
+            "trailing blank lines and a torn line keep the previous end_turn"
+        );
+
+        write_lines(
+            &dir,
+            &format!("{SESSION}.jsonl"),
+            &[agent_call("msg_tool", AT, "toolu_1", "Read")],
+        );
+        assert_eq!(
+            transcript_ended(&path),
+            Some(false),
+            "a tool_use turn is still in flight"
+        );
+
+        write_lines(
+            &dir,
+            &format!("{SESSION}.jsonl"),
+            &[
+                assistant_ending("msg_done", AT),
+                user_string("continue", AT),
+            ],
+        );
+        assert_eq!(
+            transcript_ended(&path),
+            Some(false),
+            "a user message after end_turn starts a new in-flight turn"
+        );
+    }
+
+    #[test]
+    fn agy_recorded_round_trips_in_its_own_state_file_and_prunes_removed_transcripts() {
+        let (tmp, claude, app) = fixture();
+        let store_a = AgyPaths::at(&tmp.path().join("agy-a"));
+        let store_b = AgyPaths::at(&tmp.path().join("agy-b"));
+        let rel_a = PathBuf::from(format!("{SESSION}/.system_generated/logs/transcript.jsonl"));
+        let rel_b = PathBuf::from(format!(
+            "{SESSION_B}/.system_generated/logs/transcript.jsonl"
+        ));
+        let existing_in_b = store_b.brain_dir().join(&rel_a);
+        fs::create_dir_all(existing_in_b.parent().unwrap()).unwrap();
+        fs::write(&existing_in_b, "{}\n").unwrap();
+
+        let kept_in_read_ids = "33333333-3333-4333-8333-333333333333".to_string();
+        let kept_without_file = "44444444-4444-4444-8444-444444444444".to_string();
+
+        let recorded = BTreeMap::from([
+            (
+                SESSION.to_string(),
+                AgyRecorded {
+                    tokens: Tokens {
+                        input: 12_000,
+                        out: 950,
+                        cw: 0,
+                        cr: 4_000,
+                    },
+                    steps: 3,
+                    file: Some(rel_a.clone()),
+                    cwd: Some("/home/sam/projects/atlas".to_string()),
+                },
+            ),
+            (
+                SESSION_B.to_string(),
+                AgyRecorded {
+                    tokens: Tokens {
+                        input: 5_000,
+                        out: 400,
+                        cw: 0,
+                        cr: 1_000,
+                    },
+                    steps: 1,
+                    file: Some(rel_b.clone()),
+                    cwd: None,
+                },
+            ),
+            (
+                kept_in_read_ids.clone(),
+                AgyRecorded {
+                    tokens: Tokens {
+                        input: 1_000,
+                        out: 100,
+                        cw: 0,
+                        cr: 0,
+                    },
+                    steps: 1,
+                    file: Some(PathBuf::from(
+                        "33333333-3333-4333-8333-333333333333/.system_generated/logs/transcript.jsonl",
+                    )),
+                    cwd: Some("/home/sam/projects/ledger".to_string()),
+                },
+            ),
+            (
+                kept_without_file.clone(),
+                AgyRecorded {
+                    tokens: Tokens {
+                        input: 500,
+                        out: 50,
+                        cw: 0,
+                        cr: 0,
+                    },
+                    steps: 1,
+                    file: None,
+                    cwd: None,
+                },
+            ),
+        ]);
+
+        let mut state = ScanState::default();
+        state.set_agy_recorded(&recorded);
+        let written = state
+            .save(&claude, &app, at("2026-11-14T10:08:00Z"))
+            .expect("agy state is written");
+        assert_eq!(written, 1);
+        assert!(
+            app.transcripts_state_dir().join("agy.json").is_file(),
+            "agy_recorded lives in its own agy.json state file"
+        );
+
+        let mut loaded = ScanState::load(&app).expect("agy state loads back");
+        assert_eq!(loaded.agy_recorded, recorded);
+
+        loaded.prune_agy_recorded(
+            &[store_a, store_b],
+            &BTreeSet::from([kept_in_read_ids.clone()]),
+        );
+        assert!(
+            loaded.agy_recorded.contains_key(SESSION),
+            "transcript still exists in store_b"
+        );
+        assert!(
+            !loaded.agy_recorded.contains_key(SESSION_B),
+            "removed transcript absent from every store and not read is pruned"
+        );
+        assert!(
+            loaded.agy_recorded.contains_key(&kept_in_read_ids),
+            "conversation read in this pass is kept even if its old file moved"
+        );
+        assert!(
+            loaded.agy_recorded.contains_key(&kept_without_file),
+            "entry without a recorded file path is kept"
+        );
+
+        let rewritten = loaded
+            .save(&claude, &app, at("2026-11-14T10:09:00Z"))
+            .expect("pruned agy state is written");
+        assert_eq!(rewritten, 1);
+        let reloaded = ScanState::load(&app).expect("reloaded after prune");
+        assert_eq!(reloaded.agy_recorded, loaded.agy_recorded);
     }
 }

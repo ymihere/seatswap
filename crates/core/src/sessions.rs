@@ -4,6 +4,7 @@
 //! session leaves its file behind, still `busy`. Only [`Liveness`] decides, and
 //! [`SystemProbe`] is the answer for this system.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -58,6 +59,11 @@ impl<'de> Deserialize<'de> for SessionStatus {
 #[serde(rename_all = "camelCase")]
 pub struct SessionFile {
     pub pid: u32,
+    /// The host PID resolved by [`Liveness::host_pid`] during [`running`].
+    /// Differs from `pid` when Claude Code runs inside a `bwrap --unshare-pid`
+    /// PID namespace.
+    #[serde(skip)]
+    pub host_pid: Option<u32>,
     pub session_id: String,
     pub cwd: String,
     pub started_at: i64,
@@ -74,6 +80,102 @@ pub struct SessionFile {
 /// Is the process that wrote this file still running?
 pub trait Liveness {
     fn alive(&self, file: &SessionFile) -> bool;
+    /// The live process's host PID, or `None` when it is not running.
+    fn host_pid(&self, file: &SessionFile) -> Option<u32> {
+        self.alive(file).then_some(file.pid)
+    }
+}
+
+/// A persistent headless / ACP Claude Code process found in the process table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeadlessClaude {
+    pub host_pid: u32,
+    pub session_id: String,
+    pub cwd: Option<String>,
+}
+
+/// Discover persistent headless / ACP `claude` processes (`--session-id`,
+/// `--resume`, or `-r`, excluding `--no-session-persistence`) from `procs`.
+/// Deduplicates by `session_id`, keeping the lowest `host_pid` on ties.
+pub fn headless_claude_processes(procs: &dyn crate::harness::ProcSource) -> Vec<HeadlessClaude> {
+    let Ok(pids) = procs.pids() else {
+        return Vec::new();
+    };
+    let mut by_session: BTreeMap<String, HeadlessClaude> = BTreeMap::new();
+    for pid in pids {
+        let Some(argv) = procs.cmdline(pid) else {
+            continue;
+        };
+        let Some(program) = argv.first() else {
+            continue;
+        };
+        let name = program.rsplit(['/', '\\']).next().unwrap_or(program);
+        if name != "claude" && !name.eq_ignore_ascii_case("claude.exe") {
+            continue;
+        }
+        let Some(session_id) = headless_session_id(&argv[1..]) else {
+            continue;
+        };
+        let keep = match by_session.get(&session_id) {
+            Some(existing) => pid < existing.host_pid,
+            None => true,
+        };
+        if keep {
+            let cwd = procs.cwd(pid).and_then(|path| {
+                let text = path.to_string_lossy();
+                (!text.is_empty()).then(|| project::canonical_cwd(&text))
+            });
+            by_session.insert(
+                session_id.clone(),
+                HeadlessClaude {
+                    host_pid: pid,
+                    session_id,
+                    cwd,
+                },
+            );
+        }
+    }
+    let mut out: Vec<HeadlessClaude> = by_session.into_values().collect();
+    out.sort_by(|a, b| {
+        a.host_pid
+            .cmp(&b.host_pid)
+            .then_with(|| a.session_id.cmp(&b.session_id))
+    });
+    out
+}
+
+/// Extract `--session-id <id>`, `--session-id=<id>`, `--resume <id>`,
+/// `--resume=<id>`, or `-r <id>` from `claude` options before `--`, ignoring
+/// any command line carrying `--no-session-persistence`.
+fn headless_session_id(args: &[String]) -> Option<String> {
+    let opts = match args.iter().position(|arg| arg == "--") {
+        Some(end) => &args[..end],
+        None => args,
+    };
+    if opts.iter().any(|arg| arg == "--no-session-persistence") {
+        return None;
+    }
+    let valid = |value: &str| !value.is_empty() && !value.starts_with('-');
+    let mut index = 0;
+    while index < opts.len() {
+        let arg = &opts[index];
+        if arg == "--session-id" || arg == "--resume" || arg == "-r" {
+            if let Some(value) = opts.get(index + 1) {
+                if valid(value) {
+                    return Some(value.clone());
+                }
+            }
+        } else if let Some(value) = arg
+            .strip_prefix("--session-id=")
+            .or_else(|| arg.strip_prefix("--resume="))
+        {
+            if valid(value) {
+                return Some(value.to_string());
+            }
+        }
+        index += 1;
+    }
+    None
 }
 
 /// The session files that were read, and the names of the ones that did not parse.
@@ -83,8 +185,8 @@ pub struct Running {
     pub skipped: Vec<String>,
 }
 
-/// Every session file whose process is alive, sorted by `started_at`, then `pid`.
-/// A missing folder is an empty list.
+/// Every session file whose process is alive, sorted by `started_at`, then `pid`,
+/// then `host_pid`. A missing folder is an empty list.
 pub fn running(claude: &ClaudePaths, probe: &dyn Liveness) -> Result<Running, SessionsError> {
     let dir = claude.sessions_dir();
     let entries = match fs::read_dir(&dir) {
@@ -117,8 +219,9 @@ pub fn running(claude: &ClaudePaths, probe: &dyn Liveness) -> Result<Running, Se
             continue;
         }
         match read_session_file(&entry.path()) {
-            Read::Listed(file) => {
-                if probe.alive(&file) {
+            Read::Listed(mut file) => {
+                if let Some(host_pid) = probe.host_pid(&file) {
+                    file.host_pid = Some(host_pid);
                     sessions.push(*file);
                 }
             }
@@ -130,6 +233,7 @@ pub fn running(claude: &ClaudePaths, probe: &dyn Liveness) -> Result<Running, Se
         a.started_at
             .cmp(&b.started_at)
             .then_with(|| a.pid.cmp(&b.pid))
+            .then_with(|| a.host_pid.cmp(&b.host_pid))
     });
     skipped.sort();
     Ok(Running { sessions, skipped })
@@ -225,32 +329,113 @@ pub fn newer_than_tested(version: &str) -> bool {
 }
 
 #[cfg(target_os = "linux")]
-pub struct SystemProbe;
+pub struct SystemProbe {
+    ns_pids: std::sync::OnceLock<std::collections::HashMap<(u32, String), u32>>,
+}
 
 #[cfg(target_os = "linux")]
 impl SystemProbe {
     pub fn new() -> io::Result<SystemProbe> {
-        Ok(SystemProbe)
+        Ok(SystemProbe {
+            ns_pids: std::sync::OnceLock::new(),
+        })
     }
 }
 
 #[cfg(target_os = "linux")]
 impl Liveness for SystemProbe {
     fn alive(&self, file: &SessionFile) -> bool {
-        let path = format!("/proc/{}/stat", file.pid);
-        let stat = match fs::read_to_string(path) {
-            Ok(stat) => stat,
-            Err(_) => return false,
-        };
-        stat_is_alive(&stat, &file.proc_start)
+        self.host_pid(file).is_some()
     }
+
+    fn host_pid(&self, file: &SessionFile) -> Option<u32> {
+        let path = format!("/proc/{}/stat", file.pid);
+        if let Ok(stat) = fs::read_to_string(path) {
+            if stat_is_alive(&stat, &file.proc_start) {
+                return Some(file.pid);
+            }
+        }
+        let map = self.ns_pids.get_or_init(scan_ns_pids);
+        map.get(&(file.pid, file.proc_start.clone())).copied()
+    }
+}
+
+/// Lazily scan `/proc/<pid>/status` (`NSpid:`) and `/proc/<pid>/stat` once to
+/// map `(inner_ns_pid, start_time) -> host_pid` for live namespaced processes
+/// (e.g. Claude Code inside `bwrap --unshare-pid`).
+#[cfg(target_os = "linux")]
+fn scan_ns_pids() -> std::collections::HashMap<(u32, String), u32> {
+    let mut map = std::collections::HashMap::new();
+    let Ok(entries) = fs::read_dir("/proc") else {
+        return map;
+    };
+    let mut pids = Vec::new();
+    for entry in entries.flatten() {
+        if let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse::<u32>().ok())
+        {
+            pids.push(pid);
+        }
+    }
+    pids.sort_unstable();
+    for pid in pids {
+        let Ok(status) = fs::read_to_string(format!("/proc/{pid}/status")) else {
+            continue;
+        };
+        if nspids_from_status(&status).is_none() {
+            continue;
+        }
+        let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) else {
+            continue;
+        };
+        if let Some((host_pid, inner_pids, start_time)) = parse_nspid_and_stat(&status, &stat) {
+            for inner_pid in inner_pids {
+                map.entry((inner_pid, start_time.clone()))
+                    .or_insert(host_pid);
+            }
+        }
+    }
+    map
+}
+
+/// Extract `(host_pid, inner_ns_pids)` from the `NSpid:` line of
+/// `/proc/<pid>/status` when the process runs in a nested PID namespace
+/// (at least two PIDs listed).
+#[cfg(any(target_os = "linux", test))]
+fn nspids_from_status(status: &str) -> Option<(u32, Vec<u32>)> {
+    let nspids: Vec<u32> = status
+        .lines()
+        .find_map(|line| line.strip_prefix("NSpid:"))?
+        .split_whitespace()
+        .map(str::parse::<u32>)
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    if nspids.len() < 2 {
+        return None;
+    }
+    Some((nspids[0], nspids[1..].to_vec()))
+}
+
+/// Parse `/proc/<pid>/status` (`NSpid:`) and `/proc/<pid>/stat` for a live
+/// (`state != "Z" && state != "X"`) namespaced process into
+/// `(host_pid, inner_ns_pids, start_time)`.
+#[cfg(any(target_os = "linux", test))]
+fn parse_nspid_and_stat(status: &str, stat: &str) -> Option<(u32, Vec<u32>, String)> {
+    let (state, start_time) = state_and_start_time(stat)?;
+    if state == "Z" || state == "X" {
+        return None;
+    }
+    let (host_pid, inner_pids) = nspids_from_status(status)?;
+    Some((host_pid, inner_pids, start_time.to_string()))
 }
 
 /// Fields 3 (state), 4 (parent pid) and 22 (start time) of `/proc/<pid>/stat`.
 /// The text after the last `)` starts at field 3, so the start time is the 19th
 /// field after the state; the command name in `(…)` may itself contain spaces
 /// and `)`.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", test))]
 fn state_start_and_parent(stat: &str) -> Option<(&str, &str, u32)> {
     let mut fields = stat.rsplit_once(')')?.1.split_whitespace();
     let state = fields.next()?;
@@ -261,7 +446,7 @@ fn state_start_and_parent(stat: &str) -> Option<(&str, &str, u32)> {
 
 /// Field 3 (state) and field 22 (start time) of `/proc/<pid>/stat`, through
 /// [`state_start_and_parent`].
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", test))]
 fn state_and_start_time(stat: &str) -> Option<(&str, &str)> {
     state_start_and_parent(stat).map(|(state, start_time, _)| (state, start_time))
 }
@@ -481,6 +666,7 @@ mod tests {
     fn session_file(pid: u32, proc_start: &str) -> SessionFile {
         SessionFile {
             pid,
+            host_pid: None,
             session_id: "7c1e4b2a-9d3f-4e6a-b8c5-2f0a1d7e9b34".to_string(),
             cwd: "/home/sam/projects/atlas".to_string(),
             started_at: 1794612960232,
@@ -799,5 +985,246 @@ mod tests {
         assert!(!probe.alive(&file));
         file.messaging_socket_path = None;
         assert!(!probe.alive(&file));
+    }
+
+    #[test]
+    fn namespaced_pid_in_bwrap_matches_its_host_process_by_start_time() {
+        let stat_for = |pid: u32, state: &str, start: &str| {
+            let before_start: Vec<String> = (1..=18).map(|value| value.to_string()).collect();
+            format!(
+                "{pid} (claude) {state} {} {start} 1 1 0 -1 123 0 0 0 0 0 0 0 0 0 0 0 0 0",
+                before_start.join(" ")
+            )
+        };
+        let status_for = |nspids: &str| {
+            format!("Name:\tclaude\nState:\tS (sleeping)\nNSpid:\t{nspids}\nUid:\t1000\n")
+        };
+
+        let first =
+            parse_nspid_and_stat(&status_for("51001\t2"), &stat_for(51001, "S", "19664719"));
+        assert_eq!(first, Some((51001, vec![2], "19664719".to_string())));
+
+        let second =
+            parse_nspid_and_stat(&status_for("52002\t2"), &stat_for(52002, "S", "19665100"));
+        assert_eq!(second, Some((52002, vec![2], "19665100".to_string())));
+
+        let nested = parse_nspid_and_stat(
+            &status_for("53003\t42\t2"),
+            &stat_for(53003, "R", "19665200"),
+        );
+        assert_eq!(nested, Some((53003, vec![42, 2], "19665200".to_string())));
+
+        assert_eq!(
+            parse_nspid_and_stat(&status_for("51001\t2"), &stat_for(51001, "Z", "19664719")),
+            None,
+            "a zombie in a namespace is not alive"
+        );
+        assert_eq!(
+            parse_nspid_and_stat(&status_for("51001\t2"), &stat_for(51001, "X", "19664719")),
+            None,
+            "a dead process in a namespace is not alive"
+        );
+        assert_eq!(
+            parse_nspid_and_stat(&status_for("41822"), &stat_for(41822, "S", "19664719")),
+            None,
+            "a host process without an inner namespace pid is not added to the fallback map"
+        );
+
+        // Two bwrap sessions sharing inner PID 2 resolve to their own host PIDs by start time.
+        let mut map = HashMap::new();
+        for (status, stat) in [
+            (status_for("51001\t2"), stat_for(51001, "S", "19664719")),
+            (status_for("52002\t2"), stat_for(52002, "S", "19665100")),
+            (status_for("54004\t2"), stat_for(54004, "Z", "19665300")),
+        ] {
+            if let Some((host_pid, inner_pids, start_time)) = parse_nspid_and_stat(&status, &stat) {
+                for inner_pid in inner_pids {
+                    map.insert((inner_pid, start_time.clone()), host_pid);
+                }
+            }
+        }
+        assert_eq!(map.get(&(2, "19664719".to_string())), Some(&51001));
+        assert_eq!(map.get(&(2, "19665100".to_string())), Some(&52002));
+        assert_eq!(map.get(&(2, "19665300".to_string())), None);
+
+        // `sessions::running` records the host PID returned by `Liveness::host_pid`.
+        struct NsProbe(HashMap<(u32, String), u32>);
+        impl Liveness for NsProbe {
+            fn alive(&self, file: &SessionFile) -> bool {
+                self.host_pid(file).is_some()
+            }
+            fn host_pid(&self, file: &SessionFile) -> Option<u32> {
+                self.0.get(&(file.pid, file.proc_start.clone())).copied()
+            }
+        }
+
+        let (_tmp, claude, dir) = folder();
+        let bwrap_file = edited(LINUX_FILE, |object| {
+            object.insert("pid".to_string(), 2.into());
+        });
+        write(&dir, "2.json", &bwrap_file);
+        let probe = NsProbe(map);
+        let found = running(&claude, &probe).unwrap();
+        assert_eq!(found.sessions.len(), 1);
+        assert_eq!(found.sessions[0].pid, 2);
+        assert_eq!(found.sessions[0].host_pid, Some(51001));
+
+        // Default `Liveness::host_pid` returns `Some(file.pid)` when alive, `None` when dead.
+        let direct = FakeProbe(HashMap::from([(41822, "19664719".to_string())]));
+        assert_eq!(
+            direct.host_pid(&session_file(41822, "19664719")),
+            Some(41822)
+        );
+        assert_eq!(direct.host_pid(&session_file(41822, "99999999")), None);
+    }
+
+    #[test]
+    fn headless_claude_processes_finds_session_id_and_resume_and_skips_no_persistence() {
+        struct FakeProcs {
+            cmdlines: BTreeMap<u32, Vec<String>>,
+            cwds: BTreeMap<u32, PathBuf>,
+        }
+
+        impl crate::harness::ProcSource for FakeProcs {
+            fn pids(&self) -> io::Result<Vec<u32>> {
+                // Reverse order so dedup exercises replacing a higher host_pid with a lower one.
+                Ok(self.cmdlines.keys().rev().copied().collect())
+            }
+            fn open_files(&self, _pid: u32) -> io::Result<Vec<PathBuf>> {
+                Ok(Vec::new())
+            }
+            fn parent(&self, _pid: u32) -> Option<u32> {
+                None
+            }
+            fn cmdline(&self, pid: u32) -> Option<Vec<String>> {
+                self.cmdlines.get(&pid).cloned()
+            }
+            fn cwd(&self, pid: u32) -> Option<PathBuf> {
+                self.cwds.get(&pid).cloned()
+            }
+            fn has_proc_table(&self) -> bool {
+                true
+            }
+        }
+
+        let s = |args: &[&str]| args.iter().map(|a| (*a).to_string()).collect::<Vec<_>>();
+        let procs = FakeProcs {
+            cmdlines: BTreeMap::from([
+                (
+                    1001,
+                    s(&[
+                        "/usr/local/bin/claude",
+                        "-p",
+                        "--input-format",
+                        "stream-json",
+                        "--session-id",
+                        "11111111-1111-4111-8111-111111111111",
+                    ]),
+                ),
+                (
+                    1002,
+                    s(&[
+                        r"C:\Users\sam\bin\claude.exe",
+                        "--session-id=22222222-2222-4222-8222-222222222222",
+                    ]),
+                ),
+                (
+                    1003,
+                    s(&["claude", "--resume", "33333333-3333-4333-8333-333333333333"]),
+                ),
+                (
+                    1004,
+                    s(&["claude", "--resume=44444444-4444-4444-8444-444444444444"]),
+                ),
+                (
+                    1005,
+                    s(&[
+                        "/home/sam/.local/bin/claude",
+                        "-r",
+                        "55555555-5555-4555-8555-555555555555",
+                    ]),
+                ),
+                // Skipped: --no-session-persistence
+                (
+                    1006,
+                    s(&[
+                        "claude",
+                        "-p",
+                        "--session-id",
+                        "66666666-6666-4666-8666-666666666666",
+                        "--no-session-persistence",
+                    ]),
+                ),
+                // Skipped: flag-like or empty id
+                (1007, s(&["claude", "-r", "--verbose"])),
+                (1008, s(&["claude", "--session-id="])),
+                // Skipped: not claude binary
+                (
+                    1009,
+                    s(&[
+                        "/usr/bin/claude-code",
+                        "--session-id",
+                        "77777777-7777-4777-8777-777777777777",
+                    ]),
+                ),
+                // Duplicate session_id on a higher PID: lower PID (1001) wins.
+                (
+                    2001,
+                    s(&[
+                        "claude",
+                        "--session-id",
+                        "11111111-1111-4111-8111-111111111111",
+                    ]),
+                ),
+                // Skipped: flag appears after `--`
+                (
+                    1010,
+                    s(&[
+                        "claude",
+                        "-p",
+                        "--",
+                        "--session-id",
+                        "88888888-8888-4888-8888-888888888888",
+                    ]),
+                ),
+            ]),
+            cwds: BTreeMap::from([
+                (1001, PathBuf::from("/home/sam/projects/atlas")),
+                (1002, PathBuf::from(r"c:\Users\sam\projects\ledger")),
+                (2001, PathBuf::from("/home/sam/projects/other")),
+            ]),
+        };
+
+        let found = headless_claude_processes(&procs);
+        assert_eq!(
+            found,
+            vec![
+                HeadlessClaude {
+                    host_pid: 1001,
+                    session_id: "11111111-1111-4111-8111-111111111111".to_string(),
+                    cwd: Some("/home/sam/projects/atlas".to_string()),
+                },
+                HeadlessClaude {
+                    host_pid: 1002,
+                    session_id: "22222222-2222-4222-8222-222222222222".to_string(),
+                    cwd: Some(r"C:\Users\sam\projects\ledger".to_string()),
+                },
+                HeadlessClaude {
+                    host_pid: 1003,
+                    session_id: "33333333-3333-4333-8333-333333333333".to_string(),
+                    cwd: None,
+                },
+                HeadlessClaude {
+                    host_pid: 1004,
+                    session_id: "44444444-4444-4444-8444-444444444444".to_string(),
+                    cwd: None,
+                },
+                HeadlessClaude {
+                    host_pid: 1005,
+                    session_id: "55555555-5555-4555-8555-555555555555".to_string(),
+                    cwd: None,
+                },
+            ]
+        );
     }
 }
