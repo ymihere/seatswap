@@ -5394,7 +5394,8 @@ with every sessions pass.
   `claude` processes with `--session-id` or `--resume`/`-r` (skipping `--no-session-persistence`).
 - **`paths.rs`:** `AgyPaths` adds `botrave_resolve()`, `botrave_in_home(home)`,
   `from_gemini_dir(dir)`, `brain_dir()`, `conversations_dir()`, `annotations_dir()`, and
-  `discover_stores(seeds, procs)` (appending live `agy --gemini-dir <dir>` stores, deduplicated).
+  `discover_stores(seeds, procs)` (preserving deduplicated `seeds` everywhere and, when
+  `procs.has_proc_table()` is true on Linux, appending live `agy --gemini-dir <dir>` stores).
 - **`transcripts.rs`:** adds `AgyRecorded` persisted in `transcripts-state/agy.json` via
   `ScanState::{agy_recorded, set_agy_recorded, prune_agy_recorded}` (generalizing
   `RecordedTotals::prune` across multiple roots), and `pub fn transcript_ended(path) -> Option<bool>`.

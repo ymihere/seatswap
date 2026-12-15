@@ -400,9 +400,11 @@ impl AgyPaths {
         self.dir.join("annotations")
     }
 
-    /// Preserve `seeds` in order and append [`Self::from_gemini_dir`] for any
+    /// Preserve `seeds` in order (deduplicated) and, when `procs` has a process
+    /// table (Linux `/proc`), append [`Self::from_gemini_dir`] for any
     /// `--gemini-dir <dir>` or `--gemini-dir=<dir>` found on a running `agy`
-    /// (or `agy.exe`) process, deduplicating by store path.
+    /// (or `agy.exe`) process. On Windows and macOS `RealProc` has no process
+    /// table, so only the deduplicated `seeds` are returned.
     pub fn discover_stores(
         seeds: &[AgyPaths],
         procs: &dyn crate::harness::ProcSource,
@@ -413,6 +415,9 @@ impl AgyPaths {
             if seen.insert(seed.dir.clone()) {
                 stores.push(seed.clone());
             }
+        }
+        if !procs.has_proc_table() {
+            return stores;
         }
         let Ok(mut pids) = procs.pids() else {
             return stores;
@@ -1935,6 +1940,7 @@ mod tests {
 
         struct FakeProcs {
             cmdlines: BTreeMap<u32, Vec<String>>,
+            cwds: BTreeMap<u32, PathBuf>,
         }
 
         impl crate::harness::ProcSource for FakeProcs {
@@ -1950,31 +1956,45 @@ mod tests {
             fn cmdline(&self, pid: u32) -> Option<Vec<String>> {
                 self.cmdlines.get(&pid).cloned()
             }
+            fn cwd(&self, pid: u32) -> Option<PathBuf> {
+                self.cwds.get(&pid).cloned()
+            }
             fn has_proc_table(&self) -> bool {
                 true
             }
         }
 
-        let botrave = AgyPaths::botrave_in_home(Path::new("/home/sam"));
-        assert_eq!(
-            botrave.dir,
-            Path::new("/home/sam/.local/share/botrave-agy/antigravity-cli")
-        );
+        // Build from a temp folder so every absolute path has a drive prefix on
+        // Windows too (`Path::new("/home/sam").is_absolute()` is `false` there).
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("sam");
+        let botrave_base = home.join(".local").join("share").join("botrave-agy");
+        let botrave = AgyPaths::botrave_in_home(&home);
+        assert_eq!(botrave.dir, botrave_base.join("antigravity-cli"));
         assert_eq!(
             botrave.brain_dir(),
-            Path::new("/home/sam/.local/share/botrave-agy/antigravity-cli/brain")
+            botrave_base.join("antigravity-cli").join("brain")
         );
         assert_eq!(
             botrave.conversations_dir(),
-            Path::new("/home/sam/.local/share/botrave-agy/antigravity-cli/conversations")
+            botrave_base.join("antigravity-cli").join("conversations")
         );
         assert_eq!(
             botrave.annotations_dir(),
-            Path::new("/home/sam/.local/share/botrave-agy/antigravity-cli/annotations")
+            botrave_base.join("antigravity-cli").join("annotations")
         );
 
-        let default_store = AgyPaths::from_gemini_dir(Path::new("/home/sam/.gemini"));
+        let default_store = AgyPaths::from_gemini_dir(&home.join(".gemini"));
+        let custom_dir = home.join("custom-gemini");
+        let alt_dir = home.join("alt-gemini");
+        let work_dir = home.join("work");
         let seeds = vec![default_store.clone(), botrave.clone()];
+
+        let sep = std::path::MAIN_SEPARATOR;
+        let botrave_trailing = format!("{}{sep}", botrave_base.display());
+        let custom_trailing = format!("{}{sep}", custom_dir.display());
+        let alt_flag = format!("--gemini-dir={}", alt_dir.display());
+        let custom_dup_flag = format!("--gemini-dir={custom_trailing}");
 
         let s = |args: &[&str]| args.iter().map(|a| (*a).to_string()).collect::<Vec<_>>();
         let procs = FakeProcs {
@@ -1982,41 +2002,50 @@ mod tests {
                 // Separate flag form on `agy acp`
                 (
                     2001,
-                    s(&[
-                        "/usr/local/bin/agy",
-                        "acp",
-                        "--gemini-dir",
-                        "/home/sam/custom-gemini",
-                    ]),
+                    vec![
+                        "/usr/local/bin/agy".to_string(),
+                        "acp".to_string(),
+                        "--gemini-dir".to_string(),
+                        custom_dir.display().to_string(),
+                    ],
                 ),
                 // Equals form on `agy.exe`
                 (
                     2002,
-                    s(&[
-                        r"C:\Users\sam\bin\agy.exe",
-                        "--gemini-dir=/home/sam/alt-gemini",
-                        "acp",
-                    ]),
+                    vec![
+                        r"C:\Users\sam\bin\agy.exe".to_string(),
+                        alt_flag,
+                        "acp".to_string(),
+                    ],
                 ),
-                // Duplicate of seed (with trailing slash) and duplicate of 2001
+                // Duplicate of seed (with trailing separator) and duplicate of 2001
                 (
                     2003,
-                    s(&[
-                        "agy",
-                        "acp",
-                        "--gemini-dir",
-                        "/home/sam/.local/share/botrave-agy/",
-                    ]),
+                    vec![
+                        "agy".to_string(),
+                        "acp".to_string(),
+                        "--gemini-dir".to_string(),
+                        botrave_trailing,
+                    ],
                 ),
-                (2004, s(&["agy", "--gemini-dir=/home/sam/custom-gemini/"])),
+                (2004, vec!["agy".to_string(), custom_dup_flag]),
                 // Non-agy binary ignored
                 (
                     2005,
-                    s(&["/usr/bin/node", "--gemini-dir", "/home/sam/not-agy"]),
+                    vec![
+                        "/usr/bin/node".to_string(),
+                        "--gemini-dir".to_string(),
+                        home.join("not-agy").display().to_string(),
+                    ],
                 ),
                 // Missing / flag-like value ignored
                 (2006, s(&["agy", "--gemini-dir", "--acp"])),
+                // Relative `--gemini-dir` resolved against the process's cwd
+                (2007, s(&["agy", "acp", "--gemini-dir", "rel-gemini"])),
+                // Relative `--gemini-dir` without a known process cwd is skipped
+                (2008, s(&["agy", "acp", "--gemini-dir", "orphan-gemini"])),
             ]),
+            cwds: BTreeMap::from([(2007, work_dir.clone())]),
         };
 
         let discovered = AgyPaths::discover_stores(&seeds, &procs);
@@ -2025,9 +2054,46 @@ mod tests {
             vec![
                 default_store,
                 botrave,
-                AgyPaths::from_gemini_dir(Path::new("/home/sam/custom-gemini")),
-                AgyPaths::from_gemini_dir(Path::new("/home/sam/alt-gemini")),
+                AgyPaths::from_gemini_dir(&custom_dir),
+                AgyPaths::from_gemini_dir(&alt_dir),
+                AgyPaths::from_gemini_dir(&work_dir.join("rel-gemini")),
             ]
+        );
+    }
+
+    #[test]
+    fn agy_discover_stores_without_a_proc_table_keeps_the_seed_stores_only() {
+        struct NoProcTable;
+
+        impl crate::harness::ProcSource for NoProcTable {
+            fn pids(&self) -> std::io::Result<Vec<u32>> {
+                panic!("discover_stores must not walk pids when has_proc_table() is false");
+            }
+            fn open_files(&self, _pid: u32) -> std::io::Result<Vec<PathBuf>> {
+                Ok(Vec::new())
+            }
+            fn parent(&self, _pid: u32) -> Option<u32> {
+                None
+            }
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("sam");
+        let default_store = AgyPaths::from_gemini_dir(&home.join(".gemini"));
+        let botrave = AgyPaths::botrave_in_home(&home);
+        let seeds = vec![
+            default_store.clone(),
+            botrave.clone(),
+            default_store.clone(),
+        ];
+        let expected = vec![default_store, botrave];
+
+        assert_eq!(AgyPaths::discover_stores(&seeds, &NoProcTable), expected);
+
+        #[cfg(not(target_os = "linux"))]
+        assert_eq!(
+            AgyPaths::discover_stores(&seeds, &crate::harness::RealProc),
+            expected
         );
     }
 }

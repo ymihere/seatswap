@@ -1783,8 +1783,9 @@ nothing jumps when it closes.
   the session's transcript ends in an assistant `end_turn`, staying live across turns and closing only
   when their process exits. `/proc/<pid>/environ` is never read.
 - **Antigravity (`agy` and `agy acp`).** Scans `<store>/brain/<id>/.system_generated/logs/transcript.jsonl`
-  across `~/.gemini/antigravity-cli`, `~/.local/share/botrave-agy/antigravity-cli`, and any
-  `--gemini-dir <dir>` seen on a live `agy` command line. Extracts only per-step `PLANNER_RESPONSE`
+  across `~/.gemini/antigravity-cli`, `~/.local/share/botrave-agy/antigravity-cli`, and (on Linux,
+  through `/proc`) any `--gemini-dir <dir>` seen on a live `agy` command line (on Windows and macOS
+  only the seed stores are scanned). Extracts only per-step `PLANNER_RESPONSE`
   counts (`input_tokens`, `output_tokens`, `cache_read_tokens`, `cw = 0`), model slugs, turn state
   (`Waiting` on unanswered `ask_question`, `Idle` on completed final response or when no process holds
   the conversation open on Linux, `Busy` mid-turn), titles from `annotations/<id>.pbtxt` (including

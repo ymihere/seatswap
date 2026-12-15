@@ -1363,11 +1363,8 @@ pub(crate) fn run_pass(
             return pass_without_running(app, recorder, memory, now, summary);
         }
     };
-    let synthesized_ids = if procs.has_proc_table() {
-        synthesize_headless_claude(&mut running.sessions, claude, procs, state, now)
-    } else {
-        HashSet::new()
-    };
+    let synthesized_ids =
+        synthesize_headless_claude(&mut running.sessions, claude, procs, state, now);
 
     summary.running = match count_u32(running.sessions.len(), "the running session count") {
         Ok(count) => count,
@@ -1779,11 +1776,7 @@ pub(crate) fn run_pass(
     if let Some(error) = &memory.agy_error {
         add_warning(&mut summary, error.clone());
     }
-    let agy_stores = if procs.has_proc_table() {
-        AgyPaths::discover_stores(&memory.agy_seeds, procs)
-    } else {
-        memory.agy_seeds.clone()
-    };
+    let agy_stores = AgyPaths::discover_stores(&memory.agy_seeds, procs);
     let agy_walk = agy_stores.iter().any(|store| {
         std::fs::read_dir(store.brain_dir())
             .ok()
@@ -8686,7 +8679,7 @@ mod tests {
     fn headless_claude_acp_session_stays_live_across_turns_and_closes_when_process_exits() {
         let (tmp, claude, app) = fixture();
         let atlas_dir = repo(tmp.path(), "atlas");
-        let atlas_cwd = atlas_dir.to_string_lossy().to_string();
+        let atlas_cwd = project::canonical_cwd(&atlas_dir.to_string_lossy());
         let history_root = tmp.path().join("history");
         let dir = history(&history_root);
         let recorder = Recorder::new(dir.clone());
@@ -8834,8 +8827,8 @@ mod tests {
         let (tmp, claude, app) = fixture();
         let atlas_dir = repo(tmp.path(), "atlas");
         let ledger_dir = repo(tmp.path(), "ledger");
-        let atlas_cwd = atlas_dir.to_string_lossy().to_string();
-        let ledger_cwd = ledger_dir.to_string_lossy().to_string();
+        let atlas_cwd = project::canonical_cwd(&atlas_dir.to_string_lossy());
+        let ledger_cwd = project::canonical_cwd(&ledger_dir.to_string_lossy());
         let history_root = tmp.path().join("history");
         let recorder = Recorder::new(history(&history_root));
         let now = time("2026-11-14T10:00:00Z");
@@ -8919,7 +8912,7 @@ mod tests {
     fn sessions_pass_records_agy_tokens_once_and_counts_waiting_agy_session() {
         let (tmp, claude, app) = fixture();
         let atlas_dir = repo(tmp.path(), "atlas");
-        let atlas_cwd = atlas_dir.to_string_lossy().to_string();
+        let atlas_cwd = project::canonical_cwd(&atlas_dir.to_string_lossy());
         let history_root = tmp.path().join("history");
         let dir = history(&history_root);
         let recorder = Recorder::new(dir.clone());

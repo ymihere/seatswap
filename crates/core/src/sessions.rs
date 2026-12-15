@@ -95,9 +95,13 @@ pub struct HeadlessClaude {
 }
 
 /// Discover persistent headless / ACP `claude` processes (`--session-id`,
-/// `--resume`, or `-r`, excluding `--no-session-persistence`) from `procs`.
+/// `--resume`, or `-r`, excluding `--no-session-persistence`) from `procs`
+/// when `procs` exposes a process table (Linux `/proc`; empty elsewhere).
 /// Deduplicates by `session_id`, keeping the lowest `host_pid` on ties.
 pub fn headless_claude_processes(procs: &dyn crate::harness::ProcSource) -> Vec<HeadlessClaude> {
+    if !procs.has_proc_table() {
+        return Vec::new();
+    }
     let Ok(pids) = procs.pids() else {
         return Vec::new();
     };
