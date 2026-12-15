@@ -6,6 +6,16 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.9.1] - 2026-12-15
+
+### Fixed
+
+- **Windows build and store discovery:** `AgyPaths::discover_stores` and
+  `sessions::headless_claude_processes` now gate `/proc` command-line walks directly on
+  `ProcSource::has_proc_table()` in one code path (returning deduplicated seed stores on Windows and
+  macOS), and `discover_stores`'s unit tests build their paths from platform-native temp folders so
+  Windows CI and release builds pass.
+
 ## [1.9.0] - 2026-12-14
 
 ### Added
@@ -961,7 +971,8 @@ All notable changes to this project are documented here. The format follows
   starts later): it says so and shows the icon as soon as a tray appears; `seatswap panel` opens
   the pop-up meanwhile.
 
-[Unreleased]: https://github.com/ymihere/seatswap/compare/v1.9.0...HEAD
+[Unreleased]: https://github.com/ymihere/seatswap/compare/v1.9.1...HEAD
+[1.9.1]: https://github.com/ymihere/seatswap/compare/v1.9.0...v1.9.1
 [1.9.0]: https://github.com/ymihere/seatswap/compare/v1.8.0...v1.9.0
 [1.8.0]: https://github.com/ymihere/seatswap/compare/v1.7.3...v1.8.0
 [1.7.3]: https://github.com/ymihere/seatswap/compare/v1.7.2...v1.7.3
