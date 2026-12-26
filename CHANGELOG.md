@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.9.2] - 2026-12-26
+
 ### Fixed
 
 - **Single-model limits no longer drive the binding quota:** `Usage::binding` now considers only
@@ -979,7 +981,8 @@ All notable changes to this project are documented here. The format follows
   starts later): it says so and shows the icon as soon as a tray appears; `seatswap panel` opens
   the pop-up meanwhile.
 
-[Unreleased]: https://github.com/ymihere/seatswap/compare/v1.9.1...HEAD
+[Unreleased]: https://github.com/ymihere/seatswap/compare/v1.9.2...HEAD
+[1.9.2]: https://github.com/ymihere/seatswap/compare/v1.9.1...v1.9.2
 [1.9.1]: https://github.com/ymihere/seatswap/compare/v1.9.0...v1.9.1
 [1.9.0]: https://github.com/ymihere/seatswap/compare/v1.8.0...v1.9.0
 [1.8.0]: https://github.com/ymihere/seatswap/compare/v1.7.3...v1.8.0
