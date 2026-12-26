@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.9.3] - 2026-12-26
+
+### Fixed
+
+- **Rust 1.101 Clippy CI compatibility:** replaced `(typical_usd > 0.0).then(|| usd / typical_usd)`
+  in `burn::usd_hours` with an explicit `if`/`else` so GitHub Actions' Rust 1.101
+  `clippy::unnecessary_lazy_evaluations` lint passes cleanly across all platforms.
+
 ## [1.9.2] - 2026-12-26
 
 ### Fixed
@@ -981,7 +989,8 @@ All notable changes to this project are documented here. The format follows
   starts later): it says so and shows the icon as soon as a tray appears; `seatswap panel` opens
   the pop-up meanwhile.
 
-[Unreleased]: https://github.com/ymihere/seatswap/compare/v1.9.2...HEAD
+[Unreleased]: https://github.com/ymihere/seatswap/compare/v1.9.3...HEAD
+[1.9.3]: https://github.com/ymihere/seatswap/compare/v1.9.2...v1.9.3
 [1.9.2]: https://github.com/ymihere/seatswap/compare/v1.9.1...v1.9.2
 [1.9.1]: https://github.com/ymihere/seatswap/compare/v1.9.0...v1.9.1
 [1.9.0]: https://github.com/ymihere/seatswap/compare/v1.8.0...v1.9.0

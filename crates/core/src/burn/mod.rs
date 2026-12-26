@@ -102,7 +102,11 @@ fn week_weight(week: i64) -> f64 {
 /// `None` when `typical_usd` is 0.0, because no hours can be computed then. The
 /// one dollars-to-hours conversion (spec §2.3, §2.4).
 pub fn usd_hours(usd: f64, typical_usd: f64) -> Option<f64> {
-    (typical_usd > 0.0).then(|| usd / typical_usd)
+    if typical_usd > 0.0 {
+        Some(usd / typical_usd)
+    } else {
+        None
+    }
 }
 
 /// API dollars of work per clock hour of the week, in the local time of the
