@@ -790,7 +790,9 @@ fn highest_limit_index(limits: &[Limit]) -> Option<usize> {
 }
 
 /// Exactly one limit is active: the one with the highest percent, the first of
-/// equals. The one rule both a provider reading and [`Usage::binding`] use.
+/// equals. Provider readings call this so every limit slice follows the same
+/// highest-percent tie-break; [`Usage::binding`] applies that rule only to
+/// whole-account limits.
 pub(crate) fn mark_highest_active(limits: &mut [Limit]) {
     if let Some(index) = highest_limit_index(limits) {
         limits[index].is_active = true;
@@ -850,13 +852,25 @@ impl Usage {
             .filter(|limit| limit.kind == LimitKind::WeeklyScoped)
     }
 
-    /// The active limit, else the one with the highest percentage, else none.
-    /// The highest is the first of equals, as [`mark_highest_active`] chooses.
+    /// The active whole-account limit (5 h session or all-model week, i.e.
+    /// [`Limit::blocks_whole_account`]), else the whole-account limit with the
+    /// highest percentage (the first of equals), else none. Single-model and
+    /// other limits never bind the whole account (spec §7.2).
     pub fn binding(&self) -> Option<&Limit> {
-        self.limits
+        let mut highest: Option<&Limit> = None;
+        for limit in self
+            .limits
             .iter()
-            .find(|limit| limit.is_active)
-            .or_else(|| highest_limit_index(&self.limits).map(|index| &self.limits[index]))
+            .filter(|limit| limit.blocks_whole_account())
+        {
+            if limit.is_active {
+                return Some(limit);
+            }
+            if highest.is_none_or(|best| limit.percent > best.percent) {
+                highest = Some(limit);
+            }
+        }
+        highest
     }
 }
 
@@ -1313,8 +1327,9 @@ mod tests {
     fn binding_without_an_active_limit_is_the_first_of_equals() {
         let body = r#"{
           "limits": [
-            { "kind": "weekly_scoped", "percent": 48, "severity": "normal",
+            { "kind": "weekly_scoped", "percent": 94, "severity": "critical",
               "scope": { "model": { "display_name": "Fable" } }, "is_active": false },
+            { "kind": "session", "percent": 48, "severity": "normal", "is_active": false },
             { "kind": "weekly_all", "percent": 48, "severity": "normal", "is_active": false }
           ]
         }"#;
@@ -1323,8 +1338,126 @@ mod tests {
         let _ = captured(&receiver, handle);
 
         let binding = usage.binding().unwrap();
-        assert_eq!(binding.kind, LimitKind::WeeklyScoped);
+        assert_eq!(binding.kind, LimitKind::Session);
         assert_eq!(binding.percent, 48.0);
+    }
+
+    #[test]
+    fn binding_ignores_single_model_limits_even_when_active_or_higher() {
+        // (a) Fable weekly_scoped at 94% (is_active: true) alongside weekly_all (82%)
+        // and session (15%) -> binding() returns WeeklyAll (82%).
+        let body = r#"{
+          "limits": [
+            { "kind": "session", "percent": 15, "severity": "normal", "is_active": false },
+            { "kind": "weekly_all", "percent": 82, "severity": "normal", "is_active": false },
+            { "kind": "weekly_scoped", "percent": 94, "severity": "critical",
+              "scope": { "model": { "display_name": "Fable" } }, "is_active": true }
+          ]
+        }"#;
+        let (base, receiver, handle) = start_server(Reply::ok(body));
+        let usage = api_for(&base).usage(&usage_token()).unwrap();
+        let _ = captured(&receiver, handle);
+
+        let binding = usage.binding().unwrap();
+        assert_eq!(binding.kind, LimitKind::WeeklyAll);
+        assert_eq!(binding.percent, 82.0);
+        assert!(binding.model.is_none());
+
+        // (b) A per-model Session (model: Some("Fable"), 99%, is_active: true) is ignored.
+        let per_model_session = Usage {
+            limits: vec![
+                Limit {
+                    kind: LimitKind::Session,
+                    percent: 99.0,
+                    severity: Severity::Critical,
+                    resets_at: None,
+                    model: Some("Fable".to_string()),
+                    is_active: true,
+                },
+                Limit {
+                    kind: LimitKind::WeeklyAll,
+                    percent: 82.0,
+                    severity: Severity::Normal,
+                    resets_at: None,
+                    model: None,
+                    is_active: false,
+                },
+                Limit {
+                    kind: LimitKind::Session,
+                    percent: 15.0,
+                    severity: Severity::Normal,
+                    resets_at: None,
+                    model: None,
+                    is_active: false,
+                },
+            ],
+            extra_usage_enabled: false,
+            warnings: Vec::new(),
+        };
+        let binding = per_model_session.binding().unwrap();
+        assert_eq!(binding.kind, LimitKind::WeeklyAll);
+        assert_eq!(binding.percent, 82.0);
+        assert!(binding.model.is_none());
+
+        // (c) An active whole-account limit wins even after a higher inactive one.
+        let active_after_higher = Usage {
+            limits: vec![
+                Limit {
+                    kind: LimitKind::Session,
+                    percent: 90.0,
+                    severity: Severity::Critical,
+                    resets_at: None,
+                    model: None,
+                    is_active: false,
+                },
+                Limit {
+                    kind: LimitKind::WeeklyAll,
+                    percent: 50.0,
+                    severity: Severity::Normal,
+                    resets_at: None,
+                    model: None,
+                    is_active: true,
+                },
+            ],
+            extra_usage_enabled: false,
+            warnings: Vec::new(),
+        };
+        let binding = active_after_higher.binding().unwrap();
+        assert_eq!(binding.kind, LimitKind::WeeklyAll);
+        assert_eq!(binding.percent, 50.0);
+
+        // (d) Only single-model or Other limits -> binding() returns None.
+        let non_account_only = Usage {
+            limits: vec![
+                Limit {
+                    kind: LimitKind::WeeklyScoped,
+                    percent: 94.0,
+                    severity: Severity::Critical,
+                    resets_at: None,
+                    model: Some("Fable".to_string()),
+                    is_active: true,
+                },
+                Limit {
+                    kind: LimitKind::Session,
+                    percent: 50.0,
+                    severity: Severity::Normal,
+                    resets_at: None,
+                    model: Some("Gemini".to_string()),
+                    is_active: false,
+                },
+                Limit {
+                    kind: LimitKind::Other("daily_tokens".to_string()),
+                    percent: 42.0,
+                    severity: Severity::Normal,
+                    resets_at: None,
+                    model: None,
+                    is_active: false,
+                },
+            ],
+            extra_usage_enabled: false,
+            warnings: Vec::new(),
+        };
+        assert!(non_account_only.binding().is_none());
     }
 
     #[test]

@@ -489,8 +489,10 @@ For each account it shows:
 - **Week, all models:** percentage and the reset: more than 48h away the weekday and clock time (`Sun 02:00`); otherwise the time until it, `1d 18h` from 24h on, `5h 40min` below.
 - One rule for every reset shown (pop-up, tray menu, CLI): under 24h hours and minutes, 24–48h days and hours, beyond 48h weekday and clock time. Minutes round up, and a reset time is shown rounded up to the full minute: the server sends a moment just before the boundary (`00:59:59.59`), which is meant as `01:00`.
 - **Week, scoped:** one row per scoped weekly limit (e.g. Fable), percentage only beside the week of every model; on a card without that week (Google's) with its reset, as the week's.
-- **Binding limit:** the one with `is_active: true`, or else the highest percentage, the first of
-  equals. This drives the tray icon.
+- **Binding limit:** among the whole-account limits (5h session and all-model week, never a
+  single-model or other limit), the one with `is_active: true`, or else the highest percentage, the
+  first of equals. This drives the tray icon, tray text, tray menu, CLI status/waybar/i3blocks, and
+  near-full polling.
 - **Usable:** the login works, the usage is known, and no limit blocks the account. The week is below 100 %, the 5h session below 100 %, and a per-model limit below 100 % while a running session uses that model. A limit names a model group (its `model`) when it counts only those models: always a `weekly_scoped` week, and a `session` of one group (Google's and a Codex model's own 5h). Only a session and a week that name no model block the whole account; a per-model limit at 100 %, a week or a 5h session, blocks the account only while a session on that model is open (busy or idle); with `readSessions` off, it blocks only while the server marks it as the binding one.
 - **Which limit blocks:** when several limits are at 100 %, the one with the latest reset time is named; one without a reset time comes before one with a time. On a tie the week comes before a model, and a model before the 5h session.
 - **Extra usage / spend:** only if enabled.

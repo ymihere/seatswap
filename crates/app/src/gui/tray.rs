@@ -875,6 +875,63 @@ mod tests {
         assert!(text.contains("accounts.json: nope"), "{text}");
     }
 
+    #[test]
+    fn single_model_limits_do_not_affect_tray_icon_text_menu_or_tooltip() {
+        let now = Utc::now();
+        let scoped_active = usage(vec![
+            limit(
+                LimitKind::Session,
+                15.0,
+                false,
+                Some(now + Duration::minutes(72)),
+            ),
+            limit(
+                LimitKind::WeeklyAll,
+                82.0,
+                false,
+                Some(now + Duration::hours(72)),
+            ),
+            Limit {
+                kind: LimitKind::WeeklyScoped,
+                percent: 94.0,
+                severity: Severity::Critical,
+                resets_at: Some(now + Duration::hours(72)),
+                model: Some("Fable".to_string()),
+                is_active: true,
+            },
+        ]);
+        let views = vec![view(
+            "AC",
+            "Acme",
+            true,
+            Some(scoped_active),
+            LoginState::Ok,
+        )];
+        let settings = Settings {
+            icon_limit: IconLimit::Binding,
+            icon_text: IconText::Percent,
+            tray_text: TrayText::Percent,
+            ..Settings::default()
+        };
+
+        let spec = icon_spec(&views, Some(&settings));
+        assert_eq!(spec.text, "82");
+        assert_eq!(spec.ring.map(|(percent, _)| percent), Some(82.0));
+
+        let text = tray_text(&views, Some(&settings), now);
+        assert_eq!(text, "82%");
+        assert!(!text.contains("94"), "{text}");
+
+        let menu = menu_text(&views[0], now);
+        assert!(menu.starts_with("AC  Acme   82 % · "), "{menu}");
+        assert!(!menu.contains("94"), "{menu}");
+
+        let tip = tooltip(&snapshot_with(views, None), now);
+        assert!(tip.starts_with("AC · Acme — session 15 %"), "{tip}");
+        assert!(tip.contains("week 82 %"), "{tip}");
+        assert!(!tip.contains("94"), "{tip}");
+    }
+
     fn snapshot_with(views: Vec<AccountView>, error: Option<&str>) -> Snapshot {
         Snapshot {
             accounts: Vec::new(),

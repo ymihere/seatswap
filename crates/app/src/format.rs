@@ -7,7 +7,7 @@
 use chrono::Datelike;
 use chrono::{DateTime, FixedOffset, TimeZone, Utc};
 
-use seatswap_core::api::{LimitKind, LoadLevel, Usage};
+use seatswap_core::api::{LoadLevel, Usage};
 use seatswap_core::duration::duration_text;
 use seatswap_core::engine::{AccountView, LoginWarning};
 
@@ -290,15 +290,6 @@ pub(crate) fn class_name(level: Option<LoadLevel>) -> &'static str {
     }
 }
 
-/// What to call a limit in the tooltip: `session` or `week`.
-pub(crate) fn kind_label(kind: &LimitKind) -> &str {
-    match kind {
-        LimitKind::Session => "session",
-        LimitKind::WeeklyAll | LimitKind::WeeklyScoped => "week",
-        LimitKind::Other(other) => other,
-    }
-}
-
 /// The tray tooltip of the live account (spec §8.1):
 /// `AC · Acme — session 97 % (resets 14:40) · week 48 %`.
 pub(crate) fn tooltip(view: &AccountView, usage: &Usage, now: DateTime<Utc>) -> String {
@@ -317,15 +308,9 @@ pub(crate) fn tooltip(view: &AccountView, usage: &Usage, now: DateTime<Utc>) -> 
         details.push(format!("week {} %", integer_percent(week.percent)));
     }
     if details.is_empty() {
-        match usage.binding() {
-            Some(binding) => details.push(format!(
-                "{} {} %",
-                kind_label(&binding.kind),
-                integer_percent(binding.percent)
-            )),
-            // An empty reply must not end the line with a dangling separator.
-            None => return format!("{} · {} — no usage yet", view.abbr, view.label),
-        }
+        // An empty reply or one with only single-model / other limits must not
+        // end the line with a dangling separator.
+        return format!("{} · {} — no usage yet", view.abbr, view.label);
     }
     format!("{} · {} — {}", view.abbr, view.label, details.join(" · "))
 }
@@ -613,7 +598,7 @@ mod tests {
     }
 
     #[test]
-    fn a_tooltip_names_an_other_limit() {
+    fn a_tooltip_ignores_single_model_and_other_limits() {
         use seatswap_core::api::{Limit, LimitKind, Severity};
         use seatswap_core::store::LoginState;
 
@@ -636,7 +621,60 @@ mod tests {
             fetched_at: None,
             last_error: None,
         };
-        let usage = Usage {
+        let now = utc("2026-11-10T12:00:00Z");
+
+        let with_week = Usage {
+            limits: vec![
+                Limit {
+                    kind: LimitKind::WeeklyScoped,
+                    percent: 94.0,
+                    severity: Severity::Critical,
+                    resets_at: None,
+                    model: Some("Fable".to_string()),
+                    is_active: true,
+                },
+                Limit {
+                    kind: LimitKind::WeeklyAll,
+                    percent: 82.0,
+                    severity: Severity::Normal,
+                    resets_at: None,
+                    model: None,
+                    is_active: false,
+                },
+            ],
+            extra_usage_enabled: false,
+            warnings: Vec::new(),
+        };
+        assert_eq!(tooltip(&view, &with_week, now), "AC · Acme — week 82 %");
+
+        let scoped_only = Usage {
+            limits: vec![
+                Limit {
+                    kind: LimitKind::WeeklyScoped,
+                    percent: 94.0,
+                    severity: Severity::Critical,
+                    resets_at: None,
+                    model: Some("Fable".to_string()),
+                    is_active: true,
+                },
+                Limit {
+                    kind: LimitKind::Session,
+                    percent: 80.0,
+                    severity: Severity::Normal,
+                    resets_at: None,
+                    model: Some("Gemini".to_string()),
+                    is_active: false,
+                },
+            ],
+            extra_usage_enabled: false,
+            warnings: Vec::new(),
+        };
+        assert_eq!(
+            tooltip(&view, &scoped_only, now),
+            "AC · Acme — no usage yet"
+        );
+
+        let other_only = Usage {
             limits: vec![Limit {
                 kind: LimitKind::Other("daily_tokens".to_string()),
                 percent: 42.0,
@@ -648,10 +686,7 @@ mod tests {
             extra_usage_enabled: false,
             warnings: Vec::new(),
         };
-        assert_eq!(
-            tooltip(&view, &usage, utc("2026-11-10T12:00:00Z")),
-            "AC · Acme — daily_tokens 42 %"
-        );
+        assert_eq!(tooltip(&view, &other_only, now), "AC · Acme — no usage yet");
     }
 
     #[cfg(feature = "gui")]

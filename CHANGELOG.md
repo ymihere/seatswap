@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **Single-model limits no longer drive the binding quota:** `Usage::binding` now considers only
+  whole-account limits (5h session and all-model week), and `format::tooltip` no longer falls back
+  to single-model or other limits. Per-model limits (such as Claude's `Fable` scoped weekly limit)
+  no longer override the tray tooltip, tray text, tray icon (`iconLimit: "binding"`), tray menu,
+  CLI `status`/`--waybar`/`--i3blocks`, or near-full polling.
+
 ## [1.9.1] - 2026-12-15
 
 ### Fixed

@@ -517,7 +517,9 @@ impl Usage {
     pub fn session(&self) -> Option<&Limit>;      // the Session without a model
     pub fn weekly_all(&self) -> Option<&Limit>;   // the WeeklyAll without a model
     pub fn weekly_scoped(&self) -> impl Iterator<Item = &Limit>;
-    /// The limit with is_active, else the highest percent, else None.
+    /// Among whole-account limits (`blocks_whole_account`: 5 h session and all-model week, never
+    /// single-model or other limits), the one with `is_active`, else the highest percent (first of
+    /// equals), else `None`.
     pub fn binding(&self) -> Option<&Limit>;
 }
 /// §7.3: < 70 Fine, 70–89 Close, ≥ 90 or Critical severity → Critical, ≥ 100 → Locked.
@@ -4743,8 +4745,10 @@ from the base and appends the endpoint's own path, so a base with a path keeps i
 
 The one highest-limit rule lives here too: `highest_limit_index` is the index of the highest percent,
 the first of equals. `mark_highest_active` sets that limit's `is_active` for a provider reading, and
-`Usage::binding` uses the same index for its fallback when no limit is active, so a Claude reply and a
-a Claude reply and an OpenAI or Ollama reading choose the same limit when two are equal.
+`Usage::binding` applies the same highest-percent / first-of-equals rule when no whole-account limit
+is active, considering only whole-account limits (`blocks_whole_account`: 5 h session and all-model
+week, never single-model or other limits), so a Claude reply and an OpenAI or Ollama reading choose
+the same whole-account limit when two are equal.
 
 `transport_error` maps a transport failure: `ConnectionFailed` whose source chain holds an
 `io::Error` of kind `ConnectionRefused` becomes `ApiError::NoConnection` (displayed as `cannot
