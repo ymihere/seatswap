@@ -796,6 +796,33 @@ pub(crate) fn spawn(
     ui: Sender<UiEvent>,
     engine: Sender<EngineCommand>,
 ) -> Result<SessionsHandle, String> {
+    spawn_with_procs(
+        app,
+        claude,
+        history,
+        harness,
+        codex,
+        agy,
+        lookup,
+        ui,
+        engine,
+        harness::RealProc,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_with_procs<P: harness::ProcSource + Send + 'static>(
+    app: AppPaths,
+    claude: ClaudePaths,
+    history: Result<HistoryDir, String>,
+    harness: Result<HarnessPaths, String>,
+    codex: Result<CodexPaths, String>,
+    agy: Result<Vec<AgyPaths>, String>,
+    lookup: Option<LookupClient>,
+    ui: Sender<UiEvent>,
+    engine: Sender<EngineCommand>,
+    procs: P,
+) -> Result<SessionsHandle, String> {
     let stop = Arc::new(AtomicBool::new(false));
     let (commands, command_rx) = mpsc::channel::<SessionsCommand>();
     let latest = Arc::new(Mutex::new(None));
@@ -818,6 +845,7 @@ pub(crate) fn spawn(
                 lookup,
                 ui,
                 engine,
+                procs,
                 thread_stop,
                 command_rx,
                 watch_wake,
@@ -835,7 +863,7 @@ pub(crate) fn spawn(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn run(
+fn run<P: harness::ProcSource>(
     app: AppPaths,
     claude: ClaudePaths,
     history: Result<HistoryDir, String>,
@@ -845,6 +873,7 @@ fn run(
     lookup: Option<LookupClient>,
     ui: Sender<UiEvent>,
     engine: Sender<EngineCommand>,
+    procs: P,
     stop: Arc<AtomicBool>,
     commands: Receiver<SessionsCommand>,
     watch_wake: Sender<SessionsCommand>,
@@ -909,7 +938,7 @@ fn run(
                 &app,
                 &claude,
                 &probe,
-                &harness::RealProc,
+                &procs,
                 recorder.as_ref(),
                 &mut state,
                 &mut memory,
@@ -6885,7 +6914,7 @@ mod tests {
         fs::write(claude.projects_dir(), "not a folder").unwrap();
         let (ui, received) = mpsc::channel();
         let (engine, _engine_rx) = mpsc::channel();
-        let mut handle = spawn(
+        let mut handle = spawn_with_procs(
             app,
             claude,
             Ok(history(&tmp.path().join("history"))),
@@ -6898,6 +6927,7 @@ mod tests {
             None,
             ui,
             engine,
+            NoProc,
         )
         .expect("the sessions thread");
         let client = handle.client();
