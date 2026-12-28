@@ -6,6 +6,8 @@
 // framework.
 
 import {
+  LEVEL_COLORS,
+  TRAY_GREY,
   abbrLetterBoxes,
   applyTheme,
   banner,
@@ -19,8 +21,10 @@ import {
   h,
   hexField,
   iconPreview,
+  isActiveView,
   isColor,
   isObject,
+  limitLevel,
   loginDaysLeft,
   message,
   panel,
@@ -633,12 +637,13 @@ function themeControl(value) {
   return selectWidth(select);
 }
 
-function selectSetting(field, options, label, width) {
+function selectSetting(field, options, label, width, onSaved) {
   const select = selectInput(options, savedValue(field), async (next) => {
     select.disabled = true;
-    await saveField(field, next);
+    const ok = await saveField(field, next);
     select.value = String(savedValue(field));
     select.disabled = false;
+    if (ok && typeof onSaved === "function") onSaved();
   });
   if (label) select.setAttribute("aria-label", label);
   return selectWidth(select, width);
@@ -3047,6 +3052,653 @@ function configFolderPlaceholder() {
   return folder !== "" ? folder : "the config folder in effect is not known";
 }
 
+// ---------------------------------------------------------------------------
+// General → Look → Tray gauges (1.10 U-1): per-provider disc colour and order
+// ---------------------------------------------------------------------------
+
+const TRAY_PROVIDER_ORDER = ["claude", "google", "codex", "ollama"];
+
+const TRAY_PROVIDER_META = {
+  claude: { label: "Claude", brandColor: "#d97757", defaultAbbr: "?" },
+  google: { label: "Gemini", brandColor: "#2563eb", defaultAbbr: "GO" },
+  codex: { label: "Codex", brandColor: "#111318", defaultAbbr: "OA" },
+  ollama: { label: "Ollama", brandColor: "#f8fafc", defaultAbbr: "OL" },
+};
+
+function readTrayGauges() {
+  if (!isObject(state.settings)) {
+    return { entries: null, error: "The settings could not be read." };
+  }
+  const raw = state.settings.trayGauges;
+  if (!Array.isArray(raw)) {
+    return {
+      entries: null,
+      error: `trayGauges is missing or not a list: ${JSON.stringify(raw)}`,
+    };
+  }
+  const seen = new Set();
+  const entries = [];
+  for (const entry of raw) {
+    if (
+      !isObject(entry) ||
+      !Object.prototype.hasOwnProperty.call(TRAY_PROVIDER_META, entry.provider) ||
+      typeof entry.enabled !== "boolean" ||
+      (entry.color !== "provider" && entry.color !== "account")
+    ) {
+      return {
+        entries: null,
+        error: `trayGauges contains an invalid entry: ${JSON.stringify(entry)}`,
+      };
+    }
+    if (seen.has(entry.provider)) {
+      return {
+        entries: null,
+        error: `trayGauges lists ${entry.provider} more than once`,
+      };
+    }
+    seen.add(entry.provider);
+    entries.push({
+      provider: entry.provider,
+      enabled: entry.enabled,
+      color: entry.color,
+    });
+  }
+  if (entries.length !== TRAY_PROVIDER_ORDER.length) {
+    const missing = TRAY_PROVIDER_ORDER.filter((provider) => !seen.has(provider));
+    return {
+      entries: null,
+      error: `trayGauges is missing ${missing.join(", ")}`,
+    };
+  }
+  return { entries, error: null };
+}
+
+function trayProviderInfo(provider) {
+  const meta = TRAY_PROVIDER_META[provider];
+  const snapshot = isObject(state.snapshot) ? state.snapshot : {};
+  if (provider === "claude") {
+    const views = Array.isArray(snapshot.views) ? snapshot.views : [];
+    const active = views.find((view) => isActiveView(view, snapshot)) || null;
+    const found =
+      !snapshot.claudeNotSetUp ||
+      views.length > 0 ||
+      (isObject(snapshot.live) && snapshot.live.kind !== "noLogin");
+    const activeAbbr =
+      active && typeof active.abbr === "string" && active.abbr !== "" ? active.abbr : null;
+    return {
+      provider,
+      found,
+      abbr: activeAbbr || "?",
+      accountColor: active && isColor(active.color) ? active.color : null,
+      usage: active && isObject(active.usage) ? active.usage : null,
+      credits: null,
+      notRunning: false,
+      canConnect: false,
+      activeAbbr,
+    };
+  }
+  const list = Array.isArray(snapshot.trayProviders) ? snapshot.trayProviders : [];
+  const entry = list.find((item) => isObject(item) && item.provider === provider) || null;
+  if (!entry) {
+    return {
+      provider,
+      found: false,
+      abbr: meta.defaultAbbr,
+      accountColor: null,
+      usage: null,
+      credits: null,
+      notRunning: false,
+      canConnect: false,
+      activeAbbr: null,
+    };
+  }
+  const abbr =
+    typeof entry.abbr === "string" && entry.abbr !== "" ? entry.abbr : meta.defaultAbbr;
+  return {
+    provider,
+    found: entry.found === true,
+    abbr,
+    accountColor: isColor(entry.accountColor) ? entry.accountColor : null,
+    usage: isObject(entry.usage) ? entry.usage : null,
+    credits: isObject(entry.credits) ? entry.credits : null,
+    notRunning: entry.notRunning === true,
+    canConnect: entry.canConnect === true,
+    activeAbbr: provider === "codex" && entry.found === true && abbr ? abbr : null,
+  };
+}
+
+function trayProviderStatus(entry, info) {
+  if (!info.found) return { text: "not found — hidden", active: false };
+  if (!entry.enabled) return { text: "off", active: false };
+  if (entry.provider === "claude" && info.activeAbbr) {
+    return { text: `found · active: ${info.activeAbbr}`, active: true };
+  }
+  if (entry.provider === "codex" && info.activeAbbr) {
+    return { text: `found · active: ${info.activeAbbr}`, active: true };
+  }
+  if (entry.provider === "google" && info.canConnect) {
+    return { text: "found · connect agy", active: true };
+  }
+  if (entry.provider === "ollama" && info.notRunning) {
+    return { text: "found · not running", active: true };
+  }
+  return { text: "found", active: true };
+}
+
+function traySessionExtensionTint(level) {
+  if (level === "fine") return "#86efac";
+  if (level === "close") return "#fde047";
+  return "#fca5a5";
+}
+
+function trayLimitColor(limit) {
+  const level = limitLevel(limit);
+  return LEVEL_COLORS[level] || TRAY_GREY;
+}
+
+function traySplitRing(session, week, binding, iconLimit) {
+  let chosen = null;
+  if (iconLimit === "session") chosen = session;
+  else if (iconLimit === "week") chosen = week;
+  else chosen = binding;
+
+  if (
+    iconLimit === "binding" &&
+    session &&
+    week &&
+    chosen === session &&
+    Number(session.percent) > Number(week.percent)
+  ) {
+    const weekColor = trayLimitColor(week);
+    const sessionLevel = limitLevel(session);
+    const sessionBaseColor = LEVEL_COLORS[sessionLevel] || TRAY_GREY;
+    const extColor =
+      sessionBaseColor !== weekColor && Number(week.percent) >= 2
+        ? sessionBaseColor
+        : traySessionExtensionTint(sessionLevel);
+    return {
+      limit: session,
+      ring: { percent: Number(week.percent), color: weekColor },
+      ringExtension: { percent: Number(session.percent), color: extColor },
+    };
+  }
+  if (!chosen || !Number.isFinite(Number(chosen.percent))) {
+    return { limit: null, ring: null, ringExtension: null };
+  }
+  return {
+    limit: chosen,
+    ring: { percent: Number(chosen.percent), color: trayLimitColor(chosen) },
+    ringExtension: null,
+  };
+}
+
+function trayGaugeSpec(entry, info) {
+  const meta = TRAY_PROVIDER_META[entry.provider];
+  const discColor =
+    entry.color === "provider"
+      ? meta.brandColor
+      : isColor(info.accountColor)
+        ? info.accountColor
+        : TRAY_GREY;
+  const iconLimit = savedValue("iconLimit") || "binding";
+  const iconText = savedValue("iconText") || "letters";
+  const limits =
+    info.usage && Array.isArray(info.usage.limits)
+      ? info.usage.limits.filter(
+          (item) => isObject(item) && typeof item.percent === "number" && Number.isFinite(item.percent)
+        )
+      : [];
+
+  let ringResult = { limit: null, ring: null, ringExtension: null };
+  if (entry.provider === "ollama") {
+    if (!info.notRunning) {
+      const monthly = limits.find(
+        (item) => isObject(item.kind) && item.kind.other === "monthly_credits"
+      );
+      if (monthly) {
+        ringResult = {
+          limit: monthly,
+          ring: { percent: Number(monthly.percent), color: trayLimitColor(monthly) },
+          ringExtension: null,
+        };
+      } else {
+        const session = limits.find((item) => item.kind === "session" && !item.model) || null;
+        const week = limits.find((item) => item.kind === "weekly_all" && !item.model) || null;
+        const whole = limits.filter(
+          (item) =>
+            !item.model && (item.kind === "session" || item.kind === "weekly_all")
+        );
+        const binding =
+          whole.find((item) => item.isActive === true) ||
+          whole.reduce(
+            (best, item) => (!best || item.percent > best.percent ? item : best),
+            null
+          );
+        ringResult = traySplitRing(session, week, binding, iconLimit);
+      }
+    }
+  } else if (entry.provider === "google") {
+    const session =
+      limits.find((item) => item.kind === "session" && item.model === "Gemini") || null;
+    const week =
+      limits.find((item) => item.kind === "weekly_scoped" && item.model === "Gemini") || null;
+    const geminiLimits = [session, week].filter(Boolean);
+    const binding =
+      geminiLimits.find((item) => item.isActive === true) ||
+      geminiLimits.reduce(
+        (best, item) => (!best || item.percent > best.percent ? item : best),
+        null
+      );
+    ringResult = traySplitRing(session, week, binding, iconLimit);
+  } else {
+    const session = limits.find((item) => item.kind === "session" && !item.model) || null;
+    const week = limits.find((item) => item.kind === "weekly_all" && !item.model) || null;
+    const whole = limits.filter(
+      (item) => !item.model && (item.kind === "session" || item.kind === "weekly_all")
+    );
+    const binding =
+      whole.find((item) => item.isActive === true) ||
+      whole.reduce((best, item) => (!best || item.percent > best.percent ? item : best), null);
+    ringResult = traySplitRing(session, week, binding, iconLimit);
+  }
+
+  let text = info.abbr || meta.defaultAbbr;
+  if (iconText === "percent" && ringResult.limit) {
+    const whole = Math.round(Number(ringResult.limit.percent));
+    text = whole >= 100 ? "99" : String(Math.max(0, whole));
+  }
+  return {
+    text,
+    discColor,
+    ring: ringResult.ring,
+    ringExtension: ringResult.ringExtension,
+    locked: Boolean(ringResult.limit && Number(ringResult.limit.percent) >= 100),
+  };
+}
+
+function fillAnnulusArc(ctx, cx, cy, outer, inner, a0, a1, color) {
+  if (a1 <= a0) return;
+  ctx.save();
+  ctx.beginPath();
+  const start = -Math.PI / 2 + a0;
+  const end = -Math.PI / 2 + a1;
+  ctx.arc(cx, cy, outer, start, end, false);
+  ctx.arc(cx, cy, inner, end, start, true);
+  ctx.closePath();
+  ctx.fillStyle = color;
+  ctx.fill();
+  ctx.restore();
+}
+
+// Match icon.rs geometry and colours so the Settings preview shows the exact
+// disc colour, contrast text, and Option C split ring / single ring.
+function drawTrayGaugeCanvas(size, spec, ariaLabel) {
+  const dpr = Math.max(2, typeof window !== "undefined" ? window.devicePixelRatio || 1 : 2);
+  const canvas = h("canvas", {
+    class: "tg-canvas",
+    width: String(Math.round(size * dpr)),
+    height: String(Math.round(size * dpr)),
+    style: { width: `${size}px`, height: `${size}px` },
+    "aria-label": ariaLabel || undefined,
+    "aria-hidden": ariaLabel ? undefined : "true",
+  });
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return canvas;
+  ctx.scale(dpr, dpr);
+
+  const cx = size / 2;
+  const cy = size / 2;
+  const outer = Math.max(0.5, size / 2 - 0.5);
+  const ringWidth = Math.min(outer, Math.max(2.0, size / 8));
+  const inner = Math.max(0, outer - ringWidth);
+  const gap = size >= 22 ? 1.0 : 0.0;
+  const discRadius = Math.max(0, inner - gap);
+
+  fillAnnulusArc(ctx, cx, cy, outer, inner, 0, Math.PI * 2, TRAY_GREY);
+
+  if (spec.ring) {
+    const base = Math.max(0, Math.min(100, spec.ring.percent));
+    const ext = spec.ringExtension ? Math.max(0, Math.min(100, spec.ringExtension.percent)) : null;
+    if (ext !== null && ext > base) {
+      const wSweep = Math.PI * 2 * (base / 100);
+      const sSweep = Math.PI * 2 * (ext / 100);
+      if (wSweep > 0) fillAnnulusArc(ctx, cx, cy, outer, inner, 0, wSweep, spec.ring.color);
+      if (sSweep > wSweep) {
+        fillAnnulusArc(ctx, cx, cy, outer, inner, wSweep, sSweep, spec.ringExtension.color);
+      }
+      const midR = (outer + inner) / 2;
+      if (midR > 0) {
+        const sepPx = Math.max(0.9, size / 28);
+        const halfAngle = Math.min(Math.PI / 4, sepPx / 2 / midR);
+        if (base > 1 && ext - base > 1) {
+          fillAnnulusArc(
+            ctx,
+            cx,
+            cy,
+            outer,
+            inner,
+            Math.max(0, wSweep - halfAngle),
+            Math.min(Math.PI * 2, wSweep + halfAngle),
+            "#0f1115"
+          );
+        }
+        if (ext >= 100 && base > 1 && base < 99) {
+          fillAnnulusArc(ctx, cx, cy, outer, inner, -halfAngle, halfAngle, "#0f1115");
+        }
+      }
+    } else if (base > 0) {
+      fillAnnulusArc(
+        ctx,
+        cx,
+        cy,
+        outer,
+        inner,
+        0,
+        Math.PI * 2 * (base / 100),
+        spec.ring.color
+      );
+    }
+  }
+
+  if (discRadius > 0) {
+    ctx.beginPath();
+    ctx.arc(cx, cy, discRadius, 0, Math.PI * 2);
+    ctx.fillStyle = spec.discColor;
+    ctx.fill();
+
+    const text = String(spec.text || "?").slice(0, 2);
+    const discDiameter = discRadius * 2;
+    let fontPx = (discDiameter * (text.length === 1 ? 0.6 : 0.45)) / 0.72;
+    if (size >= 16) fontPx = Math.max(8.5, fontPx);
+    ctx.save();
+    ctx.font = `700 ${fontPx.toFixed(2)}px "DejaVu Sans", Inter, system-ui, sans-serif`;
+    const metrics = ctx.measureText(text);
+    const maxW = discDiameter * 0.82;
+    const scaleX = metrics.width > maxW && metrics.width > 0 ? maxW / metrics.width : 1;
+    ctx.translate(cx, cy);
+    ctx.scale(scaleX, 1);
+    ctx.fillStyle = contrastText(spec.discColor);
+    ctx.textAlign = "center";
+    const yNudge =
+      Number.isFinite(metrics.actualBoundingBoxAscent) &&
+      Number.isFinite(metrics.actualBoundingBoxDescent)
+        ? (metrics.actualBoundingBoxAscent - metrics.actualBoundingBoxDescent) / 2
+        : fontPx * 0.35;
+    ctx.textBaseline = "alphabetic";
+    ctx.fillText(text, 0, yNudge);
+    ctx.restore();
+  }
+
+  if (spec.locked) {
+    const r = Math.max(2.2, size * 0.16);
+    const lx = size - r - 0.8;
+    const ly = size - r - 0.8;
+    ctx.beginPath();
+    ctx.arc(lx, ly, r, 0, Math.PI * 2);
+    ctx.fillStyle = "#0f1115";
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(lx, ly, Math.max(1.2, r - 0.9), 0, Math.PI * 2);
+    ctx.fillStyle = "#ef4444";
+    ctx.fill();
+  }
+
+  return canvas;
+}
+
+function trayGaugesSection() {
+  const row = setting(
+    "Tray gauges",
+    h("span", {
+      class: "mf",
+      text: "Only providers found on this machine are shown in the toolbar.",
+    }),
+    null,
+    "trayGauges"
+  );
+  const body = h("div", { class: "tg-wrap" });
+  const existingError = row.querySelector(".row-error");
+  if (existingError) row.insertBefore(body, existingError);
+  else row.appendChild(body);
+
+  let dragIndex = null;
+  let commitToken = 0;
+
+  function paint(overrideEntries, restoreFocusKey) {
+    clear(body);
+    const read = overrideEntries ? { entries: overrideEntries, error: null } : readTrayGauges();
+    if (read.error) {
+      body.appendChild(h("div", { class: "row-error tg-inline-error", text: read.error }));
+      return;
+    }
+    const entries = read.entries;
+    const infos = new Map(entries.map((entry) => [entry.provider, trayProviderInfo(entry.provider)]));
+    const rowsNode = h("div", { class: "tg-rows", role: "list", "aria-label": "Tray gauges" });
+
+    const commit = async (nextEntries, focusKey) => {
+      const token = ++commitToken;
+      paint(nextEntries, focusKey);
+      const ok = await saveField("trayGauges", nextEntries);
+      if (token !== commitToken || !body.isConnected) return ok;
+      const keepFocus = body.contains(document.activeElement) ? focusKey : null;
+      paint(null, keepFocus);
+      return ok;
+    };
+
+    const move = (from, to, focusKey) => {
+      if (from === to || from < 0 || to < 0 || from >= entries.length || to >= entries.length) {
+        return;
+      }
+      const next = entries.map((item) => Object.assign({}, item));
+      const [moved] = next.splice(from, 1);
+      next.splice(to, 0, moved);
+      void commit(next, focusKey);
+    };
+
+    entries.forEach((entry, index) => {
+      const meta = TRAY_PROVIDER_META[entry.provider];
+      const info = infos.get(entry.provider);
+      const status = trayProviderStatus(entry, info);
+      const spec = trayGaugeSpec(entry, info);
+      const dimmed = !info.found || !entry.enabled;
+      const accountDotColor = isColor(info.accountColor) ? info.accountColor : TRAY_GREY;
+
+      const itemRow = h("div", {
+        class: `tg-row${dimmed ? " is-dim" : ""}${!info.found ? " is-missing" : ""}`,
+        role: "listitem",
+        draggable: "true",
+        dataset: { provider: entry.provider },
+      });
+
+      itemRow.addEventListener("dragstart", (event) => {
+        if (event.target instanceof Element && event.target.closest("button, input")) {
+          event.preventDefault();
+          return;
+        }
+        dragIndex = index;
+        itemRow.classList.add("is-dragging");
+        if (event.dataTransfer) {
+          event.dataTransfer.effectAllowed = "move";
+          event.dataTransfer.setData("text/plain", entry.provider);
+        }
+      });
+      itemRow.addEventListener("dragend", () => {
+        dragIndex = null;
+        for (const node of rowsNode.querySelectorAll(".tg-row")) {
+          node.classList.remove("is-dragging", "is-drop-before", "is-drop-after");
+        }
+      });
+      itemRow.addEventListener("dragover", (event) => {
+        if (dragIndex === null || dragIndex === index) return;
+        event.preventDefault();
+        if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+        itemRow.classList.toggle("is-drop-before", dragIndex > index);
+        itemRow.classList.toggle("is-drop-after", dragIndex < index);
+      });
+      itemRow.addEventListener("dragleave", () => {
+        itemRow.classList.remove("is-drop-before", "is-drop-after");
+      });
+      itemRow.addEventListener("drop", (event) => {
+        event.preventDefault();
+        itemRow.classList.remove("is-drop-before", "is-drop-after");
+        if (dragIndex === null || dragIndex === index) return;
+        const from = dragIndex;
+        dragIndex = null;
+        move(from, index, null);
+      });
+
+      const grip = h("span", {
+        class: "tg-grip",
+        "aria-hidden": "true",
+        title: "Drag to reorder",
+        text: "⋮⋮",
+      });
+
+      const checkbox = h("input", {
+        type: "checkbox",
+        class: "tg-check",
+        checked: entry.enabled,
+        "aria-label": `Show ${meta.label} gauge in tray`,
+        dataset: { tgControl: `enable:${entry.provider}` },
+        onchange: () => {
+          const next = entries.map((item, idx) =>
+            idx === index ? Object.assign({}, item, { enabled: checkbox.checked }) : Object.assign({}, item)
+          );
+          void commit(next, `enable:${entry.provider}`);
+        },
+      });
+
+      const title = h("span", { class: "tg-title" }, [
+        drawTrayGaugeCanvas(20, spec, `${meta.label} tray gauge preview`),
+        h("span", { class: "tg-name", text: meta.label }),
+      ]);
+
+      const seg = h(
+        "div",
+        {
+          class: "tg-seg",
+          role: "group",
+          "aria-label": `${meta.label} disc colour`,
+        },
+        [
+          ["provider", "Provider", meta.brandColor],
+          ["account", "Account", accountDotColor],
+        ].map(([mode, labelText, dotColor]) => {
+          const active = entry.color === mode;
+          return h(
+            "button",
+            {
+              type: "button",
+              class: `tg-seg-btn${active ? " ison" : ""}`,
+              "aria-pressed": active ? "true" : "false",
+              dataset: { tgControl: `color:${entry.provider}:${mode}` },
+              onclick: () => {
+                if (entry.color === mode) return;
+                const next = entries.map((item, idx) =>
+                  idx === index ? Object.assign({}, item, { color: mode }) : Object.assign({}, item)
+                );
+                void commit(next, `color:${entry.provider}:${mode}`);
+              },
+            },
+            [
+              h("span", {
+                class: "tg-dot",
+                "aria-hidden": "true",
+                style: { backgroundColor: dotColor },
+              }),
+              h("span", { text: labelText }),
+            ]
+          );
+        })
+      );
+
+      const statusNode = h("span", {
+        class: `tg-status${status.active ? " is-found" : ""}`,
+        title: status.text,
+        text: status.text,
+      });
+
+      const upBtn = h("button", {
+        type: "button",
+        class: "tg-arr",
+        disabled: index === 0,
+        "aria-label": `Move ${meta.label} gauge up`,
+        title: `Move ${meta.label} gauge up`,
+        dataset: { tgControl: `up:${entry.provider}` },
+        text: "↑",
+        onclick: () => move(index, index - 1, `up:${entry.provider}`),
+      });
+
+      const downBtn = h("button", {
+        type: "button",
+        class: "tg-arr",
+        disabled: index === entries.length - 1,
+        "aria-label": `Move ${meta.label} gauge down`,
+        title: `Move ${meta.label} gauge down`,
+        dataset: { tgControl: `down:${entry.provider}` },
+        text: "↓",
+        onclick: () => move(index, index + 1, `down:${entry.provider}`),
+      });
+
+      const arrows = h("span", { class: "tg-arrows" }, [upBtn, downBtn]);
+      itemRow.append(grip, checkbox, title, seg, statusNode, arrows);
+      rowsNode.appendChild(itemRow);
+    });
+
+    body.appendChild(rowsNode);
+
+    // Compact live 22 px toolbar strip preview showing enabled & found gauges in order.
+    const visible = entries.filter((entry) => entry.enabled && infos.get(entry.provider).found);
+    const stripCluster = h("div", {
+      class: "tg-strip-cluster",
+      "aria-label": "Toolbar gauge preview",
+    });
+    if (visible.length === 0) {
+      stripCluster.appendChild(h("span", { class: "mf x11", text: "none shown" }));
+    } else {
+      for (const entry of visible) {
+        const meta = TRAY_PROVIDER_META[entry.provider];
+        const info = infos.get(entry.provider);
+        stripCluster.appendChild(
+          drawTrayGaugeCanvas(22, trayGaugeSpec(entry, info), `${meta.label} toolbar preview`)
+        );
+      }
+    }
+    const stripCount =
+      visible.length === 0
+        ? "No gauges shown"
+        : `${visible.length} ${visible.length === 1 ? "gauge" : "gauges"} in toolbar`;
+    body.appendChild(
+      h("div", { class: "tg-strip" }, [
+        h("span", { class: "mf tg-strip-label", text: `Toolbar preview · ${stripCount}` }),
+        h("div", { class: "tg-strip-bar" }, [
+          stripCluster,
+          h("span", { class: "tg-strip-clock", "aria-hidden": "true", text: "14:04" }),
+        ]),
+      ])
+    );
+
+    if (restoreFocusKey) {
+      let target = body.querySelector(`[data-tg-control="${restoreFocusKey}"]`);
+      if (target && target.disabled) {
+        if (restoreFocusKey.startsWith("up:")) {
+          target = body.querySelector(
+            `[data-tg-control="down:${restoreFocusKey.slice(3)}"]`
+          );
+        } else if (restoreFocusKey.startsWith("down:")) {
+          target = body.querySelector(
+            `[data-tg-control="up:${restoreFocusKey.slice(5)}"]`
+          );
+        }
+      }
+      if (target && !target.disabled) target.focus();
+    }
+  }
+
+  paint(null, null);
+  return { row, refresh: () => paint(null, null) };
+}
+
 function generalCard() {
   const card = panel("General", "", [], [
     h("span", { class: "mf" }, [
@@ -3063,6 +3715,8 @@ function generalCard() {
   // Money is the first section, as in the mock-up. Its rows are built (and
   // their times filled) only when the money view changed (decision 25).
   body.appendChild(moneyRows());
+
+  const trayGauges = trayGaugesSection();
 
   body.appendChild(section("Look"));
   body.appendChild(setting("Theme", themeControl(savedValue("theme") || "system"), "", "theme"));
@@ -3092,7 +3746,9 @@ function generalCard() {
           ["session", "The 5h session"],
           ["week", "The week"],
         ],
-        "The tray ring shows"
+        "The tray ring shows",
+        undefined,
+        trayGauges.refresh
       ),
       "",
       "iconLimit"
@@ -3107,12 +3763,15 @@ function generalCard() {
           ["letters", "The account's letters"],
           ["percent", "The ring's percent (100 as 99)"],
         ],
-        "The tray icon shows"
+        "The tray icon shows",
+        undefined,
+        trayGauges.refresh
       ),
       "",
       "iconText"
     )
   );
+  body.appendChild(trayGauges.row);
   body.appendChild(section("Start and polling"));
   body.appendChild(
     setting("Start at login", toggle("startAtLogin", "Start at login"), "", "startAtLogin")

@@ -45,6 +45,12 @@ export const DEFAULT_SETTINGS = {
   trayText: "percent",
   iconLimit: "binding",
   iconText: "letters",
+  trayGauges: [
+    { provider: "claude", enabled: true, color: "provider" },
+    { provider: "google", enabled: true, color: "provider" },
+    { provider: "codex", enabled: true, color: "provider" },
+    { provider: "ollama", enabled: true, color: "provider" },
+  ],
   pollActiveSecs: 120,
   pollInactiveSecs: 900,
   autoBurn: false,
@@ -782,6 +788,70 @@ function makeFixture() {
         canConnect: false,
       },
     ],
+    get trayProviders() {
+      const cardOf = (name) =>
+        this.providerCardViews.find((view) => view.provider === name) || null;
+      const subs = Array.isArray(this.providerSubscriptions) ? this.providerSubscriptions : [];
+      const googleCard = cardOf("google");
+      const googleSub = subs.find((entry) => entry.company === "google") || null;
+      const codexCard = cardOf("codex");
+      const liveCodex =
+        (Array.isArray(this.codexLoginRows)
+          ? this.codexLoginRows.find((row) => row.live)
+          : null) || null;
+      const codexSub =
+        (liveCodex
+          ? subs.find(
+              (entry) =>
+                isObject(entry.account) &&
+                entry.account.org === liveCodex.account.org &&
+                entry.account.acc === liveCodex.account.acc
+            )
+          : null) ||
+        subs.find((entry) => entry.company === "openai") ||
+        null;
+      const ollamaCard = cardOf("ollama");
+      const ollamaSub = subs.find((entry) => entry.company === "ollama") || null;
+      return [
+        {
+          provider: "google",
+          found: true,
+          abbr: (googleSub && googleSub.abbr) || "GO",
+          label: (googleSub && googleSub.label) || "Google",
+          accountColor: (googleSub && googleSub.color) || null,
+          usage: googleCard && googleCard.usage ? clone(googleCard.usage) : null,
+          credits: null,
+          notRunning: Boolean(googleCard && googleCard.notRunning),
+          canConnect: Boolean(googleCard && googleCard.canConnect),
+          error: (googleCard && googleCard.error) || null,
+        },
+        {
+          provider: "codex",
+          found: true,
+          abbr: (codexSub && codexSub.abbr) || (liveCodex && liveCodex.abbr) || "OA",
+          label: (codexSub && codexSub.label) || (liveCodex && liveCodex.label) || "OpenAI",
+          accountColor:
+            (codexSub && codexSub.color) || (liveCodex && liveCodex.color) || null,
+          usage: codexCard && codexCard.usage ? clone(codexCard.usage) : null,
+          credits: null,
+          notRunning: false,
+          canConnect: false,
+          error: (codexCard && codexCard.error) || null,
+        },
+        {
+          provider: "ollama",
+          found: true,
+          abbr: (ollamaSub && ollamaSub.abbr) || "OL",
+          label: (ollamaSub && ollamaSub.label) || "Ollama",
+          accountColor: (ollamaSub && ollamaSub.color) || null,
+          usage: ollamaCard && ollamaCard.usage ? clone(ollamaCard.usage) : null,
+          credits: ollamaCard && ollamaCard.credits ? clone(ollamaCard.credits) : null,
+          notRunning: Boolean(ollamaCard && ollamaCard.notRunning),
+          canConnect: false,
+          error: (ollamaCard && ollamaCard.error) || null,
+        },
+      ];
+    },
     providers: [],
     money: {
       currency: "EUR",
@@ -954,7 +1024,7 @@ function makeFixture() {
       },
       settingsFile: "~/.claude/settings.json",
     },
-    settings: Object.assign({}, DEFAULT_SETTINGS, {
+    settings: Object.assign(clone(DEFAULT_SETTINGS), {
       autoBurn: true,
       suggestSwitches: true,
       codexCard: true,

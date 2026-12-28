@@ -542,6 +542,49 @@ export function fixtureEditProject(fixture, edit) {
   }
 }
 
+const FIXTURE_TRAY_PROVIDERS = ["claude", "google", "codex", "ollama"];
+
+function validateFixtureTrayGauges(gauges) {
+  if (!Array.isArray(gauges)) {
+    throw new Error(`trayGauges must be a list of 4 entries, got ${JSON.stringify(gauges)}`);
+  }
+  const seen = new Set();
+  const duplicates = [];
+  for (const entry of gauges) {
+    if (!isObject(entry)) {
+      throw new Error(`trayGauges entry must be an object, got ${JSON.stringify(entry)}`);
+    }
+    if (!FIXTURE_TRAY_PROVIDERS.includes(entry.provider)) {
+      throw new Error(`invalid trayGauges provider ${JSON.stringify(entry.provider)}`);
+    }
+    if (typeof entry.enabled !== "boolean") {
+      throw new Error(
+        `trayGauges ${entry.provider} enabled must be true or false, got ${JSON.stringify(entry.enabled)}`
+      );
+    }
+    if (entry.color !== "provider" && entry.color !== "account") {
+      throw new Error(
+        `invalid trayGauges color for ${entry.provider}: ${JSON.stringify(entry.color)}`
+      );
+    }
+    if (seen.has(entry.provider) && !duplicates.includes(entry.provider)) {
+      duplicates.push(entry.provider);
+    }
+    seen.add(entry.provider);
+  }
+  const missing = FIXTURE_TRAY_PROVIDERS.filter((provider) => !seen.has(provider));
+  if (duplicates.length === 0 && missing.length === 0 && gauges.length === FIXTURE_TRAY_PROVIDERS.length) {
+    return;
+  }
+  const details = [];
+  if (gauges.length !== FIXTURE_TRAY_PROVIDERS.length) {
+    details.push(`expected ${FIXTURE_TRAY_PROVIDERS.length} entries, got ${gauges.length}`);
+  }
+  if (duplicates.length > 0) details.push(`duplicate ${duplicates.join(", ")}`);
+  if (missing.length > 0) details.push(`missing ${missing.join(", ")}`);
+  throw new Error(`trayGauges must list each provider once (${details.join("; ")})`);
+}
+
 export function validateFixtureSettings(settings) {
   const merged = Object.assign({}, DEFAULT_SETTINGS, settings);
   if (!["percent", "percentReset", "off"].includes(merged.trayText)) {
@@ -553,6 +596,7 @@ export function validateFixtureSettings(settings) {
   if (!["letters", "percent"].includes(merged.iconText)) {
     throw new Error(`invalid iconText ${JSON.stringify(merged.iconText)}`);
   }
+  validateFixtureTrayGauges(merged.trayGauges);
   if (!["system", "light", "dark"].includes(merged.theme)) {
     throw new Error(`invalid theme ${JSON.stringify(merged.theme)}`);
   }
