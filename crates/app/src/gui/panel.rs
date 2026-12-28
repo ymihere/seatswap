@@ -12,9 +12,11 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, Local, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 use tauri::{
-    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, State, WebviewUrl, WebviewWindow,
-    WebviewWindowBuilder, WindowEvent,
+    AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+    WindowEvent,
 };
+#[cfg(not(target_os = "linux"))]
+use tauri::{LogicalSize, PhysicalPosition};
 
 use seatswap_core::atomic::{self, Access};
 use seatswap_core::engine::PollReason;
@@ -50,19 +52,21 @@ pub(crate) struct Rect {
     pub height: f64,
 }
 
-/// Where to put the panel (spec §9.2): centred on Wayland; otherwise centred on
-/// the mouse horizontally, above the mouse in the lower half and below it in the
-/// upper half, kept inside the monitor on all four edges.
-pub(crate) fn place_panel(
+/// Where to put the panel (spec §9.2): centred in `work_area` on Wayland;
+/// otherwise centred on the mouse horizontally, above the mouse in the lower
+/// half of `monitor` and below it in the upper half, kept inside `work_area` on
+/// all four edges.
+pub(crate) fn place_panel_in_work_area(
     cursor: (f64, f64),
     monitor: Rect,
+    work_area: Rect,
     panel: (f64, f64),
     wayland: bool,
 ) -> (f64, f64) {
     if wayland {
         return (
-            monitor.x + (monitor.width - panel.0) / 2.0,
-            monitor.y + (monitor.height - panel.1) / 2.0,
+            work_area.x + (work_area.width - panel.0) / 2.0,
+            work_area.y + (work_area.height - panel.1) / 2.0,
         );
     }
     let middle = monitor.y + monitor.height / 2.0;
@@ -72,15 +76,27 @@ pub(crate) fn place_panel(
     } else {
         cursor.1
     };
-    let min_x = monitor.x;
-    let min_y = monitor.y;
-    // `max(min)` keeps a panel larger than the monitor at the top-left corner.
-    let max_x = (monitor.x + monitor.width - panel.0).max(min_x);
-    let max_y = (monitor.y + monitor.height - panel.1).max(min_y);
+    let min_x = work_area.x;
+    let min_y = work_area.y;
+    // `max(min)` keeps a panel larger than the work area at its top-left corner.
+    let max_x = (work_area.x + work_area.width - panel.0).max(min_x);
+    let max_y = (work_area.y + work_area.height - panel.1).max(min_y);
     (
         wanted_x.max(min_x).min(max_x),
         wanted_y.max(min_y).min(max_y),
     )
+}
+
+/// Where to put the panel when the whole monitor is usable (delegates to
+/// [`place_panel_in_work_area`]).
+#[cfg(test)]
+pub(crate) fn place_panel(
+    cursor: (f64, f64),
+    monitor: Rect,
+    panel: (f64, f64),
+    wayland: bool,
+) -> (f64, f64) {
+    place_panel_in_work_area(cursor, monitor, monitor, panel, wayland)
 }
 
 /// True when the session is Wayland: the compositor decides where a window goes.
@@ -89,15 +105,17 @@ pub(crate) fn is_wayland() -> bool {
         || std::env::var_os("XDG_SESSION_TYPE").is_some_and(|value| value == "wayland")
 }
 
-/// Where the panel was opened: the mouse, its monitor and the scale, all taken
-/// once by `show`. Every later resize places the panel from this anchor and the
-/// new height, never from the window's own position and size: on X11 those
-/// answer with the old values until the window system has applied a change, so
-/// reading them back after a resize drifts the panel off screen.
+/// Where the panel was opened: the mouse, its monitor, its usable work area
+/// (excluding desktop toolbars/struts), and the scale, all taken once by `show`.
+/// Every later resize places the panel from this anchor and the new height,
+/// never from the window's own position and size: on X11 those answer with the
+/// old values until the window system has applied a change, so reading them
+/// back after a resize drifts the panel off screen.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Anchor {
     pub cursor: (f64, f64),
     pub monitor: Rect,
+    pub work_area: Rect,
     pub scale: f64,
 }
 
@@ -210,12 +228,13 @@ fn hide(app: &AppHandle) -> Result<(), String> {
 
 /// The panel's top-left corner in physical pixels for a logical `height`.
 /// Because the anchor stays fixed, a panel above the mouse keeps its bottom
-/// edge and a panel below it keeps its top edge while it resizes, and it stays
-/// inside the monitor whatever the height.
+/// edge docked to `work_area` and a panel below it keeps its top edge while it
+/// resizes, and it stays inside `work_area` whatever the height.
 pub(crate) fn anchored_position(anchor: &Anchor, height: f64, wayland: bool) -> (f64, f64) {
-    place_panel(
+    place_panel_in_work_area(
         anchor.cursor,
         anchor.monitor,
+        anchor.work_area,
         (PANEL_WIDTH * anchor.scale, height * anchor.scale),
         wayland,
     )
@@ -257,9 +276,7 @@ pub(crate) fn show(app: &AppHandle, view: &str) -> Result<(), String> {
             .map_err(|error| error.to_string())?;
     }
     if was_visible {
-        if let Some(anchor) = anchor {
-            move_to(&window, &anchor, height)?;
-        }
+        apply_panel_geometry(&window, anchor.as_ref(), PANEL_WIDTH, height, height)?;
         take_focus(&window)?;
     } else {
         // A hidden panel appears only once the page has drawn the new view and
@@ -295,7 +312,8 @@ pub(crate) fn show(app: &AppHandle, view: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Put a hidden panel on screen at its anchor and last height.
+/// Put a hidden panel on screen at its anchor and last height (used when
+/// `SHOW_DEADLINE` elapses before the page reports a height).
 fn reveal(app: &AppHandle, state: &GuiState) -> Result<(), String> {
     let window = app
         .get_webview_window(PANEL_LABEL)
@@ -308,15 +326,18 @@ fn reveal(app: &AppHandle, state: &GuiState) -> Result<(), String> {
         panel.pending_show = false;
         (panel.anchor, panel.height)
     };
-    // Move first, then show: the window manager maps it at the right place.
-    if let Some(anchor) = anchor {
-        move_to(&window, &anchor, height)?;
-    }
+    // Apply geometry before showing so the window manager maps the panel at
+    // the right place with the right gravity.
+    apply_panel_geometry(&window, anchor.as_ref(), PANEL_WIDTH, height, height)?;
+    show_window(&window)
+}
+
+fn show_window(window: &WebviewWindow) -> Result<(), String> {
     window.show().map_err(|error| error.to_string())?;
     // On Linux the panel asks for focus once it is mapped (`focus_when_mapped`);
     // asking now would map it through GTK before the move is applied.
     if !cfg!(target_os = "linux") {
-        take_focus(&window)?;
+        take_focus(window)?;
     }
     Ok(())
 }
@@ -470,9 +491,17 @@ fn take_focus(window: &WebviewWindow) -> Result<(), String> {
     window.set_focus().map_err(|error| error.to_string())
 }
 
-/// The cursor and the monitor it is on. Falls back to the window's monitor and
-/// then the primary one, so placement still has a rectangle without a pointer.
-fn cursor_and_monitor(window: &WebviewWindow) -> (Option<(f64, f64)>, Option<Rect>) {
+struct MonitorBounds {
+    full: Rect,
+    work_area: Rect,
+}
+
+/// The cursor, the full monitor it is on, and that monitor's usable work area.
+/// Containment checks the full monitor rectangle because a tray click lies
+/// inside the desktop toolbar outside `work_area`. Falls back to the window's
+/// monitor and then the primary one, so placement still has rectangles without
+/// a pointer.
+fn cursor_and_monitor(window: &WebviewWindow) -> (Option<(f64, f64)>, Option<MonitorBounds>) {
     let cursor = window.cursor_position().ok();
     let position = cursor.map(|position| (position.x, position.y));
     let monitor = cursor
@@ -490,40 +519,147 @@ fn cursor_and_monitor(window: &WebviewWindow) -> (Option<(f64, f64)>, Option<Rec
         })
         .or_else(|| window.current_monitor().ok().flatten())
         .or_else(|| window.primary_monitor().ok().flatten())
-        .map(|monitor| Rect {
-            x: f64::from(monitor.position().x),
-            y: f64::from(monitor.position().y),
-            width: f64::from(monitor.size().width),
-            height: f64::from(monitor.size().height),
+        .map(|monitor| {
+            let full = Rect {
+                x: f64::from(monitor.position().x),
+                y: f64::from(monitor.position().y),
+                width: f64::from(monitor.size().width),
+                height: f64::from(monitor.size().height),
+            };
+            let area = monitor.work_area();
+            let work_area = Rect {
+                x: f64::from(area.position.x),
+                y: f64::from(area.position.y),
+                width: f64::from(area.size.width),
+                height: f64::from(area.size.height),
+            };
+            MonitorBounds { full, work_area }
         });
     (position, monitor)
 }
 
+/// Synthetic cursor when no pointer position is available (e.g. `seatswap panel`
+/// via keyboard shortcut): anchor to the toolbar edge when `work_area` has a
+/// bottom or top strut, otherwise to the centre of the monitor.
+fn default_cursor(monitor: Rect, work_area: Rect) -> (f64, f64) {
+    let bottom_strut = (monitor.y + monitor.height) - (work_area.y + work_area.height);
+    let top_strut = work_area.y - monitor.y;
+    let y = if bottom_strut > top_strut {
+        monitor.y + monitor.height
+    } else if work_area.y > monitor.y {
+        monitor.y
+    } else {
+        monitor.y + monitor.height / 2.0
+    };
+    (monitor.x + monitor.width / 2.0, y)
+}
+
 /// The anchor for this opening, or `None` when the system reports no monitor
-/// at all (the window system then places the panel itself). Without a pointer
-/// position the panel goes to the middle of the monitor.
+/// at all (the window system then places the panel itself).
 fn anchor_at_cursor(window: &WebviewWindow) -> Result<Option<Anchor>, String> {
-    let (cursor, monitor) = cursor_and_monitor(window);
-    let Some(monitor) = monitor else {
+    let (cursor, bounds) = cursor_and_monitor(window);
+    let Some(bounds) = bounds else {
         return Ok(None);
     };
     let scale = window.scale_factor().map_err(|error| error.to_string())?;
-    let cursor = cursor.unwrap_or((
-        monitor.x + monitor.width / 2.0,
-        monitor.y + monitor.height / 2.0,
-    ));
+    let cursor = cursor.unwrap_or_else(|| default_cursor(bounds.full, bounds.work_area));
     Ok(Some(Anchor {
         cursor,
-        monitor,
+        monitor: bounds.full,
+        work_area: bounds.work_area,
         scale,
     }))
 }
 
+/// Apply the panel's logical `(width, height)` and anchored position together.
+///
+/// On Linux GTK3/X11, `window.set_size` queues an asynchronous GTK resize for
+/// the next frame tick while `window.set_position` immediately sends
+/// `XMoveWindow` while the X11 window still has its previous taller height —
+/// causing Muffin to clamp `y` back to `old_y` and GTK to shrink the bottom
+/// edge upward under `NorthWest` gravity. Setting gravity to `SouthWest` for
+/// lower-half anchors and calling `gdk::Window::move_resize` sends a single
+/// atomic `ConfigureWindow(X | Y | Width | Height)` request to X11.
+#[cfg(target_os = "linux")]
+fn apply_panel_geometry(
+    window: &WebviewWindow,
+    anchor: Option<&Anchor>,
+    width: f64,
+    height: f64,
+    previous_height: f64,
+) -> Result<(), String> {
+    use gtk::prelude::{GtkWindowExt, WidgetExt};
+
+    let gtk_window = window.gtk_window().map_err(|error| error.to_string())?;
+    let w_log = width.round() as i32;
+    let h_log = height.round() as i32;
+    let Some(anchor) = anchor else {
+        if (height - previous_height).abs() >= 1.0 {
+            gtk_window.resize(w_log, h_log);
+        }
+        return Ok(());
+    };
+    let wayland = is_wayland();
+    let (phys_x, phys_y) = anchored_position(anchor, height, wayland);
+    let x_log = (phys_x / anchor.scale).round() as i32;
+    let y_log = (phys_y / anchor.scale).round() as i32;
+    let gravity = if anchor.cursor.1 >= anchor.monitor.y + anchor.monitor.height / 2.0 {
+        gtk::gdk::Gravity::SouthWest
+    } else {
+        gtk::gdk::Gravity::NorthWest
+    };
+    gtk_window.set_gravity(gravity);
+    gtk_window.resize(w_log, h_log);
+    gtk_window.move_(x_log, y_log);
+    if !wayland {
+        if let Some(gdk_win) = gtk_window.window() {
+            gdk_win.move_resize(x_log, y_log, w_log, h_log);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
 fn move_to(window: &WebviewWindow, anchor: &Anchor, height: f64) -> Result<(), String> {
     let (x, y) = anchored_position(anchor, height, is_wayland());
     window
         .set_position(PhysicalPosition::new(x.round() as i32, y.round() as i32))
         .map_err(|error| error.to_string())
+}
+
+/// Apply the panel's logical `(width, height)` and anchored position on
+/// non-Linux platforms: shrink before moving down, and move up before growing,
+/// so the bottom edge never dips into a bottom taskbar.
+#[cfg(not(target_os = "linux"))]
+fn apply_panel_geometry(
+    window: &WebviewWindow,
+    anchor: Option<&Anchor>,
+    width: f64,
+    height: f64,
+    previous_height: f64,
+) -> Result<(), String> {
+    if (height - previous_height).abs() < 1.0 {
+        return match anchor {
+            Some(anchor) => move_to(window, anchor, height),
+            None => Ok(()),
+        };
+    }
+    if height <= previous_height {
+        window
+            .set_size(LogicalSize::new(width, height))
+            .map_err(|error| error.to_string())?;
+        if let Some(anchor) = anchor {
+            move_to(window, anchor, height)?;
+        }
+    } else {
+        if let Some(anchor) = anchor {
+            move_to(window, anchor, height)?;
+        }
+        window
+            .set_size(LogicalSize::new(width, height))
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -1389,35 +1525,40 @@ pub(crate) fn fit_panel(
     let window = app
         .get_webview_window(PANEL_LABEL)
         .ok_or_else(|| "the panel is not open".to_string())?;
-    let (anchor, action) = {
-        let panel = super::lock(&state.panel);
-        (
-            panel.anchor,
-            fit_action(panel.height, height, panel.pending_show),
-        )
+    let (anchor, previous_height, action) = {
+        let mut panel = super::lock(&state.panel);
+        let action = fit_action(panel.height, height, panel.pending_show);
+        if matches!(action, FitAction::Reveal { .. }) {
+            panel.pending_show = false;
+        }
+        (panel.anchor, panel.height, action)
     };
     match action {
         FitAction::None => Ok(()),
         FitAction::Reveal { resize } => {
+            let target_height = if resize { height } else { previous_height };
+            apply_panel_geometry(
+                &window,
+                anchor.as_ref(),
+                PANEL_WIDTH,
+                target_height,
+                previous_height,
+            )?;
             if resize {
-                window
-                    .set_size(LogicalSize::new(PANEL_WIDTH, height))
-                    .map_err(|error| error.to_string())?;
                 super::lock(&state.panel).height = height;
             }
-            reveal(&app, &state)
+            show_window(&window)
         }
         FitAction::ResizeAndMove => {
-            window
-                .set_size(LogicalSize::new(PANEL_WIDTH, height))
-                .map_err(|error| error.to_string())?;
+            apply_panel_geometry(
+                &window,
+                anchor.as_ref(),
+                PANEL_WIDTH,
+                height,
+                previous_height,
+            )?;
             super::lock(&state.panel).height = height;
-            match anchor {
-                // On Wayland the compositor ignores the position; `move_to` centres
-                // anyway so both paths stay one.
-                Some(anchor) => move_to(&window, &anchor, height),
-                None => Ok(()),
-            }
+            Ok(())
         }
     }
 }
@@ -1673,9 +1814,11 @@ mod tests {
     }
 
     fn anchor(cursor: (f64, f64)) -> Anchor {
+        let full = monitor();
         Anchor {
             cursor,
-            monitor: monitor(),
+            monitor: full,
+            work_area: full,
             scale: 1.0,
         }
     }
@@ -1703,14 +1846,16 @@ mod tests {
     /// height lands on screen and repeated calls give the same answer.
     #[test]
     fn repeated_resizes_never_leave_the_monitor() {
+        let screen = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 1280.0,
+            height: 800.0,
+        };
         let small = Anchor {
             cursor: (640.0, 400.0),
-            monitor: Rect {
-                x: 0.0,
-                y: 0.0,
-                width: 1280.0,
-                height: 800.0,
-            },
+            monitor: screen,
+            work_area: screen,
             scale: 1.0,
         };
         for height in [84.0, 84.0, 472.0, 472.0, 713.0, 713.0, 713.0, 1200.0] {
@@ -1728,14 +1873,16 @@ mod tests {
 
     #[test]
     fn the_scale_turns_logical_sizes_into_physical_pixels() {
+        let screen = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 3840.0,
+            height: 2160.0,
+        };
         let hidpi = Anchor {
             cursor: (1920.0, 1800.0),
-            monitor: Rect {
-                x: 0.0,
-                y: 0.0,
-                width: 3840.0,
-                height: 2160.0,
-            },
+            monitor: screen,
+            work_area: screen,
             scale: 2.0,
         };
         // 380 × 400 logical is 760 × 800 physical, centred on the mouse, above it.
@@ -2069,6 +2216,137 @@ mod tests {
         let (x, y) = place_panel((10.0, 10.0), monitor(), (380.0, 400.0), true);
         assert_eq!(x, (1920.0 - 380.0) / 2.0);
         assert_eq!(y, (1080.0 - 400.0) / 2.0);
+    }
+
+    #[test]
+    fn bottom_toolbar_click_locks_panel_bottom_edge_to_work_area_across_height_shrink_and_grow() {
+        let full = monitor();
+        let work_area = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 1920.0,
+            height: 1040.0,
+        };
+        let work_bottom = work_area.y + work_area.height;
+        // Click inside the 40 px bottom toolbar strut, near the right edge.
+        let docked = Anchor {
+            cursor: (1860.0, 1060.0),
+            monitor: full,
+            work_area,
+            scale: 1.0,
+        };
+        for height in [560.0, 480.0, 320.0, 680.0, 480.0] {
+            let (x, y) = anchored_position(&docked, height, false);
+            assert_eq!(x, 1920.0 - PANEL_WIDTH, "height {height}");
+            assert_eq!(y, work_bottom - height, "height {height}");
+            assert_eq!(
+                y + height,
+                work_bottom,
+                "bottom edge must stay flush with work_area across height {height}"
+            );
+        }
+
+        // HiDPI (2x): 80 px physical bottom toolbar on 3840x2160.
+        let hidpi_monitor = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 3840.0,
+            height: 2160.0,
+        };
+        let hidpi_work = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 3840.0,
+            height: 2080.0,
+        };
+        let hidpi = Anchor {
+            cursor: (3720.0, 2120.0),
+            monitor: hidpi_monitor,
+            work_area: hidpi_work,
+            scale: 2.0,
+        };
+        for height in [560.0, 420.0, 640.0] {
+            let (x, y) = anchored_position(&hidpi, height, false);
+            assert_eq!(x, 3840.0 - PANEL_WIDTH * 2.0, "hidpi height {height}");
+            assert_eq!(y + height * 2.0, 2080.0, "hidpi height {height}");
+        }
+
+        // Wayland centres inside work_area rather than the full monitor.
+        let (wx, wy) =
+            place_panel_in_work_area((1860.0, 1060.0), full, work_area, (380.0, 400.0), true);
+        assert_eq!(wx, (1920.0 - 380.0) / 2.0);
+        assert_eq!(wy, (1040.0 - 400.0) / 2.0);
+
+        // No pointer (`seatswap panel`) with a bottom strut anchors to the bottom edge.
+        let synthetic = default_cursor(full, work_area);
+        assert_eq!(synthetic, (960.0, 1080.0));
+        let synthetic_anchor = Anchor {
+            cursor: synthetic,
+            monitor: full,
+            work_area,
+            scale: 1.0,
+        };
+        for height in [560.0, 400.0, 620.0] {
+            let (x, y) = anchored_position(&synthetic_anchor, height, false);
+            assert_eq!(x, 960.0 - PANEL_WIDTH / 2.0);
+            assert_eq!(y + height, work_bottom);
+        }
+    }
+
+    #[test]
+    fn top_toolbar_click_locks_panel_top_edge_below_top_work_area_strut() {
+        let full = monitor();
+        let work_area = Rect {
+            x: 0.0,
+            y: 32.0,
+            width: 1920.0,
+            height: 1048.0,
+        };
+        // Click inside the 32 px top toolbar strut.
+        let docked = Anchor {
+            cursor: (1800.0, 16.0),
+            monitor: full,
+            work_area,
+            scale: 1.0,
+        };
+        for height in [560.0, 420.0, 700.0, 300.0] {
+            let (x, y) = anchored_position(&docked, height, false);
+            assert_eq!(x, 1920.0 - PANEL_WIDTH, "height {height}");
+            assert_eq!(
+                y, work_area.y,
+                "top edge must stay flush below top work_area strut across height {height}"
+            );
+        }
+
+        // Second monitor with non-zero origin and both top and left struts.
+        let second = Rect {
+            x: 1920.0,
+            y: 0.0,
+            width: 1280.0,
+            height: 1024.0,
+        };
+        let second_work = Rect {
+            x: 1960.0,
+            y: 28.0,
+            width: 1240.0,
+            height: 996.0,
+        };
+        let (x, y) =
+            place_panel_in_work_area((1940.0, 14.0), second, second_work, (380.0, 400.0), false);
+        assert_eq!(x, second_work.x);
+        assert_eq!(y, second_work.y);
+
+        // No pointer with a top strut anchors to the top edge; no strut centres.
+        let top_cursor = default_cursor(full, work_area);
+        assert_eq!(top_cursor, (960.0, 0.0));
+        let top_anchor = Anchor {
+            cursor: top_cursor,
+            monitor: full,
+            work_area,
+            scale: 1.0,
+        };
+        assert_eq!(anchored_position(&top_anchor, 400.0, false).1, work_area.y);
+        assert_eq!(default_cursor(full, full), (960.0, 540.0));
     }
 
     /// The Settings page's first line is built from this one string; it must be
