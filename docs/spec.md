@@ -998,8 +998,9 @@ A provider is polled while its card is on **or** when it is found by itself, eve
 (R6). Codex is found when `<codex folder>/auth.json` exists or this host stores a Codex
 subscription. Ollama is found when the `ollama` program is in a folder of `PATH` (`ollama.exe` on
 Windows) or when this host's `accounts.json` holds an Ollama subscription; an Ollama subscription
-that only another host stores does not bring Ollama in. Google is found when `google.json` exists or
-`agy` is installed (`~/.gemini/antigravity-cli` exists). `PATH` is read once at startup, and that
+that only another host stores does not bring Ollama in. Google is found when `google.json` exists,
+`agy` is on `PATH` (`agy.exe` on Windows), or `agy` is installed (`~/.gemini/antigravity-cli`
+exists). `PATH` is read once at startup, and that
 one value decides every poll of the run. A found provider is polled like a switched-on one: its
 first reading creates or updates its subscription as above, its `priceChanged` and `planChanged`
 travel, and a found Codex login is saved into seatswap's store and may write a `providerSwitch`.
@@ -1130,9 +1131,33 @@ is asked there.
 - Every successful `/api/usage?range=24h` answer's `buckets` also become the history's Ollama hours (§5); the Activity page names in one note how much they counted beyond the known sessions (§11.4).
 
 **Google.** Read only. Google's terms forbid third-party software that uses the Antigravity login,
-and its FAQ does not support automated account rotation on consumer plans. So seatswap asks Google
-nothing, reads no Google login, and neither saves nor switches one. The Antigravity CLI (`agy`) hands
-its own numbers to a status line command; that command is `seatswap statusline`, set in
+and its FAQ does not support automated account rotation on consumer plans. So seatswap asks Google's
+servers nothing directly, reads no Google login, and neither saves nor switches one.
+
+When the `agy` binary is on `PATH` (`agy.exe` on Windows, resolved once at startup from `PATH`), the
+provider thread polls Google every 5 minutes (and when the pop-up opens if older than 60 s, or after
+Connect) by running the official CLI subcommands `agy login --status` (10 s timeout; exit 0 signed
+in, exit 1 signed out) and `agy usage --json` (20 s timeout; on Windows spawned with
+`CREATE_NO_WINDOW` so `seatswap-tray.exe` never flashes a console window). This keeps Gemini and
+Claude/GPT quota readings live even when `agy` runs via `agy acp` (such as inside botrave),
+Antigravity App, or IDE extensions, and lets 5h/weekly quota resets and refills take effect
+immediately without waiting for an interactive terminal session. `agy usage --json` reports
+`command.data.groups[].buckets[]` (using the same bucket ids, `remaining_fraction`, optional
+`reset_time`, and optional `disabled` flag as the status line) without an email or plan tier. When
+signed in with quota buckets, seatswap persists the fresh buckets to `<data>/google.json` (preserving
+any stored `email`, `displayEmail`, `plan`, and `sessionCwds`, or falling back to a single existing
+Google subscription in `accounts.json`, else `AccountRef { acc: "google", org: "google" }`) and
+records a `Source::Poll` sample. When `<data>/google.json` was first initialized under `"google"` and
+an interactive `seatswap statusline` payload later arrives with the user's real email, `google.json`
+keeps `email: "google"` (so `AccountRef.acc`, the `GO` subscription, and history stay continuous
+without creating a second `G2` subscription) and stores the real address in `displayEmail`; the fake
+`"google"` id is never shown as an email address on the card. When `agy login --status` exits 1, the
+card shows `agy is not signed in.` quietly (keeping any stored numbers, no error banner or
+notification); when `agy usage --json` returns no quota buckets (e.g. consumption-only Workspace
+PAYG), the card notes `agy reported no 5h or weekly quota buckets for this account.` quietly.
+
+Interactive `agy` sessions also hand their numbers to a status line command; that command is
+`seatswap statusline`, set in
 `~/.gemini/antigravity-cli/settings.json` as
 `"statusLine": {"type": "command", "command": "\"<console seatswap program>\" statusline", "stack_with_default": true}`
 (the path quoted as Claude Code's status line quotes it, §11.4, "The Status line area"). seatswap writes it only when the person
@@ -1195,15 +1220,18 @@ Google at once; a refusal shows in the card until the next click. `agy` names no
 folder, so seatswap looks only in the home folder; where `agy` keeps it on Windows and macOS was not
 checked.
 
-The card shows once that file exists: the email, the plan, the limits and the age of the reading. A
+The card shows once a reading or `agy` CLI poll exists: the email (when known), the plan, the limits
+and the age of the reading. A
 window whose reset has passed is no row but the note `{name} was reset since the last reading` (all such
 windows in one note: `Gemini 5h and Claude/GPT 5h were reset since the last reading`); a bucket
-that cannot be read or is disabled is the note `{id} not read: {reason}`. The numbers move only while
-`agy` runs interactively (headless `agy -p` runs no status line), and the file holds one account, the
-last one signed in, so a week can read too low. `Show a Google card` only hides the card.
+that cannot be read or is disabled is the note `{id} not read: {reason}`. When `agy` is not on
+`PATH`, numbers come only from interactive `agy` sessions via `seatswap statusline` (headless
+`agy -p` runs no status line), and the file holds one account, the last one signed in, so a week can
+read too low. `Show a Google card` only hides the card.
 
 A Google account is a provider subscription (`GO`, `#0d9488`), created at its first reading and edited
-like an account's; its plan comes from `agy`. One reading of the file is recorded once, at the time
+like an account's; its plan comes from `agy`'s status line when available. A CLI poll records a
+`Source::Poll` sample; a passive status-line file reading is recorded once, at the time
 `agy` said it and as a status-line reading, so a drop in it is never an early reset: the four limits as
 they were then, whatever has ended since; a bucket of another id has no known window and is not
 recorded. A limit nobody has used is recorded without a reset: it has no window that could end unused,
@@ -1340,7 +1368,9 @@ shown so the error remains reachable from the tray.
     5h session exceeds weekly.
   - **Google (`Gemini`):** the `Gemini` model group's `session` (`model == "Gemini"`) and
     `weekly_scoped` (`model == "Gemini"`) limits under `iconLimit`, with the same split ring when
-    `iconLimit` is `binding` and Gemini 5h exceeds Gemini week.
+    `iconLimit` is `binding` and Gemini 5h exceeds Gemini week. Populated automatically from
+    `agy login --status` and `agy usage --json` whenever `agy` is on `PATH` (as well as from
+    interactive `seatswap statusline` payloads in `google.json`), even while `googleCard` is off.
   - **Ollama:** `monthly_credits` single arc on the monthly-credit plan (or whole-account `session`
     / `weekly_all` on the legacy plan). When the local Ollama server is not running (`not_running`),
     the icon draws no ring (`ring: None`) and shows the letters beside the chosen disc colour.

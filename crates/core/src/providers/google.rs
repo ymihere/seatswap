@@ -1,17 +1,26 @@
-//! Google's usage, as the Antigravity CLI (`agy`) hands it to its status line
-//! command (spec §7.9). seatswap asks Google nothing and reads no Google login:
-//! `seatswap statusline` gets the payload on standard input and keeps the
-//! account's numbers in `<data>/google.json`. The pop-up's card shows them, and
-//! the Gemini limits are recorded in the history like the other providers'
+//! Google's usage from the Antigravity CLI (`agy`) (spec §7.9). seatswap asks
+//! Google's servers nothing directly and reads no Google login:
+//! - When `agy` is on `PATH`, [`poll_cli`] runs `agy login --status` and
+//!   `agy usage --json` directly and writes the fresh buckets to
+//!   `<data>/google.json`.
+//! - Interactive `agy` sessions with `seatswap statusline` connected also send
+//!   their status line payload on standard input, updating `<data>/google.json`
+//!   (including `email`, `plan_tier`, and `sessionCwds`).
+//!
+//! The pop-up's card and toolbar gauge show these numbers, and the Gemini and
+//! Claude/GPT limits are recorded in the history like the other providers'
 //! readings ([`GoogleReading::recorded`]).
 //!
 //! Before the first reading, [`agy_link`] tells whether `agy` is installed and
 //! whether its status line already runs seatswap; [`connect_agy`] writes that
 //! one key when the person clicks Connect on the card.
 
-use std::collections::BTreeMap;
-use std::io;
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -34,6 +43,9 @@ pub const PRODUCT: &str = "antigravity";
 /// `<data>/google.json`.
 const MAX_SESSION_CWDS: usize = 64;
 
+/// Maximum bytes read from `agy`'s standard output when polling the CLI.
+const MAX_AGY_STDOUT_BYTES: u64 = 256 * 1024;
+
 /// One quota bucket of the payload, under its own id.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -52,6 +64,8 @@ pub struct GoogleBucket {
 pub struct GoogleFeed {
     pub at: DateTime<Utc>,
     pub email: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_email: Option<String>,
     pub plan: Option<String>,
     pub buckets: Vec<GoogleBucket>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -117,7 +131,24 @@ impl GoogleFeed {
     /// `session_cwds` is always merged across sessions on this machine.
     fn keep_newer(&mut self, stored: &GoogleFeed) {
         self.merge_session_cwds(&stored.session_cwds);
-        if self.email != stored.email || self.plan != stored.plan {
+        if stored.email == GOOGLE_ORG && !self.email.is_empty() && self.email != GOOGLE_ORG {
+            // `<data>/google.json` (and `accounts.json` / history samples) was
+            // first initialized by `agy usage --json` under `AccountRef { acc:
+            // "google", org: "google" }`, and a `seatswap statusline` payload
+            // arrived with the user's real email. Keep `AccountRef.acc` as
+            // `"google"` so the `GO` subscription and history stay continuous
+            // without creating a duplicate `G2` subscription.
+            let different_display = stored
+                .display_email
+                .as_deref()
+                .is_some_and(|known| known != self.email);
+            let different_plan = stored.plan.is_some() && self.plan != stored.plan;
+            self.display_email = Some(self.email.clone());
+            self.email = GOOGLE_ORG.to_string();
+            if different_display || different_plan {
+                return;
+            }
+        } else if self.email != stored.email || self.plan != stored.plan {
             return;
         }
         let at = self.at;
@@ -135,6 +166,7 @@ impl GoogleFeed {
     /// Whether the two say the same of the same account and session cwds.
     fn same(&self, other: &GoogleFeed) -> bool {
         self.email == other.email
+            && self.display_email == other.display_email
             && self.plan == other.plan
             && self.buckets.len() == other.buckets.len()
             && self
@@ -207,10 +239,272 @@ pub fn feed_from_payload(raw: &Value, now: DateTime<Utc>) -> Option<GoogleFeed> 
     Some(GoogleFeed {
         at: now,
         email,
+        display_email: None,
         plan: non_empty(raw.get("plan_tier")),
         buckets,
         session_cwds,
     })
+}
+
+/// Parse quota buckets from the JSON output of `agy usage --json`.
+///
+/// Requires a JSON object, `status == "SUCCESS"` when `status` is present, and
+/// `command.data.groups[].buckets[]` entries with unique non-empty `id` fields.
+/// An empty `groups` or empty `buckets` list returns `Ok(Vec::new())` (e.g.
+/// consumption-only PAYG accounts).
+pub fn buckets_from_usage_json(raw: &Value) -> Result<Vec<GoogleBucket>, String> {
+    let object = raw
+        .as_object()
+        .ok_or_else(|| "agy usage reply is not a JSON object".to_string())?;
+    if let Some(status) = present(object, "status") {
+        if status.as_str() != Some("SUCCESS") {
+            return Err("agy usage status is not SUCCESS".to_string());
+        }
+    }
+    let command = object
+        .get("command")
+        .and_then(Value::as_object)
+        .ok_or_else(|| "agy usage reply has no command object".to_string())?;
+    let data = command
+        .get("data")
+        .and_then(Value::as_object)
+        .ok_or_else(|| "agy usage reply has no command.data object".to_string())?;
+    let groups = data
+        .get("groups")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "agy usage reply has no command.data.groups array".to_string())?;
+
+    let mut buckets = Vec::new();
+    let mut seen = BTreeSet::new();
+    for (index, group_value) in groups.iter().enumerate() {
+        let group = group_value
+            .as_object()
+            .ok_or_else(|| format!("agy usage command.data.groups[{index}] is not an object"))?;
+        let items = group
+            .get("buckets")
+            .and_then(Value::as_array)
+            .ok_or_else(|| {
+                format!("agy usage command.data.groups[{index}] has no buckets array")
+            })?;
+        for item in items {
+            if !item.is_object() {
+                return Err("a bucket in agy usage is not an object".to_string());
+            }
+            let id = non_empty(item.get("id"))
+                .ok_or_else(|| "a bucket in agy usage has no id".to_string())?;
+            if !seen.insert(id.clone()) {
+                return Err(format!("agy usage lists bucket {id} more than once"));
+            }
+            buckets.push(bucket(&id, item));
+        }
+    }
+    sort_buckets(&mut buckets);
+    Ok(buckets)
+}
+
+/// Outcome of polling the `agy` CLI (`agy login --status` + `agy usage --json`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum AgyCliPoll {
+    /// Signed in and quota buckets were read, persisted to `<data>/google.json`,
+    /// and converted to a reading.
+    Updated(Box<GoogleReading>),
+    /// `agy login --status` exited with status 1 (not signed in).
+    SignedOut,
+    /// Signed in, but `agy usage --json` returned no quota buckets (e.g.
+    /// consumption-only PAYG).
+    NoQuotaBuckets,
+}
+
+/// Run `agy_program` with `args`, enforcing `timeout` and capping captured
+/// standard output to [`MAX_AGY_STDOUT_BYTES`].
+fn run_agy_command(
+    agy_program: &Path,
+    args: &[&str],
+    timeout: Duration,
+) -> Result<(Option<i32>, Vec<u8>), ProviderError> {
+    let mut command = Command::new(agy_program);
+    command
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    // On Windows, `seatswap-tray.exe` runs under the GUI subsystem, so spawning
+    // a console child without `CREATE_NO_WINDOW` flashes a transient console
+    // window on every 5-minute poll.
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = command.spawn().map_err(|source| ProviderError::Io {
+        path: agy_program.to_path_buf(),
+        source,
+    })?;
+    let stdout_rx = child.stdout.take().map(|stdout| {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let mut limited = stdout.take(MAX_AGY_STDOUT_BYTES);
+            let _ = tx.send(limited.read_to_end(&mut buf).map(|_| buf));
+        });
+        rx
+    });
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(ProviderError::Shape(format!(
+                        "`agy {}` timed out after {} s",
+                        args.join(" "),
+                        timeout.as_secs()
+                    )));
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(source) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(ProviderError::Io {
+                    path: agy_program.to_path_buf(),
+                    source,
+                });
+            }
+        }
+    };
+
+    let stdout_bytes = match stdout_rx {
+        Some(rx) => match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(Ok(bytes)) => bytes,
+            Ok(Err(source)) => {
+                return Err(ProviderError::Io {
+                    path: agy_program.to_path_buf(),
+                    source,
+                });
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                return Err(ProviderError::Shape(format!(
+                    "`agy {}` timed out after {} s",
+                    args.join(" "),
+                    timeout.as_secs()
+                )));
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                return Err(ProviderError::Shape(format!(
+                    "`agy {}` stdout reader ended unexpectedly",
+                    args.join(" ")
+                )));
+            }
+        },
+        None => Vec::new(),
+    };
+    Ok((status.code(), stdout_bytes))
+}
+
+/// Poll `agy login --status` and `agy usage --json`, persist the fresh buckets
+/// to `<data>/google.json`, and return the live reading.
+///
+/// Unlike passive status line payloads, `agy usage --json` is a fresh backend
+/// query, so its buckets are not filtered through `outdates` (allowing quota
+/// resets and refills to take effect immediately). Existing `email`,
+/// `display_email`, `plan`, and `session_cwds` in `<data>/google.json` are
+/// preserved across CLI polls.
+pub fn poll_cli(
+    agy_program: &Path,
+    app: &AppPaths,
+    fallback_account: Option<(&str, Option<&str>)>,
+    now: DateTime<Utc>,
+) -> Result<AgyCliPoll, ProviderError> {
+    match run_agy_command(agy_program, &["login", "--status"], Duration::from_secs(10))? {
+        (Some(0), _) => {}
+        (Some(1), _) => return Ok(AgyCliPoll::SignedOut),
+        (Some(code), _) => {
+            return Err(ProviderError::Shape(format!(
+                "`agy login --status` failed (exit status: {code})"
+            )));
+        }
+        (None, _) => {
+            return Err(ProviderError::Shape(
+                "`agy login --status` was terminated by a signal".to_string(),
+            ));
+        }
+    }
+
+    let bytes = match run_agy_command(agy_program, &["usage", "--json"], Duration::from_secs(20))? {
+        (Some(0), bytes) => bytes,
+        (Some(code), _) => {
+            return Err(ProviderError::Shape(format!(
+                "`agy usage --json` failed (exit status: {code})"
+            )));
+        }
+        (None, _) => {
+            return Err(ProviderError::Shape(
+                "`agy usage --json` was terminated by a signal".to_string(),
+            ));
+        }
+    };
+
+    let raw: Value = serde_json::from_slice(&bytes)
+        .map_err(|err| ProviderError::Shape(format!("`agy usage --json` invalid JSON: {err}")))?;
+    let buckets = buckets_from_usage_json(&raw)
+        .map_err(|msg| ProviderError::Shape(format!("`agy usage --json`: {msg}")))?;
+    if buckets.is_empty() {
+        return Ok(AgyCliPoll::NoQuotaBuckets);
+    }
+
+    let path = app.google_file();
+    let stored = match feed::read_file::<GoogleFeed>(&path) {
+        Ok(stored) => stored,
+        Err(error) if error.kind() == io::ErrorKind::InvalidData => None,
+        Err(source) => return Err(ProviderError::Io { path, source }),
+    };
+    let (email, display_email, plan, session_cwds) = match stored {
+        Some(stored) if !stored.email.is_empty() => (
+            stored.email,
+            stored.display_email,
+            stored.plan,
+            stored.session_cwds,
+        ),
+        _ => match fallback_account {
+            Some((acc, plan)) if !acc.is_empty() => (
+                acc.to_string(),
+                None,
+                plan.map(str::to_string),
+                BTreeMap::new(),
+            ),
+            _ => (GOOGLE_ORG.to_string(), None, None, BTreeMap::new()),
+        },
+    };
+    let feed = GoogleFeed {
+        at: now,
+        email,
+        display_email,
+        plan,
+        buckets,
+        session_cwds,
+    };
+    let mut final_feed = feed.clone();
+    feed::write_file_if_due(app, &path, feed, now, |stored, incoming| {
+        incoming.merge_session_cwds(&stored.session_cwds);
+        if incoming.display_email.is_none() {
+            incoming.display_email = stored.display_email.clone();
+        }
+        if incoming.plan.is_none() {
+            incoming.plan = stored.plan.clone();
+        }
+        if incoming.email == GOOGLE_ORG && !stored.email.is_empty() && stored.email != GOOGLE_ORG {
+            incoming.email = stored.email.clone();
+        }
+        final_feed = incoming.clone();
+        (stored.at, stored.same(incoming))
+    })
+    .map_err(|source| ProviderError::Io { path, source })?;
+    Ok(AgyCliPoll::Updated(Box::new(reading(final_feed, now))))
 }
 
 /// Write `<data>/google.json` under the feed's own rule, without going back to
@@ -378,12 +672,20 @@ pub fn reading(mut feed: GoogleFeed, now: DateTime<Utc>) -> GoogleReading {
         limit.resets_at = None;
     }
     let recorded = (!recorded.is_empty()).then(|| usage_of(recorded));
+    let shown_email = feed
+        .display_email
+        .as_deref()
+        .filter(|email| !email.is_empty() && *email != GOOGLE_ORG)
+        .or_else(|| {
+            (!feed.email.is_empty() && feed.email != GOOGLE_ORG).then_some(feed.email.as_str())
+        })
+        .map(str::to_string);
     let of = |usage: Option<Usage>| ProviderReading {
         account: AccountRef {
             acc: feed.email.clone(),
             org: GOOGLE_ORG.to_string(),
         },
-        email: Some(feed.email.clone()),
+        email: shown_email.clone(),
         plan: feed.plan.clone(),
         usage,
         credits: None,
@@ -906,6 +1208,7 @@ mod tests {
         GoogleFeed {
             at: now() + chrono::Duration::seconds(seconds),
             email: "sam@mail.example".to_string(),
+            display_email: None,
             plan: Some("Google AI Pro".to_string()),
             buckets: vec![GoogleBucket {
                 id: id.to_string(),
@@ -1062,5 +1365,218 @@ mod tests {
         std::fs::write(app.google_file(), b"{").unwrap();
         let error = read(&app, now()).unwrap_err().to_string();
         assert!(error.contains("google.json"), "{error}");
+    }
+
+    #[test]
+    fn buckets_from_usage_json_parses_groups_int_and_float_fractions_and_rejects_bad_envelopes() {
+        let valid = serde_json::json!({
+            "conversation_id": "conv-1",
+            "status": "SUCCESS",
+            "response": "ok",
+            "duration_seconds": 0,
+            "num_turns": 0,
+            "usage": {
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "thinking_tokens": 0,
+                "cache_read_tokens": 0,
+                "total_tokens": 0
+            },
+            "command": {
+                "name": "usage",
+                "data": {
+                    "description": "Quota",
+                    "groups": [
+                        {
+                            "name": "Claude and GPT Models",
+                            "buckets": [
+                                {
+                                    "id": "3p-5h",
+                                    "name": "3p 5h",
+                                    "window": "5h",
+                                    "remaining_fraction": 1
+                                },
+                                {
+                                    "id": "3p-weekly",
+                                    "name": "3p weekly",
+                                    "window": "weekly",
+                                    "remaining_fraction": 1
+                                }
+                            ]
+                        },
+                        {
+                            "name": "Gemini Models",
+                            "buckets": [
+                                {
+                                    "id": "gemini-5h",
+                                    "name": "Gemini 5h",
+                                    "window": "5h",
+                                    "remaining_fraction": 0.43,
+                                    "reset_time": "2026-12-28T21:00:00Z"
+                                },
+                                {
+                                    "id": "gemini-weekly",
+                                    "name": "Gemini weekly",
+                                    "window": "weekly",
+                                    "remaining_fraction": 0.75,
+                                    "reset_time": "2026-12-31T00:00:00Z"
+                                }
+                            ]
+                        }
+                    ]
+                }
+            }
+        });
+        let buckets = buckets_from_usage_json(&valid).expect("valid agy usage JSON");
+        let ids: Vec<&str> = buckets.iter().map(|b| b.id.as_str()).collect();
+        assert_eq!(ids, ["gemini-weekly", "gemini-5h", "3p-weekly", "3p-5h"]);
+        assert!((buckets[0].percent.unwrap() - 25.0).abs() < 1e-9);
+        assert_eq!(
+            buckets[0].resets_at,
+            Some("2026-12-31T00:00:00Z".parse().unwrap())
+        );
+        assert!((buckets[1].percent.unwrap() - 57.0).abs() < 1e-9);
+        assert_eq!(
+            buckets[1].resets_at,
+            Some("2026-12-28T21:00:00Z".parse().unwrap())
+        );
+        assert_eq!(buckets[2].percent, Some(0.0));
+        assert_eq!(buckets[2].resets_at, None);
+        assert_eq!(buckets[3].percent, Some(0.0));
+        assert_eq!(buckets[3].resets_at, None);
+
+        let empty_groups = serde_json::json!({
+            "status": "SUCCESS",
+            "command": {"name": "usage", "data": {"groups": []}}
+        });
+        assert_eq!(buckets_from_usage_json(&empty_groups), Ok(Vec::new()));
+
+        let failed = serde_json::json!({
+            "status": "ERROR",
+            "response": "sensitive-token-do-not-echo",
+            "command": {"name": "usage", "data": {"groups": []}}
+        });
+        let err = buckets_from_usage_json(&failed).unwrap_err();
+        assert!(err.contains("SUCCESS"), "{err}");
+        assert!(!err.contains("sensitive-token-do-not-echo"), "{err}");
+
+        let missing_id = serde_json::json!({
+            "status": "SUCCESS",
+            "command": {
+                "name": "usage",
+                "data": {
+                    "groups": [{
+                        "name": "Gemini Models",
+                        "buckets": [{"remaining_fraction": 0.5}]
+                    }]
+                }
+            }
+        });
+        let err = buckets_from_usage_json(&missing_id).unwrap_err();
+        assert!(err.contains("no id"), "{err}");
+
+        let duplicate_id = serde_json::json!({
+            "status": "SUCCESS",
+            "command": {
+                "name": "usage",
+                "data": {
+                    "groups": [{
+                        "name": "Gemini Models",
+                        "buckets": [
+                            {"id": "gemini-5h", "remaining_fraction": 0.5},
+                            {"id": "gemini-5h", "remaining_fraction": 0.6}
+                        ]
+                    }]
+                }
+            }
+        });
+        let err = buckets_from_usage_json(&duplicate_id).unwrap_err();
+        assert!(err.contains("more than once"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn poll_cli_reads_fake_agy_script_persists_google_json_and_merges_later_statusline_email() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempdir().unwrap();
+        let app = AppPaths::at(&dir.path().join("data"));
+        let marker = dir.path().join("signed-in");
+        let agy_bin = dir.path().join("agy");
+        let script = format!(
+            r#"#!/bin/sh
+if [ "$1" = "login" ] && [ "$2" = "--status" ]; then
+    if [ -f "{marker}" ]; then
+        exit 0
+    fi
+    exit 1
+fi
+if [ "$1" = "usage" ] && [ "$2" = "--json" ]; then
+    cat <<'JSON'
+{{"status":"SUCCESS","command":{{"name":"usage","data":{{"groups":[{{"name":"Gemini Models","buckets":[{{"id":"gemini-weekly","window":"weekly","remaining_fraction":0.75,"reset_time":"2026-12-31T00:00:00Z"}},{{"id":"gemini-5h","window":"5h","remaining_fraction":0.43,"reset_time":"2026-12-28T21:00:00Z"}}]}},{{"name":"Claude and GPT Models","buckets":[{{"id":"3p-weekly","window":"weekly","remaining_fraction":1}},{{"id":"3p-5h","window":"5h","remaining_fraction":1}}]}}]}}}}}}
+JSON
+    exit 0
+fi
+exit 2
+"#,
+            marker = marker.display()
+        );
+        std::fs::write(&agy_bin, script).unwrap();
+        std::fs::set_permissions(&agy_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let poll_time: DateTime<Utc> = "2026-12-28T18:00:00Z".parse().unwrap();
+
+        // 1. Signed out -> SignedOut, no google.json written.
+        let out = poll_cli(&agy_bin, &app, None, poll_time).expect("signed-out poll");
+        assert_eq!(out, AgyCliPoll::SignedOut);
+        assert!(!app.google_file().exists());
+
+        // 2. Signed in -> Updated, google.json persisted under "google" with no fake email.
+        std::fs::write(&marker, b"ok").unwrap();
+        let updated = poll_cli(&agy_bin, &app, None, poll_time).expect("signed-in poll");
+        let AgyCliPoll::Updated(read_out) = updated else {
+            panic!("expected Updated, got {updated:?}");
+        };
+        assert!(app.google_file().is_file());
+        assert_eq!(read_out.reading.account.acc, GOOGLE_ORG);
+        assert_eq!(read_out.reading.account.org, GOOGLE_ORG);
+        assert_eq!(read_out.reading.email, None);
+        let stored = feed::read_file::<GoogleFeed>(&app.google_file())
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored.email, GOOGLE_ORG);
+        assert_eq!(stored.display_email, None);
+        let limits = read_out.reading.usage.as_ref().unwrap().limits.as_slice();
+        let gemini_week = limits
+            .iter()
+            .find(|l| l.kind == LimitKind::WeeklyScoped && l.model.as_deref() == Some(GEMINI))
+            .expect("Gemini week");
+        let gemini_5h = limits
+            .iter()
+            .find(|l| l.kind == LimitKind::Session && l.model.as_deref() == Some(GEMINI))
+            .expect("Gemini 5h");
+        assert!((gemini_week.percent - 25.0).abs() < 1e-9);
+        assert!((gemini_5h.percent - 57.0).abs() < 1e-9);
+
+        // 3. Subsequent statusline payload with real email keeps acc == "google"
+        // and records display_email so google::read exposes the email without
+        // splitting the subscription.
+        let statusline_raw = serde_json::json!({
+            "product": "antigravity",
+            "email": "sam@mail.example",
+            "plan_tier": "Pro",
+            "quota": {
+                "gemini-weekly": {"remaining_fraction": 0.70, "reset_time": "2026-12-31T00:00:00Z"},
+                "gemini-5h": {"remaining_fraction": 0.40, "reset_time": "2026-12-28T21:00:00Z"},
+                "3p-weekly": {"remaining_fraction": 1},
+                "3p-5h": {"remaining_fraction": 1}
+            }
+        });
+        let later = poll_time + chrono::Duration::seconds(30);
+        assert!(record_payload(&app, &statusline_raw, later).unwrap());
+        let after = read(&app, later).unwrap().unwrap();
+        assert_eq!(after.reading.account.acc, GOOGLE_ORG);
+        assert_eq!(after.reading.email.as_deref(), Some("sam@mail.example"));
+        assert_eq!(after.reading.plan.as_deref(), Some("Pro"));
     }
 }

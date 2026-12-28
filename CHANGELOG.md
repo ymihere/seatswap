@@ -6,6 +6,23 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Automatic `agy` CLI quota polling for Google / Gemini:** when `agy` is on `PATH`, seatswap now
+  polls `agy login --status` and `agy usage --json` directly on each provider round (and when the
+  pop-up opens), persisting fresh Gemini and Claude/GPT quota buckets to `<data>/google.json` and
+  recording `Source::Poll` samples even while `googleCard` is off or when Antigravity runs via
+  `agy acp`, Antigravity App, or IDE extensions. When a `seatswap statusline` payload later arrives
+  with the user's real email, `google.json` preserves the `GO` subscription's `AccountRef.acc`
+  continuity (`displayEmail`) without creating a duplicate `G2` subscription.
+
+### Fixed
+
+- **Live Gemini toolbar gauge percentage after window resets or without interactive `agy`:** the
+  Google / Gemini toolbar gauge now stays populated with live 5h and weekly percentages instead of
+  falling back to `"GO"` with a grey ring after an older terminal reading's window resets or when
+  no interactive terminal `agy` session is connected.
+
 ## [1.10.1] - 2026-12-28
 
 ### Fixed

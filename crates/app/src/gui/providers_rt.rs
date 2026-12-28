@@ -1,6 +1,8 @@
 //! The provider thread (step-d.md Task 4): Codex's, Ollama's and Google's cards,
 //! polled every five minutes while their switch is on, and Codex's saved logins
-//! (R8). Google's poll only reads the file `seatswap statusline` left (spec §7.9).
+//! (R8). Google's poll runs `agy login --status` and `agy usage --json` when
+//! `agy` is on `PATH`, and otherwise reads the file `seatswap statusline` left
+//! (spec §7.9).
 //!
 //! The thread opens the store once at spawn ([`store::open_store`]) and keeps
 //! it. A Codex round reads the live login and its usage, saves the live copy
@@ -32,7 +34,7 @@ use serde::Serialize;
 use seatswap_core::api::{Api, Usage};
 use seatswap_core::history::{AccountRef, Event, HistoryDir, Hosts, Range, Recorder, Source};
 use seatswap_core::paths::{self, AgyPaths, AppPaths, CodexPaths, PathsError};
-use seatswap_core::providers::google::{Agy, AgyLink};
+use seatswap_core::providers::google::{Agy, AgyCliPoll, AgyLink};
 use seatswap_core::providers::readings::Readings;
 use seatswap_core::providers::{self, Credits, ProviderReading, CODEX_ORG, GOOGLE_ORG, OLLAMA_ORG};
 use seatswap_core::store::{self, ProviderSubscription, Settings, Store, TrayProvider};
@@ -843,10 +845,109 @@ impl ProvidersRuntime {
         }
     }
 
-    /// One Google round: the file `seatswap statusline` left (spec §7.9). Nothing
-    /// is asked, so nothing can change meanwhile; no file is no account. A
-    /// reading is recorded once, at the time `agy` said it.
+    /// One Google round (spec §7.9): when `agy` is on `PATH`, polls
+    /// `agy login --status` and `agy usage --json` directly, persisting the
+    /// fresh buckets to `<data>/google.json` and recording a `Source::Poll`
+    /// sample; otherwise reads the passive file `seatswap statusline` left.
     fn poll_google(&mut self, settings: &Settings, now: DateTime<Utc>) {
+        if let Some(agy_bin) = self.agy_on_path() {
+            let subs = self.subscriptions(Provider::Google);
+            let fallback =
+                (subs.len() == 1).then(|| (subs[0].account.acc.clone(), subs[0].plan.clone()));
+            let cli_result = providers::google::poll_cli(
+                &agy_bin,
+                &self.app,
+                fallback
+                    .as_ref()
+                    .map(|(acc, plan)| (acc.as_str(), plan.as_deref())),
+                now,
+            );
+            self.google_tried = Some(now);
+            let Some(current) = self.settings_after_request(settings) else {
+                return;
+            };
+            if !self.keeps(Provider::Google, settings, &current) {
+                return;
+            }
+            let on = current.google_card;
+            match cli_result {
+                Ok(AgyCliPoll::Updated(found)) => {
+                    let found = *found;
+                    self.google_recorded = Some(found.at);
+                    self.record(&found.recorded, found.at, Source::Poll, on);
+                    self.ensure_subscription(
+                        &found.recorded.account,
+                        found.recorded.plan.as_deref(),
+                        found.at,
+                        on,
+                    );
+                    let email = found.reading.email.clone();
+                    let mut view = success(Provider::Google, found.reading, found.at);
+                    view.email = email;
+                    view.notes = found.notes;
+                    self.google = Some(view);
+                }
+                Ok(AgyCliPoll::SignedOut) => {
+                    self.google = match providers::google::read(&self.app, now) {
+                        Ok(Some(found)) => {
+                            let email = found.reading.email.clone();
+                            let mut view = success(Provider::Google, found.reading, found.at);
+                            view.email = email;
+                            view.notes = found.notes;
+                            view.notes.push("agy is not signed in.".to_string());
+                            Some(view)
+                        }
+                        _ => {
+                            let mut view = last_numbers(Provider::Google, None);
+                            view.notes = vec!["agy is not signed in.".to_string()];
+                            Some(view)
+                        }
+                    };
+                }
+                Ok(AgyCliPoll::NoQuotaBuckets) => {
+                    self.google = match providers::google::read(&self.app, now) {
+                        Ok(Some(found)) => {
+                            let email = found.reading.email.clone();
+                            let mut view = success(Provider::Google, found.reading, found.at);
+                            view.email = email;
+                            view.notes = found.notes;
+                            view.notes.push(
+                                "agy reported no 5h or weekly quota buckets for this account."
+                                    .to_string(),
+                            );
+                            Some(view)
+                        }
+                        _ => {
+                            let mut view = last_numbers(Provider::Google, None);
+                            view.notes = vec![
+                                "agy reported no 5h or weekly quota buckets for this account."
+                                    .to_string(),
+                            ];
+                            Some(view)
+                        }
+                    };
+                }
+                Err(error) => {
+                    let text = error.to_string();
+                    if !on {
+                        self.report_provider_error(false, &text);
+                    }
+                    let stored = providers::google::read(&self.app, now).ok().flatten();
+                    let prev = self.google.take().or_else(|| {
+                        stored.map(|found| {
+                            let email = found.reading.email.clone();
+                            let mut view = success(Provider::Google, found.reading, found.at);
+                            view.email = email;
+                            view.notes = found.notes;
+                            view
+                        })
+                    });
+                    self.google = Some(failure(Provider::Google, prev.as_ref(), text));
+                }
+            }
+            return;
+        }
+
         self.google_tried = Some(now);
         let on = settings.google_card;
         self.google = match providers::google::read(&self.app, now) {
@@ -858,9 +959,9 @@ impl ProvidersRuntime {
                     let plan = recorded.plan.as_deref();
                     self.ensure_subscription(&recorded.account, plan, found.at, on);
                 }
-                let email = found.reading.account.acc.clone();
+                let email = found.reading.email.clone();
                 let mut view = success(Provider::Google, found.reading, found.at);
-                view.email = Some(email);
+                view.email = email;
                 view.notes = found.notes;
                 Some(view)
             }
@@ -1351,8 +1452,14 @@ impl ProvidersRuntime {
             .is_some_and(|path_var| paths::program_on_path("ollama", path_var).is_some())
     }
 
+    fn agy_on_path(&self) -> Option<std::path::PathBuf> {
+        self.path_var
+            .as_deref()
+            .and_then(|path_var| paths::program_on_path("agy", path_var))
+    }
+
     fn google_found(&self) -> bool {
-        if self.app.google_file().is_file() {
+        if self.app.google_file().is_file() || self.agy_on_path().is_some() {
             return true;
         }
         match &self.agy {
@@ -1364,7 +1471,8 @@ impl ProvidersRuntime {
     /// Whether `provider` is found by itself, whatever its card switch (R6):
     /// Codex when its `auth.json` exists or a stored Codex subscription exists,
     /// Ollama when `ollama` is on `PATH` or a stored Ollama subscription exists,
-    /// Google when `google.json` exists or `agy` is installed.
+    /// Google when `google.json` exists, `agy` is on `PATH`, or `agy`'s config
+    /// folder exists.
     fn found(&mut self, provider: Provider, settings: &Settings) -> bool {
         match provider {
             Provider::Codex => {
@@ -1491,9 +1599,9 @@ impl ProvidersRuntime {
     /// opened at start is already in the snapshot's error and was notified there,
     /// so this thread records nothing and reports nothing for it.
     ///
-    /// `at` is when the numbers were read. `src` is the status line for Google,
-    /// whose numbers `agy` hands over: the recorder takes no reset from a drop
-    /// in them.
+    /// `at` is when the numbers were read. `src` is `Source::Poll` for active
+    /// polls (including `agy` CLI polls) and `Source::Statusline` for passive
+    /// `google.json` reads, where the recorder takes no reset from a drop.
     fn record(&mut self, reading: &ProviderReading, at: DateTime<Utc>, src: Source, on: bool) {
         let mut failures = Vec::new();
         if let Some(usage) = &reading.usage {
@@ -4989,5 +5097,148 @@ mod tests {
         assert!(google_only.tray_providers[0].can_connect);
         assert!(!google_only.tray_providers[1].found);
         assert!(!google_only.tray_providers[2].found);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn poll_google_runs_fake_agy_on_path_when_card_off_and_populates_tray_provider_usage() {
+        use std::os::unix::fs::PermissionsExt;
+
+        use seatswap_core::store::{
+            IconLimit, IconText, TrayColorMode, TrayGaugeConfig, TrayProvider,
+        };
+
+        use crate::gui::tray;
+        use crate::gui::worker::{LiveView, Snapshot};
+
+        let dir = tempdir().expect("tempdir");
+        let app = test_app(dir.path());
+        let fake_bin = dir.path().join("bin");
+        std::fs::create_dir_all(&fake_bin).expect("fake bin");
+        let agy_bin = fake_bin.join("agy");
+        let script = r#"#!/bin/sh
+if [ "$1" = "login" ] && [ "$2" = "--status" ]; then
+    exit 0
+fi
+if [ "$1" = "usage" ] && [ "$2" = "--json" ]; then
+    cat <<'JSON'
+{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-weekly","window":"weekly","remaining_fraction":0.75,"reset_time":"2026-12-31T00:00:00Z"},{"id":"gemini-5h","window":"5h","remaining_fraction":0.43,"reset_time":"2026-12-28T21:00:00Z"}]},{"name":"Claude and GPT Models","buckets":[{"id":"3p-weekly","window":"weekly","remaining_fraction":1},{"id":"3p-5h","window":"5h","remaining_fraction":1}]}]}}}
+JSON
+    exit 0
+fi
+exit 2
+"#;
+        std::fs::write(&agy_bin, script).expect("fake agy script");
+        std::fs::set_permissions(&agy_bin, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod fake agy");
+
+        let (ui_tx, ui_rx) = mpsc::channel();
+        let codex_dir = dir.path().join("codex");
+        let mut runtime = ProvidersRuntime::new(
+            Ok(history(dir.path())),
+            Api::default(),
+            Some(ui_tx),
+            app.clone(),
+            Some(OsString::from(fake_bin.as_os_str())),
+            test_store_opener(app.clone()),
+            Box::new(move |_| Ok(CodexPaths::at(&codex_dir))),
+            test_agy(dir.path()),
+            same_settings(),
+            Box::new(|_| {}),
+            Arc::new(Mutex::new(PrintedWarnings::new())),
+        );
+
+        let now = utc("2026-12-28T18:00:00Z");
+        let off = Settings {
+            google_card: false,
+            icon_text: IconText::Percent,
+            icon_limit: IconLimit::Binding,
+            ..Settings::default()
+        };
+        let cards = runtime.poll_round(&off, now);
+        assert!(cards.is_empty(), "google_card is off");
+
+        let mut last_lists = None;
+        while let Ok(event) = ui_rx.try_recv() {
+            if let UiEvent::Providers(lists) = event {
+                last_lists = Some(lists);
+            }
+        }
+        let lists = last_lists.expect("UiEvent::Providers was sent");
+        assert!(lists.cards.is_empty());
+        assert_eq!(lists.tray_providers[0].provider, TrayProvider::Google);
+        assert!(lists.tray_providers[0].found);
+        assert_eq!(lists.tray_providers[0].abbr, "GO");
+        let usage = lists.tray_providers[0]
+            .usage
+            .as_ref()
+            .expect("Google tray provider has live usage");
+        let gemini_5h = usage
+            .limits
+            .iter()
+            .find(|l| l.kind == LimitKind::Session && l.model.as_deref() == Some("Gemini"))
+            .expect("Gemini 5h limit");
+        let gemini_week = usage
+            .limits
+            .iter()
+            .find(|l| l.kind == LimitKind::WeeklyScoped && l.model.as_deref() == Some("Gemini"))
+            .expect("Gemini week limit");
+        assert!((gemini_5h.percent - 57.0).abs() < 1e-9);
+        assert!((gemini_week.percent - 25.0).abs() < 1e-9);
+
+        let snapshot = Snapshot {
+            views: Vec::new(),
+            accounts: Vec::new(),
+            provider_subscriptions: Vec::new(),
+            active_id: None,
+            live: LiveView::NoLogin,
+            burn: None,
+            warnings: Vec::new(),
+            pending: None,
+            secrets_warning: None,
+            last_poll_at: None,
+            error: None,
+            sessions: None,
+            providers: lists.cards,
+            codex_logins: lists.codex_logins,
+            tray_providers: lists.tray_providers,
+            settings: Some(off.clone()),
+            claude_config_dir: String::new(),
+            claude_not_set_up: true,
+        };
+        let gauge = TrayGaugeConfig {
+            provider: TrayProvider::Google,
+            enabled: true,
+            color: TrayColorMode::Provider,
+        };
+        let spec = tray::provider_icon_spec(&gauge, &snapshot);
+        assert_eq!(
+            spec.text, "57",
+            "Google tray gauge renders live percentage instead of GO"
+        );
+        assert!(spec.ring.is_some());
+        assert!(spec.ring_extension.is_some());
+
+        let subs = google_subscriptions(&app);
+        assert_eq!(subs.len(), 1);
+        assert_eq!(subs[0].abbr, "GO");
+        assert_eq!(
+            subs[0].account,
+            AccountRef {
+                acc: GOOGLE_ORG.to_string(),
+                org: GOOGLE_ORG.to_string(),
+            }
+        );
+
+        let samples = google_samples(dir.path());
+        assert_eq!(samples.len(), 1, "{samples:?}");
+        assert_eq!(samples[0].src, Source::Poll);
+        assert_eq!(
+            samples[0].account,
+            AccountRef {
+                acc: GOOGLE_ORG.to_string(),
+                org: GOOGLE_ORG.to_string(),
+            }
+        );
     }
 }

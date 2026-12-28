@@ -4904,12 +4904,20 @@ its view and its last attempt; a card whose `codexHome`/`ollamaUrl` changed drop
 because those numbers belong to another login or server, and is polled. `opened` and `settings_saved`
 run the same check, so a folder or URL changed by hand in `accounts.json` drops the old numbers before
 the next round just like a save. `poll_round` polls every switched-on card and every provider found
-by itself (R6): Codex when `paths.auth_file.is_file()`, Ollama when this run's `PATH` value holds an
-`ollama` program or this host stores an Ollama subscription (`found`). `spawn` reads `PATH` once and
+by itself (R6): Codex when `paths.auth_file.is_file()` or a stored Codex subscription exists, Ollama
+when this run's `PATH` value holds an `ollama` program or this host stores an Ollama subscription,
+and Google when `google.json` exists, this run's `PATH` value holds an `agy` program (`agy_on_path`),
+or `agy`'s config folder exists (`found`). `spawn` reads `PATH` once and
 the runtime keeps that value; an Ollama subscription only another host stores does not count. A
 found provider's reading is recorded and its subscription ensured like a switched-on one's; with the
 card off its errors go to `PrintedWarnings` (one line on stderr, once per text) through
 `report_provider_error(false, …)`, never to `ReportedErrors`, which would notify.
+For Google, when `agy_on_path()` finds `agy`, `poll_google` calls `providers::google::poll_cli`
+(passing the single existing Google subscription as fallback account/plan when `subs.len() == 1`),
+re-checks `settings_after_request` and `keeps`, records `Source::Poll` samples on
+`AgyCliPoll::Updated`, shows a quiet note (without error banner or notification) on `SignedOut` or
+`NoQuotaBuckets`, and keeps last stored numbers on `Err`; when `agy` is not on `PATH`, `poll_google`
+keeps the passive `providers::google::read` → `agy_view` path (`Source::Statusline`).
 `ProviderError::NotRunning { url }` is the Ollama poll's refused connection: it sets
 `ollama_not_running` and is reported only on a change from running to not running; the card shows the
 quiet line `Ollama is not running.`, and the next answering poll clears the flag. `opened` polls a
@@ -5045,24 +5053,32 @@ control back. After every successful save the worker calls `ProvidersClient::set
 is what makes a newly switched-on card or a changed folder/URL poll at once. The pop-up calls
 `ProvidersClient::opened` when it opens (`panel.rs`), which is the 60 s rule above.
 
-## google — the numbers `agy` hands to the status line (spec §7.9)
+## google — `agy` CLI polling and status line numbers (spec §7.9)
 
 ```rust
 // core::providers::google
 pub struct GoogleBucket { pub id: String, pub percent: Option<f64>,
     pub resets_at: Option<DateTime<Utc>>, pub problem: Option<String> }
-pub struct GoogleFeed { pub at: DateTime<Utc>, pub email: String, pub plan: Option<String>,
-    pub buckets: Vec<GoogleBucket> }                       // <data>/google.json
+pub struct GoogleFeed { pub at: DateTime<Utc>, pub email: String,
+    pub display_email: Option<String>,                     // real email when `email` stays "google"
+    pub plan: Option<String>,
+    pub buckets: Vec<GoogleBucket>,
+    pub session_cwds: BTreeMap<String, String> }           // <data>/google.json
 pub struct GoogleReading { pub reading: ProviderReading,
     pub recorded: ProviderReading,   // the four known limits as they were at `at`, an unused one without its reset; no usage without one
     pub at: DateTime<Utc>, pub notes: Vec<String> }
+pub enum AgyCliPoll { Updated(Box<GoogleReading>), SignedOut, NoQuotaBuckets }
 pub fn is_payload(raw: &Value) -> bool;
 pub fn feed_from_payload(raw: &Value, now: DateTime<Utc>) -> Option<GoogleFeed>;
+pub fn buckets_from_usage_json(raw: &Value) -> Result<Vec<GoogleBucket>, String>;
+pub fn poll_cli(agy_program: &Path, app: &AppPaths,
+    fallback_account: Option<(&str, Option<&str>)>,
+    now: DateTime<Utc>) -> Result<AgyCliPoll, ProviderError>;
 pub fn write_if_due(app: &AppPaths, feed: &GoogleFeed) -> io::Result<bool>; // never back to an older number
 pub fn read(app: &AppPaths, now: DateTime<Utc>) -> Result<Option<GoogleReading>, ProviderError>;
 pub fn reading(feed: GoogleFeed, now: DateTime<Utc>) -> GoogleReading; // puts a stored feed's buckets in BUCKET_ORDER first
 /// gemini-weekly, gemini-5h, 3p-weekly, 3p-5h, then any other id by its id: the one order of the
-/// buckets (feed_from_payload, reading) and so of the card, the status line and status --limits.
+/// buckets (feed_from_payload, buckets_from_usage_json, reading) and so of the card, the status line and status --limits.
 const BUCKET_ORDER: [&str; 4];
 pub const GEMINI: &str = "Gemini";          // the model groups of Google's limits
 pub const CLAUDE_GPT: &str = "Claude/GPT";
@@ -5096,11 +5112,19 @@ pub fn model_group(model: &str) -> Option<&'static str>;
 
 `cli::statusline_line` sends agy's payload to `statusline::agy_reading` instead of the feed and
 draws it with `statusline::agy_facts` through the same `render_spans` and settings as Claude Code's
-(§ "statusline", spec §7.9); the recorder runs for both. The provider thread's third provider reads the file at
-each round and when the pop-up opens; `ProviderView` carries `email` and `notes` for it, and `fetchedAt`
-is the time `agy` said the numbers. `found` is whether the file exists: the reading is recorded with the
-card off too, through `record(reading, at, src, on)` (`Source::Statusline`, at the feed's `at`) and
-`ensure_subscription`, once per `at` (`google_recorded`). Without the file it asks `agy_link` (the runtime holds `agy: Result<Agy, String>`, built once by
+(§ "statusline", spec §7.9); the recorder runs for both. When `agy` is on `PATH` (`agy_on_path`),
+the provider thread calls `google::poll_cli`, which runs `agy login --status` (10 s timeout,
+`CREATE_NO_WINDOW` on Windows) and `agy usage --json` (20 s timeout, 256 KiB stdout cap), parses
+`command.data.groups[].buckets[]` via `buckets_from_usage_json`, persists the fresh buckets to
+`<data>/google.json` without `outdates` filtering (preserving `email`, `display_email`, `plan`, and
+`session_cwds`), and records `Source::Poll` samples. When `google.json` was first created under
+`email == "google"` and a `seatswap statusline` payload arrives with a real email, `GoogleFeed::keep_newer`
+stores the real email in `display_email` while keeping `email == "google"` so `AccountRef.acc` and
+the `GO` subscription remain continuous; `reading()` derives `ProviderReading.email` from
+`display_email` or a non-`"google"` `email` so `"google"` is never shown as an email. When `agy` is
+not on `PATH`, the provider thread reads `<data>/google.json` passively at each round and when the
+pop-up opens (`Source::Statusline`, recorded once per `at` via `google_recorded`); without the file
+it asks `agy_link` (the runtime holds `agy: Result<Agy, String>`, built once by
 `providers_rt::real_agy`; tests pass an `Agy` in their tempdir) and `ProviderView.can_connect` tells
 the pop-up to show **Connect agy**. The pop-up's `connect_agy` command goes through the action thread
 (`ActionCommand::ConnectAgy`), which calls `google::connect_agy` and then
