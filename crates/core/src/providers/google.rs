@@ -132,20 +132,25 @@ impl GoogleFeed {
     fn keep_newer(&mut self, stored: &GoogleFeed) {
         self.merge_session_cwds(&stored.session_cwds);
         if stored.email == GOOGLE_ORG && !self.email.is_empty() && self.email != GOOGLE_ORG {
+            let same_account = stored.display_email.is_none()
+                || stored.display_email.as_deref() == Some(self.email.as_str());
+            if !same_account {
+                // `stored` already belongs to another email: let the incoming
+                // email replace it as a distinct account instead of aliasing
+                // the second user onto `"google"`.
+                return;
+            }
             // `<data>/google.json` (and `accounts.json` / history samples) was
             // first initialized by `agy usage --json` under `AccountRef { acc:
             // "google", org: "google" }`, and a `seatswap statusline` payload
-            // arrived with the user's real email. Keep `AccountRef.acc` as
-            // `"google"` so the `GO` subscription and history stay continuous
-            // without creating a duplicate `G2` subscription.
-            let different_display = stored
-                .display_email
-                .as_deref()
-                .is_some_and(|known| known != self.email);
-            let different_plan = stored.plan.is_some() && self.plan != stored.plan;
+            // arrived for that same account with its real email. Keep
+            // `AccountRef.acc` as `"google"` so the `GO` subscription and
+            // history stay continuous without creating a duplicate `G2`
+            // subscription.
+            let same_plan = stored.plan.is_none() || self.plan == stored.plan;
             self.display_email = Some(self.email.clone());
             self.email = GOOGLE_ORG.to_string();
-            if different_display || different_plan {
+            if !same_plan {
                 return;
             }
         } else if self.email != stored.email || self.plan != stored.plan {
@@ -1578,5 +1583,22 @@ exit 2
         assert_eq!(after.reading.account.acc, GOOGLE_ORG);
         assert_eq!(after.reading.email.as_deref(), Some("sam@mail.example"));
         assert_eq!(after.reading.plan.as_deref(), Some("Pro"));
+
+        // 4. A different email arriving later becomes a distinct account
+        // instead of aliasing onto sam@mail.example's "google" account.
+        let other_user = serde_json::json!({
+            "product": "antigravity",
+            "email": "bob@mail.example",
+            "plan_tier": "Pro",
+            "quota": {
+                "gemini-weekly": {"remaining_fraction": 0.90, "reset_time": "2026-12-31T00:00:00Z"},
+                "gemini-5h": {"remaining_fraction": 0.95, "reset_time": "2026-12-28T21:00:00Z"}
+            }
+        });
+        let even_later = later + chrono::Duration::seconds(30);
+        assert!(record_payload(&app, &other_user, even_later).unwrap());
+        let second = read(&app, even_later).unwrap().unwrap();
+        assert_eq!(second.reading.account.acc, "bob@mail.example");
+        assert_eq!(second.reading.email.as_deref(), Some("bob@mail.example"));
     }
 }

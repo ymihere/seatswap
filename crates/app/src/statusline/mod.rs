@@ -371,8 +371,14 @@ pub(crate) fn agy_reading(
     };
     let stored = google::read(app, now).map_err(|error| error.to_string())?;
     // Another agy session of another account may have written in between;
-    // its numbers are not this session's.
-    Ok(stored.filter(|stored| stored.reading.account.acc == email))
+    // its numbers are not this session's. When `google.json` was initialized
+    // by `agy usage --json` under `AccountRef.acc == "google"`, the real
+    // email is kept in `reading.email` (`display_email`) to keep `GO`
+    // continuous.
+    Ok(stored.filter(|stored| {
+        stored.reading.account.acc == email
+            || stored.reading.email.as_deref() == Some(email.as_str())
+    }))
 }
 
 /// One key path of the payload and the JSON kind of the value found there.
@@ -2392,5 +2398,42 @@ mod tests {
                 .map(String::as_str),
             Some("/home/sam/projects/p69")
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn agy_reading_returns_reading_after_poll_cli_initializes_google_json() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let app = AppPaths::at(&dir.path().join("data"));
+        let agy_bin = dir.path().join("agy");
+        let script = r#"#!/bin/sh
+if [ "$1" = "login" ] && [ "$2" = "--status" ]; then
+    exit 0
+fi
+if [ "$1" = "usage" ] && [ "$2" = "--json" ]; then
+    cat <<'JSON'
+{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-weekly","window":"weekly","remaining_fraction":0.75,"reset_time":"2026-11-30T07:50:32Z"},{"id":"gemini-5h","window":"5h","remaining_fraction":0.5,"reset_time":"2026-11-14T18:00:00Z"}]}]}}}
+JSON
+    exit 0
+fi
+exit 2
+"#;
+        std::fs::write(&agy_bin, script).expect("fake agy");
+        std::fs::set_permissions(&agy_bin, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod fake agy");
+
+        let t0 = at("2026-11-14T14:00:00Z");
+        let polled = google::poll_cli(&agy_bin, &app, None, t0).expect("poll_cli");
+        assert!(matches!(polled, google::AgyCliPoll::Updated(_)));
+
+        let payload = parse(AGY.as_bytes());
+        let read = super::agy_reading(&app, &payload, t0 + chrono::Duration::seconds(30))
+            .expect("agy_reading")
+            .expect("agy_reading keeps the reading when acc stays google");
+        assert_eq!(read.reading.account.acc, "google");
+        assert_eq!(read.reading.email.as_deref(), Some("sam@mail.example"));
+        assert!(read.reading.usage.is_some());
     }
 }
