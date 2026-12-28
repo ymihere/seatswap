@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.10.0] - 2026-12-28
+
 ### Added
 
 - **Multi-provider toolbar gauges (`seatswap-1` .. `seatswap-4`):** seatswap now shows up to four
@@ -1026,7 +1028,8 @@ All notable changes to this project are documented here. The format follows
   starts later): it says so and shows the icon as soon as a tray appears; `seatswap panel` opens
   the pop-up meanwhile.
 
-[Unreleased]: https://github.com/ymihere/seatswap/compare/v1.9.3...HEAD
+[Unreleased]: https://github.com/ymihere/seatswap/compare/v1.10.0...HEAD
+[1.10.0]: https://github.com/ymihere/seatswap/compare/v1.9.3...v1.10.0
 [1.9.3]: https://github.com/ymihere/seatswap/compare/v1.9.2...v1.9.3
 [1.9.2]: https://github.com/ymihere/seatswap/compare/v1.9.1...v1.9.2
 [1.9.1]: https://github.com/ymihere/seatswap/compare/v1.9.0...v1.9.1
