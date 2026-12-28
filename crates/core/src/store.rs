@@ -179,6 +179,77 @@ pub enum IconLimit {
     Week,
 }
 
+/// One of the four providers that can have a toolbar gauge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TrayProvider {
+    Claude,
+    Google,
+    Codex,
+    Ollama,
+}
+
+impl TrayProvider {
+    pub const ALL: [TrayProvider; 4] = [
+        TrayProvider::Claude,
+        TrayProvider::Google,
+        TrayProvider::Codex,
+        TrayProvider::Ollama,
+    ];
+
+    /// Fixed brand disc colour (`#rrggbb`):
+    /// Claude `#d97757`, Google (Gemini) `#2563eb`, Codex `#111318`, Ollama `#f8fafc`.
+    pub fn brand_color(self) -> &'static str {
+        match self {
+            TrayProvider::Claude => "#d97757",
+            TrayProvider::Google => "#2563eb",
+            TrayProvider::Codex => "#111318",
+            TrayProvider::Ollama => "#f8fafc",
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            TrayProvider::Claude => "claude",
+            TrayProvider::Google => "google",
+            TrayProvider::Codex => "codex",
+            TrayProvider::Ollama => "ollama",
+        }
+    }
+}
+
+/// How a toolbar gauge disc is coloured: fixed provider brand colour or the
+/// active account/subscription colour.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TrayColorMode {
+    Provider,
+    Account,
+}
+
+/// One entry in [`Settings::tray_gauges`]: provider, whether its toolbar gauge
+/// is enabled when found, and its disc colour mode.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrayGaugeConfig {
+    pub provider: TrayProvider,
+    pub enabled: bool,
+    pub color: TrayColorMode,
+}
+
+/// All four providers in [`TrayProvider::ALL`] order, enabled, using each
+/// provider's fixed brand colour.
+pub fn default_tray_gauges() -> Vec<TrayGaugeConfig> {
+    TrayProvider::ALL
+        .into_iter()
+        .map(|provider| TrayGaugeConfig {
+            provider,
+            enabled: true,
+            color: TrayColorMode::Provider,
+        })
+        .collect()
+}
+
 /// The UI theme (spec §10).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1028,6 +1099,10 @@ pub struct Settings {
     /// status line command an account (spec §7.9); default on.
     #[serde(default = "default_google_card")]
     pub google_card: bool,
+    /// Per-provider toolbar gauges, in display order, with each provider's
+    /// enabled toggle and disc colour mode. Host-local (not in [`SHARED_SETTINGS`]).
+    #[serde(default = "default_tray_gauges")]
+    pub tray_gauges: Vec<TrayGaugeConfig>,
 }
 
 impl Default for Settings {
@@ -1067,6 +1142,7 @@ impl Default for Settings {
             ollama_card: default_ollama_card(),
             ollama_url: default_ollama_url(),
             google_card: default_google_card(),
+            tray_gauges: default_tray_gauges(),
         }
     }
 }
@@ -1116,6 +1192,7 @@ impl Settings {
         }
         validate_ollama_url(&self.ollama_url)?;
         validate_statusline(&self.statusline)?;
+        validate_tray_gauges(&self.tray_gauges)?;
         Ok(())
     }
 
@@ -1161,6 +1238,46 @@ impl Settings {
         serde_json::to_value(self)
             .map_err(|error| StoreError::InvalidSetting(format!("settings: {error}")))
     }
+}
+
+/// Check `trayGauges`: it must have length 4 and list every [`TrayProvider`]
+/// variant once. Any missing provider, duplicate provider, or wrong length is
+/// rejected with [`StoreError::InvalidSetting`].
+pub fn validate_tray_gauges(gauges: &[TrayGaugeConfig]) -> Result<(), StoreError> {
+    let mut seen = HashSet::with_capacity(TrayProvider::ALL.len());
+    let mut duplicates = Vec::new();
+    for gauge in gauges {
+        if !seen.insert(gauge.provider) && !duplicates.contains(&gauge.provider) {
+            duplicates.push(gauge.provider);
+        }
+    }
+    let missing: Vec<TrayProvider> = TrayProvider::ALL
+        .into_iter()
+        .filter(|provider| !seen.contains(provider))
+        .collect();
+    if duplicates.is_empty() && missing.is_empty() && gauges.len() == TrayProvider::ALL.len() {
+        return Ok(());
+    }
+    let mut details = Vec::new();
+    if gauges.len() != TrayProvider::ALL.len() {
+        details.push(format!(
+            "expected {} entries, got {}",
+            TrayProvider::ALL.len(),
+            gauges.len()
+        ));
+    }
+    if !duplicates.is_empty() {
+        let names: Vec<&str> = duplicates.into_iter().map(TrayProvider::key).collect();
+        details.push(format!("duplicate {}", names.join(", ")));
+    }
+    if !missing.is_empty() {
+        let names: Vec<&str> = missing.into_iter().map(TrayProvider::key).collect();
+        details.push(format!("missing {}", names.join(", ")));
+    }
+    Err(StoreError::InvalidSetting(format!(
+        "trayGauges must list each provider once ({})",
+        details.join("; ")
+    )))
 }
 
 /// Check an `ollamaUrl`: it must start with `http://` or `https://`, name a
@@ -4619,5 +4736,229 @@ mod tests {
             "the new Claude account took the subscription's abbreviation"
         );
         assert_eq!(account.abbr, "OK");
+    }
+
+    #[test]
+    fn tray_gauges_default_lists_all_four_providers_and_rejects_duplicates_or_missing() {
+        assert_eq!(
+            TrayProvider::ALL,
+            [
+                TrayProvider::Claude,
+                TrayProvider::Google,
+                TrayProvider::Codex,
+                TrayProvider::Ollama,
+            ]
+        );
+        assert_eq!(TrayProvider::Claude.brand_color(), "#d97757");
+        assert_eq!(TrayProvider::Google.brand_color(), "#2563eb");
+        assert_eq!(TrayProvider::Codex.brand_color(), "#111318");
+        assert_eq!(TrayProvider::Ollama.brand_color(), "#f8fafc");
+        assert!(!SHARED_SETTINGS.contains(&"trayGauges"));
+
+        let defaults = default_tray_gauges();
+        assert_eq!(defaults.len(), 4);
+        assert_eq!(
+            defaults,
+            vec![
+                TrayGaugeConfig {
+                    provider: TrayProvider::Claude,
+                    enabled: true,
+                    color: TrayColorMode::Provider,
+                },
+                TrayGaugeConfig {
+                    provider: TrayProvider::Google,
+                    enabled: true,
+                    color: TrayColorMode::Provider,
+                },
+                TrayGaugeConfig {
+                    provider: TrayProvider::Codex,
+                    enabled: true,
+                    color: TrayColorMode::Provider,
+                },
+                TrayGaugeConfig {
+                    provider: TrayProvider::Ollama,
+                    enabled: true,
+                    color: TrayColorMode::Provider,
+                },
+            ]
+        );
+        assert_eq!(Settings::default().tray_gauges, defaults);
+        assert!(validate_tray_gauges(&defaults).is_ok());
+        assert!(Settings::default().validate().is_ok());
+
+        // An older accounts.json without trayGauges loads the default list.
+        let tmp = tempfile::tempdir().unwrap();
+        let store = store_at(&tmp.path().join("app"));
+        fs::create_dir_all(&store.app_paths().data_dir).unwrap();
+        fs::write(
+            store.app_paths().accounts_file(),
+            br#"{"version":1,"accounts":[],"settings":{"trayText":"percent"}}"#,
+        )
+        .unwrap();
+        let older = store.load().unwrap();
+        assert_eq!(older.settings.tray_gauges, defaults);
+
+        // Missing a provider (3 entries).
+        let missing_ollama = defaults[..3].to_vec();
+        match validate_tray_gauges(&missing_ollama) {
+            Err(StoreError::InvalidSetting(message)) => {
+                assert!(message.contains("trayGauges"), "{message}");
+                assert!(message.contains("ollama"), "{message}");
+                assert!(message.contains('3'), "{message}");
+            }
+            other => panic!("expected InvalidSetting for missing ollama, got {other:?}"),
+        }
+
+        // Empty list.
+        match validate_tray_gauges(&[]) {
+            Err(StoreError::InvalidSetting(message)) => {
+                assert!(message.contains("trayGauges"), "{message}");
+                for name in ["claude", "google", "codex", "ollama"] {
+                    assert!(message.contains(name), "missing {name} in {message}");
+                }
+            }
+            other => panic!("expected InvalidSetting for empty trayGauges, got {other:?}"),
+        }
+
+        // Duplicate with length 4 (claude repeated, ollama omitted).
+        let mut duplicate_four = defaults.clone();
+        duplicate_four[3].provider = TrayProvider::Claude;
+        match validate_tray_gauges(&duplicate_four) {
+            Err(StoreError::InvalidSetting(message)) => {
+                assert!(message.contains("trayGauges"), "{message}");
+                assert!(message.contains("claude"), "{message}");
+                assert!(message.contains("ollama"), "{message}");
+            }
+            other => panic!("expected InvalidSetting for duplicate provider, got {other:?}"),
+        }
+
+        // Duplicate with length 5 (google repeated).
+        let mut duplicate_five = defaults.clone();
+        duplicate_five.push(TrayGaugeConfig {
+            provider: TrayProvider::Google,
+            enabled: false,
+            color: TrayColorMode::Account,
+        });
+        match validate_tray_gauges(&duplicate_five) {
+            Err(StoreError::InvalidSetting(message)) => {
+                assert!(message.contains("trayGauges"), "{message}");
+                assert!(message.contains("google"), "{message}");
+                assert!(message.contains('5'), "{message}");
+            }
+            other => panic!("expected InvalidSetting for extra entry, got {other:?}"),
+        }
+
+        // Settings::validate enforces validate_tray_gauges.
+        let invalid = Settings {
+            tray_gauges: missing_ollama,
+            ..Settings::default()
+        };
+        assert!(matches!(
+            invalid.validate(),
+            Err(StoreError::InvalidSetting(_))
+        ));
+    }
+
+    #[test]
+    fn with_setting_updates_and_validates_per_provider_tray_gauges_order_and_color() {
+        let settings = Settings::default();
+        let custom = json!([
+            { "provider": "ollama", "enabled": false, "color": "account" },
+            { "provider": "codex", "enabled": true, "color": "account" },
+            { "provider": "claude", "enabled": true, "color": "provider" },
+            { "provider": "google", "enabled": false, "color": "provider" },
+        ]);
+        let updated = settings
+            .with_setting("trayGauges", custom)
+            .expect("valid reordered trayGauges must succeed");
+        let expected = vec![
+            TrayGaugeConfig {
+                provider: TrayProvider::Ollama,
+                enabled: false,
+                color: TrayColorMode::Account,
+            },
+            TrayGaugeConfig {
+                provider: TrayProvider::Codex,
+                enabled: true,
+                color: TrayColorMode::Account,
+            },
+            TrayGaugeConfig {
+                provider: TrayProvider::Claude,
+                enabled: true,
+                color: TrayColorMode::Provider,
+            },
+            TrayGaugeConfig {
+                provider: TrayProvider::Google,
+                enabled: false,
+                color: TrayColorMode::Provider,
+            },
+        ];
+        assert_eq!(updated.tray_gauges, expected);
+        assert!(updated.validate().is_ok());
+
+        // Round-trips cleanly through accounts.json on disk.
+        let tmp = tempfile::tempdir().unwrap();
+        let store = store_at(&tmp.path().join("app"));
+        let file = AccountsFile {
+            settings: updated.clone(),
+            ..AccountsFile::default()
+        };
+        store.save(&file).unwrap();
+        let raw = fs::read_to_string(store.app_paths().accounts_file()).unwrap();
+        assert!(raw.contains("\"trayGauges\""), "{raw}");
+        let loaded = store.load().unwrap();
+        assert_eq!(loaded.settings.tray_gauges, expected);
+
+        // Missing provider is rejected by validation.
+        let missing = json!([
+            { "provider": "claude", "enabled": true, "color": "provider" },
+            { "provider": "google", "enabled": true, "color": "provider" },
+            { "provider": "codex", "enabled": true, "color": "provider" },
+        ]);
+        match settings.with_setting("trayGauges", missing) {
+            Err(StoreError::InvalidSetting(message)) => {
+                assert!(message.contains("ollama"), "{message}");
+            }
+            other => panic!("expected InvalidSetting for missing provider, got {other:?}"),
+        }
+
+        // Duplicate provider is rejected by validation.
+        let duplicate = json!([
+            { "provider": "claude", "enabled": true, "color": "provider" },
+            { "provider": "codex", "enabled": true, "color": "account" },
+            { "provider": "codex", "enabled": false, "color": "provider" },
+            { "provider": "ollama", "enabled": true, "color": "provider" },
+        ]);
+        match settings.with_setting("trayGauges", duplicate) {
+            Err(StoreError::InvalidSetting(message)) => {
+                assert!(message.contains("codex"), "{message}");
+                assert!(message.contains("google"), "{message}");
+            }
+            other => panic!("expected InvalidSetting for duplicate provider, got {other:?}"),
+        }
+
+        // Unknown provider is rejected during deserialization.
+        let unknown_provider = json!([
+            { "provider": "claude", "enabled": true, "color": "provider" },
+            { "provider": "google", "enabled": true, "color": "provider" },
+            { "provider": "codex", "enabled": true, "color": "provider" },
+            { "provider": "deepseek", "enabled": true, "color": "provider" },
+        ]);
+        match settings.with_setting("trayGauges", unknown_provider) {
+            Err(StoreError::SettingValue { key, .. }) => assert_eq!(key, "trayGauges"),
+            other => panic!("expected SettingValue for unknown provider, got {other:?}"),
+        }
+
+        // Unknown colour mode is rejected during deserialization.
+        let unknown_color = json!([
+            { "provider": "claude", "enabled": true, "color": "custom" },
+            { "provider": "google", "enabled": true, "color": "provider" },
+            { "provider": "codex", "enabled": true, "color": "provider" },
+            { "provider": "ollama", "enabled": true, "color": "provider" },
+        ]);
+        match settings.with_setting("trayGauges", unknown_color) {
+            Err(StoreError::SettingValue { key, .. }) => assert_eq!(key, "trayGauges"),
+            other => panic!("expected SettingValue for unknown color mode, got {other:?}"),
+        }
     }
 }
