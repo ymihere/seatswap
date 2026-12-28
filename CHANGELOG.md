@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.10.2] - 2026-12-28
+
 ### Added
 
 - **Automatic `agy` CLI quota polling for Google / Gemini:** when `agy` is on `PATH`, seatswap now
