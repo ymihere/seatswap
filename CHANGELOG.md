@@ -6,6 +6,16 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **Split tray ring when the 5h session exceeds the week:** with `iconLimit: "binding"`, when the
+  5h session limit is higher than the all-model weekly limit, the tray icon ring now draws
+  `0 → week %` in the weekly load colour followed by `week % → 5h %` in the 5h limit's load colour
+  (or a lighter tint of that band — `#86efac` / `#fde047` / `#fca5a5` — when both limits share the
+  same load colour or the weekly arc is below 2 %), separated by a dark radial cut (and a matching
+  cut at 12 o'clock when 5h reaches 100 %). The disc still shows the 5h percentage under
+  `iconText: "percent"` and the lock badge at 100 %.
+
 ## [1.9.3] - 2026-12-26
 
 ### Fixed

@@ -1310,6 +1310,7 @@ pub(crate) fn icon_preview(abbr: String, color: String) -> Result<Vec<IconPx>, S
         text: abbr,
         account_color,
         ring: None,
+        ring_extension: None,
         locked: false,
         monochrome: false,
     };

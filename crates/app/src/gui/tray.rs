@@ -5,7 +5,7 @@
 //! which texts the menu and tooltip carry.
 
 use chrono::{DateTime, Local, Utc};
-use seatswap_core::api::Usage;
+use seatswap_core::api::{LimitKind, LoadLevel, Usage};
 use seatswap_core::engine::AccountView;
 use seatswap_core::paths::AppPaths;
 use seatswap_core::store::{IconLimit, IconText, LoginState, Settings, TrayText};
@@ -36,37 +36,65 @@ fn active_view(views: &[AccountView]) -> Option<&AccountView> {
     views.iter().find(|view| view.is_active)
 }
 
+/// Lighter tint of a load level used for the 5h split-ring extension when both
+/// limits share the same load colour or the weekly arc is below 2 % (spec §8.1).
+fn session_extension_tint(level: LoadLevel) -> [u8; 3] {
+    match level {
+        LoadLevel::Fine => [0x86, 0xef, 0xac],
+        LoadLevel::Close => [0xfd, 0xe0, 0x47],
+        LoadLevel::Critical | LoadLevel::Locked => [0xfc, 0xa5, 0xa5],
+    }
+}
+
 /// The icon for the live account and the `iconLimit` and `iconText` settings.
 pub(crate) fn icon_spec(views: &[AccountView], settings: Option<&Settings>) -> IconSpec {
-    let Some(view) = active_view(views).filter(|_| settings.is_some()) else {
+    let (Some(view), Some(settings)) = (active_view(views), settings) else {
         return IconSpec {
             text: "?".to_string(),
             account_color: GREY,
             ring: None,
-            locked: false,
-            monochrome: false,
-        };
-    };
-    let Some(settings) = settings else {
-        return IconSpec {
-            text: "?".to_string(),
-            account_color: GREY,
-            ring: None,
+            ring_extension: None,
             locked: false,
             monochrome: false,
         };
     };
     let color = format::parse_color(&view.color).unwrap_or(GREY);
-    let limit = view.usage.as_ref().map(|usage| match settings.icon_limit {
-        IconLimit::Binding => usage.binding(),
-        IconLimit::Session => usage.session(),
-        IconLimit::Week => usage.weekly_all(),
-    });
-    let limit = limit.flatten();
-    let ring = limit.map(|limit| {
-        let level_color = format::parse_color(limit.level().color()).unwrap_or(GREY);
-        (limit.percent, level_color)
-    });
+    let limit = view
+        .usage
+        .as_ref()
+        .and_then(|usage| match settings.icon_limit {
+            IconLimit::Binding => usage.binding(),
+            IconLimit::Session => usage.session(),
+            IconLimit::Week => usage.weekly_all(),
+        });
+    let (ring, ring_extension) = match (
+        settings.icon_limit,
+        limit,
+        view.usage.as_ref().and_then(Usage::weekly_all),
+    ) {
+        (IconLimit::Binding, Some(session), Some(week))
+            if session.kind == LimitKind::Session && session.percent > week.percent =>
+        {
+            let week_color = format::parse_color(week.level().color()).unwrap_or(GREY);
+            let session_base_color = format::parse_color(session.level().color()).unwrap_or(GREY);
+            let ext_color = if session_base_color != week_color && week.percent >= 2.0 {
+                session_base_color
+            } else {
+                session_extension_tint(session.level())
+            };
+            (
+                Some((week.percent, week_color)),
+                Some((session.percent, ext_color)),
+            )
+        }
+        _ => {
+            let ring = limit.map(|limit| {
+                let level_color = format::parse_color(limit.level().color()).unwrap_or(GREY);
+                (limit.percent, level_color)
+            });
+            (ring, None)
+        }
+    };
     let text = match settings.icon_text {
         IconText::Letters => view.abbr.clone(),
         // No reading yet: the letters, beside the grey ring that says so.
@@ -78,6 +106,7 @@ pub(crate) fn icon_spec(views: &[AccountView], settings: Option<&Settings>) -> I
         text,
         account_color: color,
         ring,
+        ring_extension,
         locked: limit.is_some_and(|limit| limit.percent >= 100.0),
         monochrome: false,
     }
@@ -681,16 +710,107 @@ mod tests {
 
         settings.icon_limit = IconLimit::Binding;
         let spec = icon_spec(&views, Some(&settings));
-        // Both limits exist; `binding()` takes the active session limit.
-        assert_eq!(spec.ring.map(|(percent, _)| percent), Some(97.0));
+        // Both limits exist with 5h (97%) > week (48%): base arc is week,
+        // extension arc is 5h in its critical red load colour.
+        assert_eq!(spec.ring, Some((48.0, [0x22, 0xc5, 0x5e])));
+        assert_eq!(spec.ring_extension, Some((97.0, [0xef, 0x44, 0x44])));
 
         settings.icon_limit = IconLimit::Session;
         let spec = icon_spec(&views, Some(&settings));
         assert_eq!(spec.ring.map(|(percent, _)| percent), Some(97.0));
+        assert_eq!(spec.ring_extension, None);
 
         settings.icon_limit = IconLimit::Week;
         let spec = icon_spec(&views, Some(&settings));
         assert_eq!(spec.ring.map(|(percent, _)| percent), Some(48.0));
+        assert_eq!(spec.ring_extension, None);
+    }
+
+    #[test]
+    fn binding_5h_above_week_splits_ring_and_tints_same_band_or_zero_week() {
+        let settings = Settings {
+            icon_limit: IconLimit::Binding,
+            icon_text: IconText::Percent,
+            ..Settings::default()
+        };
+        let make_views = |week_pct: f64, sess_pct: f64| {
+            vec![view(
+                "AC",
+                "Acme",
+                true,
+                Some(usage(vec![
+                    limit(LimitKind::Session, sess_pct, sess_pct >= week_pct, None),
+                    limit(LimitKind::WeeklyAll, week_pct, week_pct > sess_pct, None),
+                ])),
+                LoginState::Ok,
+            )]
+        };
+
+        // 1. Same-band Fine (week 28%, session 64%) -> green base, mint tint extension.
+        let spec = icon_spec(&make_views(28.0, 64.0), Some(&settings));
+        assert_eq!(spec.ring, Some((28.0, [0x22, 0xc5, 0x5e])));
+        assert_eq!(spec.ring_extension, Some((64.0, [0x86, 0xef, 0xac])));
+        assert_eq!(spec.text, "64");
+        assert!(!spec.locked);
+
+        // 2. Cross-band (week 42%, session 82%) -> green base, solid amber extension.
+        let spec = icon_spec(&make_views(42.0, 82.0), Some(&settings));
+        assert_eq!(spec.ring, Some((42.0, [0x22, 0xc5, 0x5e])));
+        assert_eq!(spec.ring_extension, Some((82.0, [0xf5, 0x9e, 0x0b])));
+        assert_eq!(spec.text, "82");
+        assert!(!spec.locked);
+
+        // 3. Same-band Close (week 72%, session 88%) -> amber base, gold tint extension.
+        let spec = icon_spec(&make_views(72.0, 88.0), Some(&settings));
+        assert_eq!(spec.ring, Some((72.0, [0xf5, 0x9e, 0x0b])));
+        assert_eq!(spec.ring_extension, Some((88.0, [0xfd, 0xe0, 0x47])));
+        assert_eq!(spec.text, "88");
+        assert!(!spec.locked);
+
+        // 4. Same-colour Critical + Locked (week 92%, session 100%) -> red base, rose tint, locked.
+        let spec = icon_spec(&make_views(92.0, 100.0), Some(&settings));
+        assert_eq!(spec.ring, Some((92.0, [0xef, 0x44, 0x44])));
+        assert_eq!(spec.ring_extension, Some((100.0, [0xfc, 0xa5, 0xa5])));
+        assert!(spec.locked);
+        assert_eq!(spec.text, "99");
+
+        // 5. Zero / near-zero week (week 0%, session 80%) -> tinted gold extension (not solid amber).
+        let spec = icon_spec(&make_views(0.0, 80.0), Some(&settings));
+        assert_eq!(spec.ring, Some((0.0, [0x22, 0xc5, 0x5e])));
+        assert_eq!(spec.ring_extension, Some((80.0, [0xfd, 0xe0, 0x47])));
+        assert_eq!(spec.text, "80");
+
+        let spec = icon_spec(&make_views(1.5, 80.0), Some(&settings));
+        assert_eq!(spec.ring, Some((1.5, [0x22, 0xc5, 0x5e])));
+        assert_eq!(spec.ring_extension, Some((80.0, [0xfd, 0xe0, 0x47])));
+
+        // Exact 2.0% threshold uses the solid cross-band colour.
+        let spec = icon_spec(&make_views(2.0, 80.0), Some(&settings));
+        assert_eq!(spec.ring, Some((2.0, [0x22, 0xc5, 0x5e])));
+        assert_eq!(spec.ring_extension, Some((80.0, [0xf5, 0x9e, 0x0b])));
+
+        // 6. Week binding or equal -> single ring, no extension.
+        let spec = icon_spec(&make_views(82.0, 30.0), Some(&settings));
+        assert_eq!(spec.ring, Some((82.0, [0xf5, 0x9e, 0x0b])));
+        assert_eq!(spec.ring_extension, None);
+        assert_eq!(spec.text, "82");
+
+        let spec = icon_spec(&make_views(50.0, 50.0), Some(&settings));
+        assert_eq!(spec.ring, Some((50.0, [0x22, 0xc5, 0x5e])));
+        assert_eq!(spec.ring_extension, None);
+        assert_eq!(spec.text, "50");
+
+        // Session only (no weekly limit) -> single ring, no extension.
+        let session_only = vec![view(
+            "AC",
+            "Acme",
+            true,
+            Some(usage(vec![limit(LimitKind::Session, 64.0, true, None)])),
+            LoginState::Ok,
+        )];
+        let spec = icon_spec(&session_only, Some(&settings));
+        assert_eq!(spec.ring, Some((64.0, [0x22, 0xc5, 0x5e])));
+        assert_eq!(spec.ring_extension, None);
     }
 
     #[test]
@@ -917,6 +1037,7 @@ mod tests {
         let spec = icon_spec(&views, Some(&settings));
         assert_eq!(spec.text, "82");
         assert_eq!(spec.ring.map(|(percent, _)| percent), Some(82.0));
+        assert_eq!(spec.ring_extension, None);
 
         let text = tray_text(&views, Some(&settings), now);
         assert_eq!(text, "82%");

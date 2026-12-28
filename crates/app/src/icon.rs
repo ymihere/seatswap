@@ -23,8 +23,14 @@ pub struct IconSpec {
     pub text: String,
     /// The account's colour.
     pub account_color: [u8; 3],
-    /// Binding limit: percent 0..=100+ and its load colour. `None` = unknown → grey ring.
+    /// Base arc clockwise from 12 o'clock (`0% -> base%`) and its RGB load
+    /// colour. `None` = unknown → grey ring.
     pub ring: Option<(f64, [u8; 3])>,
+    /// Optional second arc drawn clockwise from `base% -> ext%` in its RGB
+    /// colour when `iconLimit` is `Binding` and the 5h session exceeds the
+    /// weekly limit (`ring` holds the week, `ring_extension` holds the 5h
+    /// session).
+    pub ring_extension: Option<(f64, [u8; 3])>,
     /// Draw the lock badge in the bottom-right quarter.
     pub locked: bool,
     /// White ring and disc outline, white letters on a transparent disc.
@@ -91,6 +97,49 @@ impl Geometry {
     }
 }
 
+fn clamp_ring_percent(percent: f64) -> f64 {
+    debug_assert!(
+        percent.is_nan() || percent >= 0.0,
+        "ring percent must not be negative"
+    );
+    if percent > 0.0 {
+        percent.min(100.0)
+    } else {
+        0.0
+    }
+}
+
+fn fill_annulus(pixmap: &mut Pixmap, geometry: &Geometry, color: [u8; 3], alpha: u8) {
+    if let Some(path) = annulus(geometry, geometry.outer, geometry.inner) {
+        pixmap.fill_path(
+            &path,
+            &solid(color, alpha),
+            FillRule::EvenOdd,
+            Transform::identity(),
+            None,
+        );
+    }
+}
+
+fn fill_arc(
+    pixmap: &mut Pixmap,
+    geometry: &Geometry,
+    start: f32,
+    sweep: f32,
+    color: [u8; 3],
+    alpha: u8,
+) {
+    if let Some(path) = arc_annulus(geometry, geometry.outer, geometry.inner, start, sweep) {
+        pixmap.fill_path(
+            &path,
+            &solid(color, alpha),
+            FillRule::Winding,
+            Transform::identity(),
+            None,
+        );
+    }
+}
+
 fn draw_ring(pixmap: &mut Pixmap, spec: &IconSpec, geometry: &Geometry) {
     // The unfilled ring is a full annulus: grey, or white at 35 % in monochrome.
     let (unfilled, unfilled_alpha) = if spec.monochrome {
@@ -98,52 +147,80 @@ fn draw_ring(pixmap: &mut Pixmap, spec: &IconSpec, geometry: &Geometry) {
     } else {
         (RING_GREY, 255)
     };
-    if let Some(path) = annulus(geometry, geometry.outer, geometry.inner) {
-        pixmap.fill_path(
-            &path,
-            &solid(unfilled, unfilled_alpha),
-            FillRule::EvenOdd,
-            Transform::identity(),
-            None,
-        );
-    }
+    fill_annulus(pixmap, geometry, unfilled, unfilled_alpha);
 
-    let Some((percent, color)) = spec.ring else {
+    let Some((base_percent, base_color)) = spec.ring else {
         return;
     };
-    debug_assert!(percent >= 0.0, "ring percent must not be negative");
-    // Negative percent is a programming error: draw the empty (grey) ring.
-    let percent = if percent > 0.0 {
-        percent.min(100.0)
-    } else {
-        0.0
-    };
-    if percent == 0.0 {
-        return;
-    }
+    let base = clamp_ring_percent(base_percent);
+    let base_fill = if spec.monochrome { WHITE } else { base_color };
 
-    let filled = if spec.monochrome { WHITE } else { color };
-    let paint = solid(filled, 255);
-    if percent >= 100.0 {
-        if let Some(path) = annulus(geometry, geometry.outer, geometry.inner) {
-            pixmap.fill_path(
-                &path,
-                &paint,
-                FillRule::EvenOdd,
-                Transform::identity(),
-                None,
-            );
+    let extension = spec
+        .ring_extension
+        .map(|(ext_percent, ext_color)| (clamp_ring_percent(ext_percent), ext_color))
+        .filter(|(ext, _)| *ext > base);
+
+    let Some((ext, ext_color)) = extension else {
+        if base == 0.0 {
+            return;
         }
+        if base >= 100.0 {
+            fill_annulus(pixmap, geometry, base_fill, 255);
+        } else {
+            let sweep = std::f32::consts::TAU * (base as f32 / 100.0);
+            fill_arc(pixmap, geometry, 0.0, sweep, base_fill, 255);
+        }
+        return;
+    };
+
+    // Split ring: base arc `0 -> base`, extension arc `base -> ext`.
+    if base > 0.0 {
+        let sweep = std::f32::consts::TAU * (base as f32 / 100.0);
+        fill_arc(pixmap, geometry, 0.0, sweep, base_fill, 255);
+    }
+
+    let (ext_fill, ext_alpha) = if spec.monochrome {
+        (WHITE, 165)
     } else {
-        let sweep = std::f32::consts::TAU * (percent as f32 / 100.0);
-        if let Some(path) = arc_annulus(geometry, geometry.outer, geometry.inner, 0.0, sweep) {
-            pixmap.fill_path(
-                &path,
-                &paint,
-                FillRule::Winding,
-                Transform::identity(),
-                None,
-            );
+        (ext_color, 255)
+    };
+    if base == 0.0 && ext >= 100.0 {
+        fill_annulus(pixmap, geometry, ext_fill, ext_alpha);
+    } else {
+        let start = std::f32::consts::TAU * (base as f32 / 100.0);
+        let sweep = std::f32::consts::TAU * ((ext - base) as f32 / 100.0);
+        fill_arc(pixmap, geometry, start, sweep, ext_fill, ext_alpha);
+    }
+
+    if !spec.monochrome {
+        let mid_r = (geometry.outer + geometry.inner) / 2.0;
+        if mid_r > 0.0 {
+            let sep_px = (geometry.size / 28.0).max(0.9);
+            let half_angle = ((sep_px / 2.0) / mid_r).min(std::f32::consts::FRAC_PI_4);
+            if base > 1.0 && ext - base > 1.0 {
+                let w_angle = std::f32::consts::TAU * (base as f32 / 100.0);
+                let cut_start = (w_angle - half_angle).max(0.0);
+                let cut_end = (w_angle + half_angle).min(std::f32::consts::TAU);
+                fill_arc(
+                    pixmap,
+                    geometry,
+                    cut_start,
+                    cut_end - cut_start,
+                    LETTER_DARK,
+                    255,
+                );
+            }
+            if ext >= 100.0 && base > 1.0 && base < 99.0 {
+                // Extension wraps back to 12 o'clock where the base arc starts.
+                fill_arc(
+                    pixmap,
+                    geometry,
+                    -half_angle,
+                    2.0 * half_angle,
+                    LETTER_DARK,
+                    255,
+                );
+            }
         }
     }
 }
@@ -455,6 +532,7 @@ mod tests {
             text: abbr.to_string(),
             account_color,
             ring,
+            ring_extension: None,
             locked: false,
             monochrome: false,
         }
@@ -714,6 +792,7 @@ mod tests {
             text: "H".to_string(),
             account_color: [0x1e, 0x3a, 0x8a],
             ring: None,
+            ring_extension: None,
             locked: false,
             monochrome: false,
         };
@@ -725,6 +804,169 @@ mod tests {
         assert!(
             large >= small * 3,
             "64 px: {small} rows, 256 px: {large} rows"
+        );
+    }
+
+    fn ring_pixel(data: &[u8], size: u32, percent: f32) -> [u8; 4] {
+        let mid = ring_mid_radius(size);
+        let angle = std::f32::consts::TAU * (percent / 100.0);
+        let (sin, cos) = angle.sin_cos();
+        let x = (size as f32 / 2.0 + mid * sin).floor() as u32;
+        let y = (size as f32 / 2.0 - mid * cos).floor() as u32;
+        pixel(data, size, x, y)
+    }
+
+    fn rgb_sum(px: [u8; 4]) -> u32 {
+        px[0] as u32 + px[1] as u32 + px[2] as u32
+    }
+
+    #[test]
+    fn split_ring_draws_week_arc_separator_and_5h_extension_clockwise() {
+        let green = [0x22, 0xc5, 0x5e];
+        let amber = [0xf5, 0x9e, 0x0b];
+        let mint = [0x86, 0xef, 0xac];
+
+        for size in [32_u32, 22] {
+            for ext_color in [amber, mint] {
+                let mut split = spec("AC", [0x1e, 0x3a, 0x8a], Some((25.0, green)));
+                split.ring_extension = Some((75.0, ext_color));
+                let data = render(&split, size);
+
+                // ~1–2 o'clock (12.5%) is the weekly base arc.
+                assert_close(
+                    ring_pixel(&data, size, 12.5),
+                    [green[0], green[1], green[2], 255],
+                    2,
+                );
+
+                // 3 o'clock (25.0%) carries the dark LETTER_DARK radial cut.
+                let cut = ring_pixel(&data, size, 25.0);
+                assert_eq!(cut[3], 255, "size {size}: separator pixel must be opaque");
+                let ext_sum = ext_color[0] as u32 + ext_color[1] as u32 + ext_color[2] as u32;
+                assert!(
+                    rgb_sum(cut) < ext_sum * 3 / 4,
+                    "size {size}: expected dark separator cut at 3 o'clock, got {cut:?} (ext {ext_color:?})"
+                );
+
+                // 6 o'clock (50.0%) is the 5h extension arc.
+                assert_close(
+                    ring_pixel(&data, size, 50.0),
+                    [ext_color[0], ext_color[1], ext_color[2], 255],
+                    2,
+                );
+
+                // ~10–11 o'clock (87.5%) is unfilled RING_GREY.
+                assert_close(
+                    ring_pixel(&data, size, 87.5),
+                    [RING_GREY[0], RING_GREY[1], RING_GREY[2], 255],
+                    2,
+                );
+            }
+
+            // Full 100% extension: week 50% + 5h 100% draws both halves and dark cuts
+            // at 6 o'clock and 12 o'clock, with no RING_GREY left in either half.
+            let mut full = spec("AC", [0x1e, 0x3a, 0x8a], Some((50.0, green)));
+            full.ring_extension = Some((100.0, amber));
+            let data = render(&full, size);
+
+            // 3 o'clock (25%) is green, 9 o'clock (75%) is amber.
+            assert_close(
+                ring_pixel(&data, size, 25.0),
+                [green[0], green[1], green[2], 255],
+                2,
+            );
+            assert_close(
+                ring_pixel(&data, size, 75.0),
+                [amber[0], amber[1], amber[2], 255],
+                2,
+            );
+
+            // Both 6 o'clock (50%) and 12 o'clock (0%/100%) have dark cuts.
+            let green_sum = green[0] as u32 + green[1] as u32 + green[2] as u32;
+            let cut_six = ring_pixel(&data, size, 50.0);
+            let cut_twelve = ring_pixel(&data, size, 0.0);
+            assert_eq!(cut_six[3], 255);
+            assert_eq!(cut_twelve[3], 255);
+            assert!(
+                rgb_sum(cut_six) < green_sum * 3 / 4,
+                "size {size}: expected dark separator cut at 6 o'clock, got {cut_six:?}"
+            );
+            assert!(
+                rgb_sum(cut_twelve) < green_sum * 3 / 4,
+                "size {size}: expected dark separator cut at 12 o'clock, got {cut_twelve:?}"
+            );
+
+            // Neither filled half contains RING_GREY away from the cuts.
+            for pct in [10.0_f32, 20.0, 35.0, 40.0, 60.0, 70.0, 85.0, 90.0] {
+                let px = ring_pixel(&data, size, pct);
+                let expected = if pct < 50.0 { green } else { amber };
+                assert_close(px, [expected[0], expected[1], expected[2], 255], 2);
+            }
+        }
+
+        // Zero-week base (0%) with 5h extension (80% and 100%) draws the extension cleanly
+        // without radial dark cuts.
+        let gold = [0xfd, 0xe0, 0x47];
+        let mut zero_base = spec("AC", [0x1e, 0x3a, 0x8a], Some((0.0, green)));
+        zero_base.ring_extension = Some((80.0, gold));
+        let data = render(&zero_base, 32);
+        assert_close(
+            ring_pixel(&data, 32, 25.0),
+            [gold[0], gold[1], gold[2], 255],
+            2,
+        );
+        assert_close(
+            ring_pixel(&data, 32, 90.0),
+            [RING_GREY[0], RING_GREY[1], RING_GREY[2], 255],
+            2,
+        );
+
+        let mut zero_full = spec("AC", [0x1e, 0x3a, 0x8a], Some((0.0, green)));
+        zero_full.ring_extension = Some((100.0, gold));
+        let data = render(&zero_full, 32);
+        for pct in [0.0_f32, 25.0, 50.0, 75.0] {
+            assert_close(
+                ring_pixel(&data, 32, pct),
+                [gold[0], gold[1], gold[2], 255],
+                2,
+            );
+        }
+
+        // Extension <= base or NaN renders identically to a single ring; ring = None stays grey.
+        let single = spec("AC", [0x1e, 0x3a, 0x8a], Some((60.0, green)));
+        let mut ignored_ext = spec("AC", [0x1e, 0x3a, 0x8a], Some((60.0, green)));
+        ignored_ext.ring_extension = Some((40.0, amber));
+        assert_eq!(render(&single, 32), render(&ignored_ext, 32));
+        ignored_ext.ring_extension = Some((f64::NAN, amber));
+        assert_eq!(render(&single, 32), render(&ignored_ext, 32));
+
+        let unknown = spec("AC", [0x1e, 0x3a, 0x8a], None);
+        let mut unknown_with_ext = spec("AC", [0x1e, 0x3a, 0x8a], None);
+        unknown_with_ext.ring_extension = Some((80.0, amber));
+        assert_eq!(render(&unknown, 32), render(&unknown_with_ext, 32));
+
+        // Monochrome split ring uses distinct opacities and omits the dark radial cut.
+        let mut mono = spec("AC", [0x1e, 0x3a, 0x8a], Some((25.0, green)));
+        mono.ring_extension = Some((75.0, amber));
+        mono.monochrome = true;
+        let data = render(&mono, 32);
+        let base_px = ring_pixel(&data, 32, 12.5);
+        let boundary_px = ring_pixel(&data, 32, 25.0);
+        let ext_px = ring_pixel(&data, 32, 50.0);
+        let unfilled_px = ring_pixel(&data, 32, 87.5);
+        assert_eq!(base_px[3], 255);
+        assert_eq!(
+            &boundary_px[..3],
+            &WHITE,
+            "monochrome boundary at 3 o'clock must stay white (no dark radial cut), got {boundary_px:?}"
+        );
+        assert!(boundary_px[3] >= ext_px[3]);
+        assert!(
+            ext_px[3] > unfilled_px[3] && ext_px[3] < base_px[3],
+            "monochrome extension alpha ({}) should sit between unfilled ({}) and base ({})",
+            ext_px[3],
+            unfilled_px[3],
+            base_px[3]
         );
     }
 
@@ -746,6 +988,7 @@ mod tests {
                     text: "AS".to_string(),
                     account_color: [0x1e, 0x3a, 0x8a],
                     ring: Some((37.0, [0x22, 0xc5, 0x5e])),
+                    ring_extension: None,
                     locked: false,
                     monochrome: false,
                 },
@@ -757,6 +1000,7 @@ mod tests {
                     text: "P".to_string(),
                     account_color: [0x0f, 0x76, 0x6e],
                     ring: Some((72.0, [0xf5, 0x9e, 0x0b])),
+                    ring_extension: None,
                     locked: false,
                     monochrome: false,
                 },
@@ -768,6 +1012,7 @@ mod tests {
                     text: "WM".to_string(),
                     account_color: [0xfd, 0xe0, 0x47],
                     ring: Some((100.0, [0xef, 0x44, 0x44])),
+                    ring_extension: None,
                     locked: true,
                     monochrome: false,
                 },
@@ -779,6 +1024,7 @@ mod tests {
                     text: "AS".to_string(),
                     account_color: [0x1e, 0x3a, 0x8a],
                     ring: Some((58.0, [0x22, 0xc5, 0x5e])),
+                    ring_extension: None,
                     locked: false,
                     monochrome: true,
                 },
@@ -790,6 +1036,7 @@ mod tests {
                     text: "AS".to_string(),
                     account_color: [0x1e, 0x3a, 0x8a],
                     ring: None,
+                    ring_extension: None,
                     locked: false,
                     monochrome: false,
                 },
