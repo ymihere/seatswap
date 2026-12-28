@@ -35,7 +35,7 @@ use seatswap_core::paths::{self, AgyPaths, AppPaths, CodexPaths, PathsError};
 use seatswap_core::providers::google::{Agy, AgyLink};
 use seatswap_core::providers::readings::Readings;
 use seatswap_core::providers::{self, Credits, ProviderReading, CODEX_ORG, GOOGLE_ORG, OLLAMA_ORG};
-use seatswap_core::store::{self, ProviderSubscription, Settings, Store};
+use seatswap_core::store::{self, ProviderSubscription, Settings, Store, TrayProvider};
 use seatswap_core::types::CodexLogin;
 
 use crate::ops;
@@ -116,12 +116,31 @@ pub(crate) enum CodexLoginState {
     Error,
 }
 
-/// The two lists the provider thread hands to the UI in one event: the cards
-/// that are on, and the saved Codex logins (R8).
+/// One non-Claude provider's latest tray gauge state (Google, Codex, or
+/// Ollama), published even while its pop-up card switch is off.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct TrayProviderView {
+    pub provider: TrayProvider,
+    pub found: bool,
+    pub abbr: String,
+    pub label: String,
+    pub account_color: Option<String>,
+    pub usage: Option<Usage>,
+    pub credits: Option<Credits>,
+    pub not_running: bool,
+    pub can_connect: bool,
+    pub error: Option<String>,
+}
+
+/// The three lists the provider thread hands to the UI in one event: the cards
+/// that are on, the saved Codex logins (R8), and the non-Claude tray provider
+/// views (Google, Codex, Ollama).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ProviderLists {
     pub cards: Vec<ProviderView>,
     pub codex_logins: Vec<CodexLoginView>,
+    pub tray_providers: Vec<TrayProviderView>,
 }
 
 /// The provider one card reads, in the list's order.
@@ -157,6 +176,22 @@ impl Provider {
             Provider::Ollama => settings.ollama_card,
             Provider::Google => settings.google_card,
         }
+    }
+
+    fn tray_provider(self) -> TrayProvider {
+        match self {
+            Provider::Codex => TrayProvider::Codex,
+            Provider::Ollama => TrayProvider::Ollama,
+            Provider::Google => TrayProvider::Google,
+        }
+    }
+
+    fn tray_enabled(self, settings: &Settings) -> bool {
+        let target = self.tray_provider();
+        settings
+            .tray_gauges
+            .iter()
+            .any(|gauge| gauge.provider == target && gauge.enabled)
     }
 
     /// Whether this provider's own setting changed between two saves.
@@ -438,8 +473,11 @@ pub(crate) struct ProvidersRuntime {
     codex: Option<ProviderView>,
     ollama: Option<ProviderView>,
     google: Option<ProviderView>,
-    /// The saved Codex logins the pop-up lists; empty while the card is off.
+    /// The saved Codex logins the pop-up or Codex tray gauge lists.
     codex_logins: Vec<CodexLoginView>,
+    /// The last live Codex account seen in `auth.json`, used to match its
+    /// subscription for the tray gauge even when `codex_logins` is empty.
+    codex_live_account: Option<AccountRef>,
     /// A saved login whose renewal failed, with the stored copy it failed from:
     /// that copy is not asked again until it changes ([`CodexLogin::same_tokens`]).
     codex_failed: Vec<FailedCodex>,
@@ -459,7 +497,11 @@ pub(crate) struct ProvidersRuntime {
     /// change outside seatswap writes (spec §5).
     last_live: Option<AccountRef>,
     /// The lists the UI received last; a send happens only when they change.
-    published: (Vec<ProviderView>, Vec<CodexLoginView>),
+    published: (
+        Vec<ProviderView>,
+        Vec<CodexLoginView>,
+        Vec<TrayProviderView>,
+    ),
     /// The last reading of every Codex and Ollama login this run read, card on
     /// or off: what `provider-readings.json` holds for `status --limits`.
     readings: Readings,
@@ -584,6 +626,7 @@ impl ProvidersRuntime {
             ollama: None,
             google: None,
             codex_logins: Vec::new(),
+            codex_live_account: None,
             codex_failed: Vec::new(),
             codex_tried: None,
             ollama_tried: None,
@@ -592,20 +635,39 @@ impl ProvidersRuntime {
             ollama_not_running: false,
             live_seen: false,
             last_live: None,
-            published: (Vec::new(), Vec::new()),
+            published: (Vec::new(), Vec::new(), Vec::new()),
             readings: Readings::default(),
             readings_written: Readings::default(),
         }
     }
 
     /// The cards that are switched on, Codex first; Google's only once there is
-    /// an account.
+    /// an account or `agy` is installed. Strictly filtered by each provider's
+    /// `*Card` setting so pop-up cards stay unchanged when a provider is only
+    /// active in the toolbar tray.
     pub(crate) fn views(&self) -> Vec<ProviderView> {
-        [&self.codex, &self.ollama, &self.google]
-            .into_iter()
-            .flatten()
-            .cloned()
-            .collect()
+        let Some(settings) = self.settings.as_ref() else {
+            return Vec::new();
+        };
+        [
+            (Provider::Codex, &self.codex),
+            (Provider::Ollama, &self.ollama),
+            (Provider::Google, &self.google),
+        ]
+        .into_iter()
+        .filter(|(provider, _)| provider.is_on(settings))
+        .filter_map(|(_, view)| view.clone())
+        .collect()
+    }
+
+    fn wants_codex_logins(&mut self, settings: &Settings) -> bool {
+        settings.codex_card
+            || (Provider::Codex.tray_enabled(settings) && self.found(Provider::Codex, settings))
+    }
+
+    fn active_for_ui(&mut self, provider: Provider, settings: &Settings) -> bool {
+        provider.is_on(settings)
+            || (provider.tray_enabled(settings) && self.found(provider, settings))
     }
 
     fn view_mut(&mut self, provider: Provider) -> &mut Option<ProviderView> {
@@ -650,13 +712,14 @@ impl ProvidersRuntime {
         self.views()
     }
 
-    /// The pop-up opened: a card whose last attempt is older than a minute.
+    /// The pop-up opened: a card or enabled+found tray provider whose last
+    /// attempt is older than a minute.
     pub(crate) fn opened(&mut self, settings: &Settings, now: DateTime<Utc>) -> Vec<ProviderView> {
         let previous = self.settings.replace(settings.clone());
         let changed = self.settle(settings, previous.as_ref());
         let mut due = Vec::new();
         for provider in Provider::ALL {
-            if !provider.is_on(settings) {
+            if !self.active_for_ui(provider, settings) {
                 continue;
             }
             if changed.contains(&provider) {
@@ -676,8 +739,10 @@ impl ProvidersRuntime {
         self.views()
     }
 
-    /// A settings save: poll a card that was just switched on or whose folder
-    /// or URL changed; a card that was switched off loses its view at once.
+    /// A settings save: poll a card or enabled+found tray gauge that was just
+    /// switched on or whose folder or URL changed; a card that was switched off
+    /// leaves `views()` at once while keeping its internal tray state while
+    /// still found.
     pub(crate) fn settings_saved(
         &mut self,
         settings: &Settings,
@@ -687,13 +752,18 @@ impl ProvidersRuntime {
         let changed = self.settle(settings, previous.as_ref());
         let mut due = Vec::new();
         for provider in Provider::ALL {
-            if !provider.is_on(settings) {
+            if !self.active_for_ui(provider, settings) {
                 continue;
             }
             let was_on = previous
                 .as_ref()
                 .is_some_and(|previous| provider.is_on(previous));
-            if !was_on || changed.contains(&provider) {
+            let was_tray_on = previous
+                .as_ref()
+                .is_some_and(|previous| provider.tray_enabled(previous));
+            let turned_on = (provider.is_on(settings) && !was_on)
+                || (provider.tray_enabled(settings) && !was_tray_on);
+            if turned_on || changed.contains(&provider) || self.tried_mut(provider).is_none() {
                 due.push(provider);
             }
         }
@@ -722,34 +792,23 @@ impl ProvidersRuntime {
         self.views()
     }
 
-    /// Drop the view of a card that is now off, and of one whose folder or URL
-    /// changed since `previous`: the old numbers belong to another account or
-    /// server. Returns the cards whose folder or URL changed.
+    /// Drop internal state of a provider whose folder or URL changed since
+    /// `previous`, or that is neither switched on nor found. A provider whose
+    /// card is off keeps its internal reading while it remains found so its
+    /// toolbar gauge stays current. Returns the providers whose folder or URL
+    /// changed.
     fn settle(&mut self, settings: &Settings, previous: Option<&Settings>) -> Vec<Provider> {
         let mut changed = Vec::new();
         for provider in Provider::ALL {
-            if !provider.is_on(settings) {
+            let moved =
+                previous.is_some_and(|previous| provider.setting_changed(previous, settings));
+            let still_found = self.found(provider, settings);
+            if moved {
                 *self.view_mut(provider) = None;
                 *self.tried_mut(provider) = None;
-                // A card that is off is still polled while its provider is
-                // found by itself; when the URL moved or the provider is not
-                // found, the polling stops or moves and the not-running change
-                // is forgotten, so a later poll reports it again (R6).
-                if provider == Provider::Ollama {
-                    let moved = previous
-                        .is_some_and(|previous| provider.setting_changed(previous, settings));
-                    if moved || !self.found(Provider::Ollama, settings) {
-                        self.ollama_not_running = false;
-                    }
-                }
                 if provider == Provider::Codex {
                     self.codex_logins.clear();
-                }
-            } else if previous.is_some_and(|previous| provider.setting_changed(previous, settings))
-            {
-                *self.view_mut(provider) = None;
-                if provider == Provider::Codex {
-                    self.codex_logins.clear();
+                    self.codex_live_account = None;
                 }
                 // The new server has its own running state: a not-running one
                 // at the new URL is a new change and is reported (R6).
@@ -757,6 +816,18 @@ impl ProvidersRuntime {
                     self.ollama_not_running = false;
                 }
                 changed.push(provider);
+            } else if !provider.is_on(settings) && !still_found {
+                *self.view_mut(provider) = None;
+                *self.tried_mut(provider) = None;
+                if provider == Provider::Ollama {
+                    self.ollama_not_running = false;
+                }
+                if provider == Provider::Codex {
+                    self.codex_logins.clear();
+                    self.codex_live_account = None;
+                }
+            } else if provider == Provider::Codex && !self.wants_codex_logins(settings) {
+                self.codex_logins.clear();
             }
         }
         changed
@@ -787,23 +858,19 @@ impl ProvidersRuntime {
                     let plan = recorded.plan.as_deref();
                     self.ensure_subscription(&recorded.account, plan, found.at, on);
                 }
-                on.then(|| {
-                    let email = found.reading.account.acc.clone();
-                    let mut view = success(Provider::Google, found.reading, found.at);
-                    view.email = Some(email);
-                    view.notes = found.notes;
-                    view
-                })
+                let email = found.reading.account.acc.clone();
+                let mut view = success(Provider::Google, found.reading, found.at);
+                view.email = Some(email);
+                view.notes = found.notes;
+                Some(view)
             }
-            Ok(None) => self.agy_view().filter(|_| on),
+            Ok(None) => self.agy_view(),
             Err(error) => {
                 let text = error.to_string();
-                if on {
-                    Some(failure(Provider::Google, self.google.as_ref(), text))
-                } else {
+                if !on {
                     self.report_provider_error(false, &text);
-                    None
                 }
+                Some(failure(Provider::Google, self.google.as_ref(), text))
             }
         };
     }
@@ -879,7 +946,7 @@ impl ProvidersRuntime {
                 self.readings.read(&reading, now);
                 self.record(&reading, now, Source::Poll, on);
                 self.ensure_subscription(&reading.account, reading.plan.as_deref(), now, on);
-                on.then(|| success(Provider::Ollama, reading, now))
+                Some(success(Provider::Ollama, reading, now))
             }
             Err(error) => {
                 let text = error.to_string();
@@ -892,18 +959,16 @@ impl ProvidersRuntime {
                     if changed {
                         self.report_provider_error(on, &text);
                     }
-                    on.then(|| not_running(Provider::Ollama, self.ollama.as_ref()))
+                    Some(not_running(Provider::Ollama, self.ollama.as_ref()))
                 } else {
                     self.ollama_not_running = false;
-                    if on {
-                        Some(failure(Provider::Ollama, self.ollama.as_ref(), text))
-                    } else {
+                    if !on {
                         // The card is off, so there is no view to show the error
                         // and the user never switched it on: it is printed on
                         // stderr once, not sent as a notification (R6 review).
                         self.report_provider_error(false, &text);
-                        None
                     }
+                    Some(failure(Provider::Ollama, self.ollama.as_ref(), text))
                 }
             }
         };
@@ -923,6 +988,14 @@ impl ProvidersRuntime {
         if let Some(error) = &round.save_error {
             self.report_provider_error(settings.codex_card, error);
         }
+        let Some(current) = self.settings_after_request(settings) else {
+            return;
+        };
+        let on = current.codex_card;
+        let keep = self.keeps(Provider::Codex, settings, &current);
+        if !keep {
+            return;
+        }
         // A copy the save created or replaced gets its subscription at once
         // (R8), with the plan of this round's reading of it when there is one,
         // so a new login writes one `accountAdded` with its plan and no
@@ -932,20 +1005,15 @@ impl ProvidersRuntime {
                 CodexCard::Reading(reading) if &reading.account == account => reading.plan.clone(),
                 _ => None,
             };
-            self.ensure_subscription(account, plan.as_deref(), now, settings.codex_card);
+            self.ensure_subscription(account, plan.as_deref(), now, on);
         }
         // A live login that changed outside seatswap writes its one
         // `providerSwitch` event (spec §5).
         self.note_live_login(round.live.as_ref(), now);
-        let Some(current) = self.settings_after_request(settings) else {
-            return;
-        };
-        let on = current.codex_card;
-        let keep = self.keeps(Provider::Codex, settings, &current);
-        if !keep {
-            return;
-        }
 
+        if round.live.is_some() || !round.keep_logins {
+            self.codex_live_account = round.live.clone();
+        }
         let mut live_answer = None;
         let card = match round.card {
             CodexCard::Reading(reading) => {
@@ -969,7 +1037,7 @@ impl ProvidersRuntime {
                 self.readings.read(&reading, now);
                 self.record(&reading, now, Source::Poll, on);
                 self.ensure_subscription(&reading.account, reading.plan.as_deref(), now, on);
-                on.then(|| success(Provider::Codex, reading, now))
+                Some(success(Provider::Codex, reading, now))
             }
             CodexCard::Failed(text) => {
                 if let Some(live) = &round.live {
@@ -988,15 +1056,13 @@ impl ProvidersRuntime {
                         live: true,
                     });
                 }
-                if on {
-                    Some(failure(Provider::Codex, self.codex.as_ref(), text))
-                } else {
+                if !on {
                     // The card is off, so there is no view to show the error
                     // and the user never switched it on: it is printed on
                     // stderr once, not sent as a notification (R6 review).
                     self.report_provider_error(false, &text);
-                    None
                 }
+                Some(failure(Provider::Codex, self.codex.as_ref(), text))
             }
         };
         self.codex = card;
@@ -1049,10 +1115,10 @@ impl ProvidersRuntime {
                 }
             }
             self.codex_failed = failed;
-            if on {
+            if self.wants_codex_logins(&current) {
                 self.publish_codex_logins(&answers);
             } else {
-                // The card is off: the pop-up has nowhere to show the rows.
+                // Neither the pop-up card nor the Codex tray gauge wants rows.
                 self.codex_logins.clear();
             }
         }
@@ -1262,35 +1328,50 @@ impl ProvidersRuntime {
         }
     }
 
-    /// Whether `provider` is found by itself, whatever its card switch (R6).
-    /// Codex is found when its `auth.json` exists in the Codex folder the
-    /// runtime resolves (through [`CodexPathsLookup`], never by resolving the
-    /// real folder here); Ollama when the `ollama` program is in this run's
-    /// `PATH` or a stored Ollama subscription exists. Not found means nothing
-    /// is read and nothing is sent.
+    /// Whether Codex's `auth.json` exists in the resolved Codex folder.
+    fn codex_auth_exists(&mut self, settings: &Settings) -> bool {
+        match (self.codex_paths)(settings.codex_home.as_deref()) {
+            Ok(paths) => paths.auth_file.is_file(),
+            Err(error) => {
+                // A folder that cannot be resolved is not found. With the
+                // card on, the same error is the card's own text; with it
+                // off there is no card, so the error is printed once through
+                // the one warning printer (R6 review).
+                if !settings.codex_card {
+                    self.report_provider_error(false, &error.to_string());
+                }
+                false
+            }
+        }
+    }
+
+    fn ollama_on_path(&self) -> bool {
+        self.path_var
+            .as_deref()
+            .is_some_and(|path_var| paths::program_on_path("ollama", path_var).is_some())
+    }
+
+    fn google_found(&self) -> bool {
+        if self.app.google_file().is_file() {
+            return true;
+        }
+        match &self.agy {
+            Ok(agy) => !matches!(providers::google::agy_link(agy), Ok(AgyLink::NotInstalled)),
+            Err(_) => false,
+        }
+    }
+
+    /// Whether `provider` is found by itself, whatever its card switch (R6):
+    /// Codex when its `auth.json` exists or a stored Codex subscription exists,
+    /// Ollama when `ollama` is on `PATH` or a stored Ollama subscription exists,
+    /// Google when `google.json` exists or `agy` is installed.
     fn found(&mut self, provider: Provider, settings: &Settings) -> bool {
         match provider {
-            Provider::Codex => match (self.codex_paths)(settings.codex_home.as_deref()) {
-                Ok(paths) => paths.auth_file.is_file(),
-                Err(error) => {
-                    // A folder that cannot be resolved is not found. With the
-                    // card on, the same error is the card's own text; with it
-                    // off there is no card, so the error is printed once through
-                    // the one warning printer (R6 review).
-                    if !settings.codex_card {
-                        self.report_provider_error(false, &error.to_string());
-                    }
-                    false
-                }
-            },
-            Provider::Ollama => {
-                let in_path = self
-                    .path_var
-                    .as_deref()
-                    .is_some_and(|path_var| paths::program_on_path("ollama", path_var).is_some());
-                in_path || !self.subscriptions(provider).is_empty()
+            Provider::Codex => {
+                self.codex_auth_exists(settings) || !self.subscriptions(provider).is_empty()
             }
-            Provider::Google => self.app.google_file().is_file(),
+            Provider::Ollama => self.ollama_on_path() || !self.subscriptions(provider).is_empty(),
+            Provider::Google => self.google_found(),
         }
     }
 
@@ -1473,9 +1554,133 @@ impl ProvidersRuntime {
         }
     }
 
+    fn refresh_codex_login_metadata(&mut self, subscriptions: &[ProviderSubscription]) {
+        for login in &mut self.codex_logins {
+            if let Some(sub) = subscriptions
+                .iter()
+                .find(|sub| sub.account == login.account)
+            {
+                login.abbr = sub.abbr.clone();
+                login.label = sub.label.clone();
+                login.color = sub.color.clone();
+                login.plan = sub.plan.clone();
+            }
+        }
+    }
+
+    fn build_tray_providers(
+        &mut self,
+        subscriptions: &[ProviderSubscription],
+    ) -> Vec<TrayProviderView> {
+        let Some(settings) = self.settings.clone() else {
+            return Vec::new();
+        };
+
+        let google_found = self.google_found();
+        let google_sub = self
+            .google
+            .as_ref()
+            .and_then(|view| view.email.as_deref())
+            .and_then(|email| {
+                subscriptions
+                    .iter()
+                    .find(|sub| sub.account.org == GOOGLE_ORG && sub.account.acc == email)
+            })
+            .or_else(|| {
+                subscriptions
+                    .iter()
+                    .find(|sub| sub.account.org == GOOGLE_ORG)
+            });
+        let (google_abbr, google_label, google_color) = match google_sub {
+            Some(sub) => (sub.abbr.clone(), sub.label.clone(), Some(sub.color.clone())),
+            None => ("GO".to_string(), "Google".to_string(), None),
+        };
+        let google = TrayProviderView {
+            provider: TrayProvider::Google,
+            found: google_found,
+            abbr: google_abbr,
+            label: google_label,
+            account_color: google_color,
+            usage: self.google.as_ref().and_then(|v| v.usage.clone()),
+            credits: self.google.as_ref().and_then(|v| v.credits.clone()),
+            not_running: self.google.as_ref().is_some_and(|v| v.not_running),
+            can_connect: self.google.as_ref().is_some_and(|v| v.can_connect),
+            error: self.google.as_ref().and_then(|v| v.error.clone()),
+        };
+
+        let codex_has_sub = subscriptions.iter().any(|sub| sub.account.org == CODEX_ORG);
+        let codex_found = self.codex_auth_exists(&settings) || codex_has_sub;
+        let (codex_abbr, codex_label, codex_color) =
+            if let Some(live) = self.codex_logins.iter().find(|login| login.live) {
+                (
+                    live.abbr.clone(),
+                    live.label.clone(),
+                    Some(live.color.clone()),
+                )
+            } else {
+                let codex_sub = self
+                    .codex_live_account
+                    .as_ref()
+                    .and_then(|acc| subscriptions.iter().find(|sub| &sub.account == acc))
+                    .or_else(|| {
+                        subscriptions
+                            .iter()
+                            .find(|sub| sub.account.org == CODEX_ORG)
+                    });
+                match codex_sub {
+                    Some(sub) => (sub.abbr.clone(), sub.label.clone(), Some(sub.color.clone())),
+                    None => ("OA".to_string(), "OpenAI".to_string(), None),
+                }
+            };
+        let codex = TrayProviderView {
+            provider: TrayProvider::Codex,
+            found: codex_found,
+            abbr: codex_abbr,
+            label: codex_label,
+            account_color: codex_color,
+            usage: self.codex.as_ref().and_then(|v| v.usage.clone()),
+            credits: self.codex.as_ref().and_then(|v| v.credits.clone()),
+            not_running: self.codex.as_ref().is_some_and(|v| v.not_running),
+            can_connect: false,
+            error: self.codex.as_ref().and_then(|v| v.error.clone()),
+        };
+
+        let ollama_sub = subscriptions
+            .iter()
+            .find(|sub| sub.account.org == OLLAMA_ORG);
+        let ollama_found = self.ollama_on_path() || ollama_sub.is_some();
+        let (ollama_abbr, ollama_label, ollama_color) = match ollama_sub {
+            Some(sub) => (sub.abbr.clone(), sub.label.clone(), Some(sub.color.clone())),
+            None => ("OL".to_string(), "Ollama".to_string(), None),
+        };
+        let ollama = TrayProviderView {
+            provider: TrayProvider::Ollama,
+            found: ollama_found,
+            abbr: ollama_abbr,
+            label: ollama_label,
+            account_color: ollama_color,
+            usage: self.ollama.as_ref().and_then(|v| v.usage.clone()),
+            credits: self.ollama.as_ref().and_then(|v| v.credits.clone()),
+            not_running: self.ollama.as_ref().is_some_and(|v| v.not_running),
+            can_connect: false,
+            error: self.ollama.as_ref().and_then(|v| v.error.clone()),
+        };
+
+        vec![google, codex, ollama]
+    }
+
     fn publish(&mut self) {
         self.write_readings();
-        let list = (self.views(), self.codex_logins.clone());
+        let subscriptions = match store::load_accounts(&self.app) {
+            Ok(file) => file.provider_subscriptions,
+            Err(error) => {
+                self.report_error(&error.to_string());
+                Vec::new()
+            }
+        };
+        self.refresh_codex_login_metadata(&subscriptions);
+        let tray_providers = self.build_tray_providers(&subscriptions);
+        let list = (self.views(), self.codex_logins.clone(), tray_providers);
         if list == self.published {
             return;
         }
@@ -1484,6 +1689,7 @@ impl ProvidersRuntime {
             let _ = ui.send(UiEvent::Providers(ProviderLists {
                 cards: list.0,
                 codex_logins: list.1,
+                tray_providers: list.2,
             }));
         }
     }
@@ -2682,11 +2888,17 @@ mod tests {
         assert!(logins[1].usage.is_some());
         assert_eq!(logins[1].message, None);
 
-        // A card switched off keeps no rows, but a login that is still found is
-        // polled whatever the card switch (R6): this round asks the live and the
-        // saved login once more.
+        // When both the card and the Codex tray gauge are switched off, no
+        // rows are kept, but a login that is still found is polled whatever the
+        // card switch (R6): this round asks the live and the saved login once
+        // more.
         let mut off = codex_on();
         off.codex_card = false;
+        for gauge in &mut off.tray_gauges {
+            if gauge.provider == TrayProvider::Codex {
+                gauge.enabled = false;
+            }
+        }
         let server = Fake::start(vec![
             (200, PLUS_ANSWER.to_string()),
             (200, PRO_ANSWER.to_string()),
@@ -4600,5 +4812,182 @@ mod tests {
             1,
             "the pop-up asked again after exactly a minute: {paths:?}"
         );
+    }
+
+    #[test]
+    fn providers_runtime_publishes_found_tray_providers_even_when_popup_cards_are_off() {
+        use seatswap_core::store::TrayProvider;
+
+        let dir = tempdir().expect("tempdir");
+        let app = test_app(dir.path());
+        let codex_home = dir.path().join("codex");
+        write_auth(&codex_home);
+        let (_, saved_other) = a_saved_codex_login(dir.path());
+        let _ = saved_other;
+
+        let server = Fake::start(vec![
+            (200, PLUS_ANSWER.to_string()),
+            (200, PRO_ANSWER.to_string()),
+            (200, BALANCE.to_string()),
+            (200, USAGE_ANSWER.to_string()),
+        ]);
+        let api = codex_api(&server.base);
+        let (ui_tx, ui_rx) = mpsc::channel();
+        let fake_bin = dir.path().join("bin");
+        std::fs::create_dir_all(&fake_bin).expect("fake bin");
+        let ollama_exe = fake_bin.join(if cfg!(windows) {
+            "ollama.exe"
+        } else {
+            "ollama"
+        });
+        std::fs::write(&ollama_exe, b"").expect("fake ollama binary");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&ollama_exe, std::fs::Permissions::from_mode(0o755))
+                .expect("chmod ollama");
+        }
+
+        let folder = codex_home.clone();
+        let mut runtime = ProvidersRuntime::new(
+            Ok(history(dir.path())),
+            api,
+            Some(ui_tx),
+            app.clone(),
+            Some(OsString::from(fake_bin.as_os_str())),
+            test_store_opener(app.clone()),
+            Box::new(move |_| Ok(CodexPaths::at(&folder))),
+            test_agy(dir.path()),
+            same_settings(),
+            Box::new(|_| {}),
+            Arc::new(Mutex::new(PrintedWarnings::new())),
+        );
+
+        let now = utc("2026-11-25T12:00:00Z");
+        google_says(
+            &app,
+            "2026-11-25T10:00:00Z",
+            SAM,
+            (0.60, "2026-11-30T07:50:00Z"),
+            (0.18, "2026-11-25T15:00:00Z"),
+        );
+
+        let all_cards_off = Settings {
+            codex_card: false,
+            ollama_card: false,
+            google_card: false,
+            ollama_url: server.base.clone(),
+            ..Settings::default()
+        };
+
+        let cards = runtime.poll_round(&all_cards_off, now);
+        let _ = server.finish();
+        assert!(
+            cards.is_empty(),
+            "pop-up cards must stay empty when all *Card switches are off"
+        );
+
+        let mut last_lists = None;
+        while let Ok(event) = ui_rx.try_recv() {
+            if let UiEvent::Providers(lists) = event {
+                last_lists = Some(lists);
+            }
+        }
+        let lists = last_lists.expect("UiEvent::Providers was sent");
+        assert!(lists.cards.is_empty());
+        assert_eq!(
+            lists.codex_logins.len(),
+            2,
+            "Codex logins stay populated when Codex tray gauge is enabled and found"
+        );
+        assert!(lists.codex_logins[0].live);
+
+        assert_eq!(lists.tray_providers.len(), 3);
+        assert_eq!(lists.tray_providers[0].provider, TrayProvider::Google);
+        assert!(lists.tray_providers[0].found);
+        assert_eq!(lists.tray_providers[0].abbr, "GO");
+        assert!(lists.tray_providers[0].usage.is_some());
+
+        assert_eq!(lists.tray_providers[1].provider, TrayProvider::Codex);
+        assert!(lists.tray_providers[1].found);
+        assert!(lists.tray_providers[1].usage.is_some());
+        assert!(lists.tray_providers[1].account_color.is_some());
+
+        assert_eq!(lists.tray_providers[2].provider, TrayProvider::Ollama);
+        assert!(lists.tray_providers[2].found);
+        assert_eq!(lists.tray_providers[2].abbr, "OL");
+        assert!(lists.tray_providers[2].credits.is_some());
+        assert!(!lists.tray_providers[2].not_running);
+
+        // `settings_saved` with all cards still off must keep internal tray state
+        // intact while providers remain found (no re-poll, no clearing).
+        assert!(runtime
+            .settings_saved(&all_cards_off, now + chrono::Duration::seconds(10))
+            .is_empty());
+        assert_eq!(runtime.codex_logins().len(), 2);
+
+        // `opened` after > 60s polls enabled+found tray providers even while
+        // their pop-up cards are off.
+        let server_open = Fake::start(vec![
+            (200, PLUS_ANSWER.to_string()),
+            (200, PRO_ANSWER.to_string()),
+            (200, BALANCE.to_string()),
+            (200, USAGE_ANSWER.to_string()),
+        ]);
+        runtime.api = codex_api(&server_open.base);
+        let opened_settings = Settings {
+            ollama_url: server_open.base.clone(),
+            ..all_cards_off.clone()
+        };
+        // First keep ollama_url equal so only `opened` age triggers the poll.
+        runtime.settings = Some(opened_settings.clone());
+        let cards_after_open =
+            runtime.opened(&opened_settings, now + chrono::Duration::seconds(61));
+        let open_paths = server_open.finish();
+        assert!(cards_after_open.is_empty());
+        assert_eq!(
+            open_paths.len(),
+            4,
+            "opened > 60s polled found+enabled Codex (2 logins) and Ollama (balance+usage): {open_paths:?}"
+        );
+
+        // Google found via installed, unconnected `agy` without `google.json`
+        // while `google_card` is off.
+        let dir2 = tempdir().expect("tempdir 2");
+        let app2 = test_app(dir2.path());
+        let agy2 = test_agy(dir2.path()).expect("agy 2");
+        std::fs::create_dir_all(&agy2.paths.dir).expect("agy dir");
+        std::fs::write(agy2.paths.settings_file(), br#"{"model":"Gemini"}"#).expect("agy settings");
+        let (ui_tx2, ui_rx2) = mpsc::channel();
+        let codex2 = dir2.path().join("codex");
+        let mut rt2 = ProvidersRuntime::new(
+            Ok(history(dir2.path())),
+            Api::default(),
+            Some(ui_tx2),
+            app2,
+            Some(OsString::new()),
+            test_store_opener(test_app(dir2.path())),
+            Box::new(move |_| Ok(CodexPaths::at(&codex2))),
+            Ok(agy2),
+            same_settings(),
+            Box::new(|_| {}),
+            Arc::new(Mutex::new(PrintedWarnings::new())),
+        );
+        let off_google = Settings {
+            google_card: false,
+            ..Settings::default()
+        };
+        assert!(rt2.poll_round(&off_google, now).is_empty());
+        let mut google_only = None;
+        while let Ok(UiEvent::Providers(lists)) = ui_rx2.try_recv() {
+            google_only = Some(lists);
+        }
+        let google_only = google_only.expect("UiEvent::Providers for agy");
+        assert!(google_only.cards.is_empty());
+        assert_eq!(google_only.tray_providers[0].provider, TrayProvider::Google);
+        assert!(google_only.tray_providers[0].found);
+        assert!(google_only.tray_providers[0].can_connect);
+        assert!(!google_only.tray_providers[1].found);
+        assert!(!google_only.tray_providers[2].found);
     }
 }

@@ -53,9 +53,11 @@ use std::thread;
 use chrono::{DateTime, Local, Utc};
 
 #[cfg(feature = "gui")]
-use seatswap_core::history::By;
+use seatswap_core::history::{AccountRef, By};
 #[cfg(feature = "gui")]
 use seatswap_core::paths::AppPaths;
+#[cfg(feature = "gui")]
+use seatswap_core::providers::CODEX_ORG;
 #[cfg(feature = "gui")]
 use seatswap_core::store;
 #[cfg(feature = "gui")]
@@ -72,7 +74,9 @@ use burn_rt::KeptForecast;
 #[cfg(feature = "gui")]
 use lookup_rt::{LookupClient, LookupHandle};
 #[cfg(feature = "gui")]
-use providers_rt::{CodexLoginView, ProviderView, ProvidersClient, ProvidersHandle};
+use providers_rt::{
+    CodexLoginView, ProviderView, ProvidersClient, ProvidersHandle, TrayProviderView,
+};
 #[cfg(feature = "gui")]
 use sessions_rt::{SessionsClient, SessionsHandle};
 #[cfg(feature = "gui")]
@@ -154,6 +158,8 @@ pub(crate) struct GuiState {
     providers: Mutex<Vec<ProviderView>>,
     /// The latest saved Codex logins (R8); every snapshot is emitted with them.
     codex_logins: Mutex<Vec<CodexLoginView>>,
+    /// The latest non-Claude tray provider states; every snapshot is emitted with them.
+    tray_providers: Mutex<Vec<TrayProviderView>>,
     /// The provider thread's commands; the pop-up and the settings save use them.
     pub(crate) providers_client: ProvidersClient,
     _providers: Mutex<Option<ProvidersHandle>>,
@@ -171,7 +177,7 @@ pub(crate) struct GuiState {
     /// Where the panel was opened, its last height and when focus loss last
     /// hid it (`panel::PanelState`).
     panel: Mutex<panel::PanelState>,
-    tray: Mutex<Option<tauri::tray::TrayIcon>>,
+    tray: Mutex<tray::TraySlots>,
     /// The login watch; `None` when it could not start (that error is then
     /// one of the start-up errors). Its state says whether Claude Code's
     /// folder exists yet.
@@ -538,6 +544,7 @@ fn setup(
         _lookup: Mutex::new(Some(lookup_handle)),
         providers: Mutex::new(Vec::new()),
         codex_logins: Mutex::new(Vec::new()),
+        tray_providers: Mutex::new(Vec::new()),
         providers_client,
         _providers: Mutex::new(Some(providers_handle)),
         deduper: Mutex::new(notify::Deduper::new()),
@@ -546,7 +553,7 @@ fn setup(
         reported_errors,
         printed_warnings,
         panel: Mutex::new(panel::PanelState::new()),
-        tray: Mutex::new(None),
+        tray: Mutex::new(tray::TraySlots::new()),
         watcher: Mutex::new(watcher),
         _sessions: Mutex::new(sessions),
         startup_error,
@@ -639,6 +646,7 @@ fn handle_ui_event(app: &AppHandle, event: UiEvent) {
             let state = app.state::<GuiState>();
             *lock(&state.providers) = lists.cards;
             *lock(&state.codex_logins) = lists.codex_logins;
+            *lock(&state.tray_providers) = lists.tray_providers;
             apply_snapshot(app, Shown::Again);
         }
         UiEvent::Money(view) => {
@@ -709,6 +717,7 @@ fn apply_snapshot(app: &AppHandle, shown: Shown) {
     snapshot.sessions = lock(&state.sessions).clone();
     snapshot.providers = lock(&state.providers).clone();
     snapshot.codex_logins = lock(&state.codex_logins).clone();
+    snapshot.tray_providers = lock(&state.tray_providers).clone();
     let now = Utc::now();
     let (due, recheck) = {
         let mut current = lock(&state.snapshot);
@@ -722,9 +731,7 @@ fn apply_snapshot(app: &AppHandle, shown: Shown) {
     };
 
     send_snapshot(app, &state, &snapshot);
-    if let Some(tray) = lock(&state.tray).as_ref() {
-        tray::update(tray, &snapshot);
-    }
+    tray::update(app, &snapshot);
 
     if let Some(error) = &snapshot.error {
         state.reported_errors.report(error);
@@ -1035,6 +1042,50 @@ pub(crate) fn request_switch(
             }
             Ok(_) => {}
             Err(error) => notify::send_error(&paths, &error),
+        }
+    });
+}
+
+/// Switch Codex's live login to a saved one from the Codex tray gauge menu.
+#[cfg(feature = "gui")]
+pub(crate) fn request_switch_codex(app: &AppHandle, acc: String) {
+    let state = app.state::<GuiState>();
+    let action = state.action.clone();
+    let paths = state.app.clone();
+    thread::spawn(move || {
+        let (reply, received) = mpsc::channel();
+        let account = AccountRef {
+            acc,
+            org: CODEX_ORG.to_string(),
+        };
+        if let Err(error) =
+            send_to_worker(action.send(ActionCommand::SwitchCodex { account, reply }))
+        {
+            notify::send_error(&paths, &error);
+            return;
+        }
+        match worker_reply(received.recv()) {
+            Ok(ActionReply::Failed(error)) | Err(error) => notify::send_error(&paths, &error),
+            Ok(_) => {}
+        }
+    });
+}
+
+/// Connect `agy`'s status line from the Google tray gauge menu.
+#[cfg(feature = "gui")]
+pub(crate) fn request_connect_agy(app: &AppHandle) {
+    let state = app.state::<GuiState>();
+    let action = state.action.clone();
+    let paths = state.app.clone();
+    thread::spawn(move || {
+        let (reply, received) = mpsc::channel();
+        if let Err(error) = send_to_worker(action.send(ActionCommand::ConnectAgy { reply })) {
+            notify::send_error(&paths, &error);
+            return;
+        }
+        match worker_reply(received.recv()) {
+            Ok(ActionReply::Failed(error)) | Err(error) => notify::send_error(&paths, &error),
+            Ok(_) => {}
         }
     });
 }

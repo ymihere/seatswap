@@ -832,6 +832,7 @@ mod tests {
             accounts: Vec::new(),
             provider_subscriptions: Vec::new(),
             codex_logins: Vec::new(),
+            tray_providers: Vec::new(),
             active_id: None,
             live,
             burn: suggestion.map(|suggestion| BurnView {
@@ -945,6 +946,7 @@ mod tests {
             accounts: Vec::new(),
             provider_subscriptions: Vec::new(),
             codex_logins: Vec::new(),
+            tray_providers: Vec::new(),
             active_id: views
                 .iter()
                 .find(|view| view.is_active)
