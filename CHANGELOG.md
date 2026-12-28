@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.10.1] - 2026-12-28
+
 ### Fixed
 
 - **Connected multi-provider toolbar gauge strip:** all `1..=4` enabled and found toolbar gauges now
