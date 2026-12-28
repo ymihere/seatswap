@@ -25,21 +25,18 @@ use crate::icon::{self, IconSpec};
 
 /// The grey of the unknown ring (`#555b66`).
 const GREY: [u8; 3] = [0x55, 0x5b, 0x66];
-/// Pixel size of the image handed to the platform.
+/// The single tray icon ID.
+const TRAY_ID: &str = "seatswap";
+/// Pixel height (and single-gauge width) of the image handed to the platform.
 const ICON_SIZE: u32 = 44;
-/// Deterministic SNI / tray IDs in configured order (Cinnamon sorts
-/// StatusNotifierItems alphabetically by ID).
-const SLOT_IDS: [&str; 4] = ["seatswap-1", "seatswap-2", "seatswap-3", "seatswap-4"];
+/// Transparent horizontal gap between adjacent gauges in the connected strip.
+pub(crate) const STRIP_GAP: u32 = 6;
 /// The longest tooltip the platform shows in full, in UTF-16 units. Windows
 /// cuts a tray tooltip without notice at 128 units including the closing NUL.
 #[cfg(windows)]
 const TOOLTIP_LIMIT: Option<usize> = Some(127);
 #[cfg(not(windows))]
 const TOOLTIP_LIMIT: Option<usize> = None;
-
-pub(crate) fn slot_id(index: usize) -> &'static str {
-    SLOT_IDS[index]
-}
 
 fn active_view(views: &[AccountView]) -> Option<&AccountView> {
     views.iter().find(|view| view.is_active)
@@ -86,7 +83,7 @@ pub(crate) fn desired_gauges(snapshot: &Snapshot) -> Vec<TrayGaugeConfig> {
         .tray_gauges
         .iter()
         .filter(|entry| entry.enabled && provider_found(entry.provider, snapshot))
-        .take(SLOT_IDS.len())
+        .take(TrayProvider::ALL.len())
         .cloned()
         .collect();
     if gauges.is_empty() && snapshot.error.is_some() {
@@ -322,6 +319,39 @@ pub(crate) fn provider_icon_spec(gauge: &TrayGaugeConfig, snapshot: &Snapshot) -
     }
 }
 
+/// Render all visible gauges side-by-side into one horizontal RGBA strip in
+/// exact configured left-to-right order.
+pub(crate) fn render_gauge_strip(
+    gauges: &[TrayGaugeConfig],
+    snapshot: &Snapshot,
+) -> (Vec<u8>, u32, u32) {
+    let specs: Vec<IconSpec> = gauges
+        .iter()
+        .map(|gauge| provider_icon_spec(gauge, snapshot))
+        .collect();
+    icon::render_strip(&specs, ICON_SIZE, STRIP_GAP)
+}
+
+#[cfg(not(windows))]
+fn render_platform_tray_image(
+    gauges: &[TrayGaugeConfig],
+    snapshot: &Snapshot,
+) -> (Vec<u8>, u32, u32) {
+    render_gauge_strip(gauges, snapshot)
+}
+
+/// Win32 `Shell_NotifyIconW` forces every `HICON` into a square
+/// `SM_CXSMICON × SM_CYSMICON` slot, squashing a wide multi-gauge strip; draw
+/// the first ordered visible gauge at full square resolution while keeping all
+/// visible gauges in the unified tooltip and right-click menu.
+#[cfg(windows)]
+fn render_platform_tray_image(
+    gauges: &[TrayGaugeConfig],
+    snapshot: &Snapshot,
+) -> (Vec<u8>, u32, u32) {
+    render_gauge_strip(&gauges[..gauges.len().min(1)], snapshot)
+}
+
 /// The Claude icon for the live account in account-colour mode and the
 /// `iconLimit` / `iconText` settings.
 #[cfg(test)]
@@ -409,6 +439,21 @@ pub(crate) fn provider_tray_text(
     format_tray_text(limit, snapshot.settings.as_ref(), now)
 }
 
+/// The label next to the connected tray strip (`trayText`): non-empty
+/// per-provider labels in configured left-to-right order, separated by `"  "`.
+pub(crate) fn combined_tray_text(
+    gauges: &[TrayGaugeConfig],
+    snapshot: &Snapshot,
+    now: DateTime<Utc>,
+) -> String {
+    gauges
+        .iter()
+        .map(|gauge| provider_tray_text(gauge.provider, snapshot, now))
+        .filter(|text| !text.is_empty())
+        .collect::<Vec<_>>()
+        .join("  ")
+}
+
 /// The label next to the Claude tray icon (`trayText`).
 #[cfg(test)]
 pub(crate) fn tray_text(
@@ -485,14 +530,37 @@ fn fit_tooltip(text: &str, max_units: usize) -> String {
     format!("{}…", &text[..end])
 }
 
-/// The tooltip as handed to the tray: [`provider_tooltip`], cut to
+/// The tooltip as handed to the tray: [`combined_tooltip`], cut to
 /// [`TOOLTIP_LIMIT`] where the platform has one, so the cut is visible ("…")
 /// and never splits a character.
-fn tray_tooltip(provider: TrayProvider, snapshot: &Snapshot, now: DateTime<Utc>) -> String {
-    let text = provider_tooltip(provider, snapshot, now);
+fn combined_tray_tooltip(
+    gauges: &[TrayGaugeConfig],
+    snapshot: &Snapshot,
+    now: DateTime<Utc>,
+) -> String {
+    let text = combined_tooltip(gauges, snapshot, now);
     match TOOLTIP_LIMIT {
         Some(max_units) => fit_tooltip(&text, max_units),
         None => text,
+    }
+}
+
+fn claude_account_tooltip(snapshot: &Snapshot, now: DateTime<Utc>) -> String {
+    match active_view(&snapshot.views) {
+        Some(view) => match &view.usage {
+            Some(usage) => format::account_tray_tooltip(&view.abbr, &view.label, usage, now),
+            None => format!("{} · {} — no usage yet", view.abbr, view.label),
+        },
+        None => match &snapshot.live {
+            LiveView::Unknown { email, org_name } => format!(
+                "seatswap — new login: {}",
+                email
+                    .as_deref()
+                    .or(org_name.as_deref())
+                    .unwrap_or("unknown")
+            ),
+            _ => "seatswap — no live account".to_string(),
+        },
     }
 }
 
@@ -507,24 +575,7 @@ pub(crate) fn provider_tooltip(
             if let Some(error) = &snapshot.error {
                 return format!("seatswap — {error}");
             }
-            match active_view(&snapshot.views) {
-                Some(view) => match &view.usage {
-                    Some(usage) => {
-                        format::account_tray_tooltip(&view.abbr, &view.label, usage, now)
-                    }
-                    None => format!("{} · {} — no usage yet", view.abbr, view.label),
-                },
-                None => match &snapshot.live {
-                    LiveView::Unknown { email, org_name } => format!(
-                        "seatswap — new login: {}",
-                        email
-                            .as_deref()
-                            .or(org_name.as_deref())
-                            .unwrap_or("unknown")
-                    ),
-                    _ => "seatswap — no live account".to_string(),
-                },
-            }
+            claude_account_tooltip(snapshot, now)
         }
         TrayProvider::Codex => {
             let view = tray_provider(snapshot, TrayProvider::Codex);
@@ -568,6 +619,38 @@ pub(crate) fn provider_tooltip(
     }
 }
 
+/// Unified hover tooltip across all visible gauges in configured left-to-right
+/// order, separated by blank lines (`"\n\n"`).
+pub(crate) fn combined_tooltip(
+    gauges: &[TrayGaugeConfig],
+    snapshot: &Snapshot,
+    now: DateTime<Utc>,
+) -> String {
+    if gauges.is_empty() {
+        return String::new();
+    }
+    if let Some(error) = &snapshot.error {
+        if gauges.len() == 1 && gauges[0].provider == TrayProvider::Claude {
+            return format!("seatswap — {error}");
+        }
+        let mut parts = Vec::with_capacity(gauges.len() + 1);
+        parts.push(format!("seatswap — {error}"));
+        for gauge in gauges {
+            let block = match gauge.provider {
+                TrayProvider::Claude => claude_account_tooltip(snapshot, now),
+                other => provider_tooltip(other, snapshot, now),
+            };
+            parts.push(block);
+        }
+        return parts.join("\n\n");
+    }
+    gauges
+        .iter()
+        .map(|gauge| provider_tooltip(gauge.provider, snapshot, now))
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
 /// The tooltip of the live Claude account, or the startup error so it can be
 /// read without opening the panel.
 #[cfg(test)]
@@ -575,17 +658,15 @@ pub(crate) fn tooltip(snapshot: &Snapshot, now: DateTime<Utc>) -> String {
     provider_tooltip(TrayProvider::Claude, snapshot, now)
 }
 
-/// One live toolbar gauge slot with its deterministic ID (`seatswap-1`..`4`),
-/// Tauri `TrayIcon`, and currently applied menu.
+/// The single live toolbar tray icon (`TRAY_ID`) and its currently applied menu.
 struct TraySlot {
-    id: &'static str,
     tray: TrayIcon,
     menu: AppliedMenu,
 }
 
-/// The `0..=4` active toolbar gauges owned by `GuiState`.
+/// The single connected toolbar tray icon owned by `GuiState`.
 pub(crate) struct TraySlots {
-    slots: Vec<TraySlot>,
+    slot: Option<TraySlot>,
     /// True while a Linux `StatusNotifierWatcher` bus watch is waiting for the
     /// desktop's tray to appear, so we never register duplicate watches.
     watching_for_tray: bool,
@@ -594,7 +675,7 @@ pub(crate) struct TraySlots {
 impl TraySlots {
     pub(crate) fn new() -> TraySlots {
         TraySlots {
-            slots: Vec::new(),
+            slot: None,
             watching_for_tray: false,
         }
     }
@@ -605,13 +686,13 @@ impl TraySlots {
     }
 }
 
-/// Create the toolbar tray icon(s) from the current snapshot. Without a tray
-/// to show them in (on Linux: no StatusNotifierWatcher, because the desktop
+/// Create the connected toolbar tray icon from the current snapshot. Without a
+/// tray to show it in (on Linux: no StatusNotifierWatcher, because the desktop
 /// has no tray support or its panel starts after seatswap at login), seatswap
 /// keeps running and says so; the pop-up stays reachable with `seatswap panel`,
-/// and the icons are created as soon as a tray appears.
+/// and the icon is created as soon as a tray appears.
 pub(crate) fn start(app: &AppHandle) {
-    // Register the single global menu event handler once for all tray slots.
+    // Register the menu event handler once for the tray icon.
     app.on_menu_event(|app, event| menu_event(app, event.id().as_ref()));
     if let Err(error) = try_build(app) {
         begin_waiting_for_tray(app, &error);
@@ -719,19 +800,18 @@ const TRAY_GRACE: std::time::Duration = std::time::Duration::from_secs(30);
 
 fn build_slot(
     app: &AppHandle,
-    id: &'static str,
-    gauge: &TrayGaugeConfig,
+    gauges: &[TrayGaugeConfig],
     snapshot: &Snapshot,
     now: DateTime<Utc>,
 ) -> Result<TraySlot, String> {
-    let entries = provider_menu_entries(gauge.provider, snapshot, now);
+    let entries = combined_menu_entries(gauges, snapshot, now);
     let menu = build_menu(app, &entries).map_err(|error| error.to_string())?;
-    let spec = provider_icon_spec(gauge, snapshot);
-    let image = Image::new_owned(icon::render(&spec, ICON_SIZE), ICON_SIZE, ICON_SIZE);
-    let tray = TrayIconBuilder::with_id(id)
+    let (rgba, width, height) = render_platform_tray_image(gauges, snapshot);
+    let image = Image::new_owned(rgba, width, height);
+    let title = combined_tray_text(gauges, snapshot, now);
+    let mut builder = TrayIconBuilder::with_id(TRAY_ID)
         .menu(&menu)
-        .title(provider_tray_text(gauge.provider, snapshot, now))
-        .tooltip(tray_tooltip(gauge.provider, snapshot, now))
+        .tooltip(combined_tray_tooltip(gauges, snapshot, now))
         .icon(image)
         .show_menu_on_left_click(false)
         .on_tray_icon_event(|tray, event| {
@@ -745,11 +825,12 @@ fn build_slot(
                     eprintln!("seatswap: panel: {error}");
                 }
             }
-        })
-        .build(app)
-        .map_err(|error| error.to_string())?;
+        });
+    if !title.is_empty() {
+        builder = builder.title(title);
+    }
+    let tray = builder.build(app).map_err(|error| error.to_string())?;
     Ok(TraySlot {
-        id,
         tray,
         menu: AppliedMenu { entries, menu },
     })
@@ -757,22 +838,22 @@ fn build_slot(
 
 fn update_slot(
     slot: &mut TraySlot,
-    gauge: &TrayGaugeConfig,
+    gauges: &[TrayGaugeConfig],
     snapshot: &Snapshot,
     now: DateTime<Utc>,
 ) {
-    let spec = provider_icon_spec(gauge, snapshot);
-    let image = Image::new_owned(icon::render(&spec, ICON_SIZE), ICON_SIZE, ICON_SIZE);
+    let (rgba, width, height) = render_platform_tray_image(gauges, snapshot);
+    let image = Image::new_owned(rgba, width, height);
     if let Err(error) = slot.tray.set_icon(Some(image)) {
         eprintln!("seatswap: tray icon: {error}");
     }
     if let Err(error) = slot
         .tray
-        .set_tooltip(Some(tray_tooltip(gauge.provider, snapshot, now)))
+        .set_tooltip(Some(combined_tray_tooltip(gauges, snapshot, now)))
     {
         eprintln!("seatswap: tray tooltip: {error}");
     }
-    let title = provider_tray_text(gauge.provider, snapshot, now);
+    let title = combined_tray_text(gauges, snapshot, now);
     let empty = title.is_empty();
     if let Err(error) = slot
         .tray
@@ -780,7 +861,7 @@ fn update_slot(
     {
         eprintln!("seatswap: tray title: {error}");
     }
-    let entries = provider_menu_entries(gauge.provider, snapshot, now);
+    let entries = combined_menu_entries(gauges, snapshot, now);
     if let Err(error) = apply_menu(&slot.tray, &mut slot.menu, entries) {
         eprintln!("seatswap: tray menu: {error}");
     }
@@ -788,24 +869,22 @@ fn update_slot(
 
 fn sync_slots(app: &AppHandle, slots: &mut TraySlots, snapshot: &Snapshot) -> Result<(), String> {
     let desired = desired_gauges(snapshot);
-    let now = Utc::now();
-    for (index, gauge) in desired.iter().enumerate() {
-        if index < slots.slots.len() {
-            update_slot(&mut slots.slots[index], gauge, snapshot, now);
-        } else {
-            let slot = build_slot(app, slot_id(index), gauge, snapshot, now)?;
-            slots.slots.push(slot);
+    if desired.is_empty() {
+        if slots.slot.take().is_some() {
+            let _ = app.remove_tray_by_id(TRAY_ID);
         }
+        return Ok(());
     }
-    while slots.slots.len() > desired.len() {
-        if let Some(removed) = slots.slots.pop() {
-            let _ = app.remove_tray_by_id(removed.id);
-        }
+    let now = Utc::now();
+    if let Some(slot) = slots.slot.as_mut() {
+        update_slot(slot, &desired, snapshot, now);
+    } else {
+        slots.slot = Some(build_slot(app, &desired, snapshot, now)?);
     }
     Ok(())
 }
 
-/// Sync all `0..=4` toolbar tray slots from a new snapshot.
+/// Sync the connected toolbar tray strip from a new snapshot.
 pub(crate) fn update(app: &AppHandle, snapshot: &Snapshot) {
     let state = app.state::<GuiState>();
     let failed_first = {
@@ -815,7 +894,7 @@ pub(crate) fn update(app: &AppHandle, snapshot: &Snapshot) {
         }
         match sync_slots(app, &mut slots, snapshot) {
             Ok(()) => None,
-            Err(error) if slots.slots.is_empty() => Some(error),
+            Err(error) if slots.slot.is_none() => Some(error),
             Err(error) => {
                 eprintln!("seatswap: tray: {error}");
                 None
@@ -830,7 +909,7 @@ pub(crate) fn update(app: &AppHandle, snapshot: &Snapshot) {
 /// One line of a tray menu: a clickable item, a disabled info line, or a
 /// separator.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum MenuEntry {
+pub(crate) enum MenuEntry {
     Item { id: String, text: String },
     Info { id: String, text: String },
     Separator,
@@ -870,7 +949,9 @@ impl MenuEntry {
 }
 
 fn push_common_footer(entries: &mut Vec<MenuEntry>, include_add_account: bool) {
-    entries.push(MenuEntry::Separator);
+    if !entries.is_empty() {
+        entries.push(MenuEntry::Separator);
+    }
     entries.push(MenuEntry::item("open-panel", "Open panel…"));
     if include_add_account {
         entries.push(MenuEntry::item("add-account", "Add account…"));
@@ -886,15 +967,21 @@ fn push_common_footer(entries: &mut Vec<MenuEntry>, include_add_account: bool) {
     entries.push(MenuEntry::item("quit", "Quit seatswap"));
 }
 
-/// The right-click menu entries for one toolbar gauge provider.
-fn provider_menu_entries(
+/// The right-click menu section for one provider in the unified tray menu.
+fn provider_menu_section(
     provider: TrayProvider,
+    multi: bool,
     snapshot: &Snapshot,
     now: DateTime<Utc>,
 ) -> Vec<MenuEntry> {
     let mut entries = Vec::new();
     match provider {
         TrayProvider::Claude => {
+            if multi
+                && (!snapshot.views.is_empty() || matches!(snapshot.live, LiveView::Unknown { .. }))
+            {
+                entries.push(MenuEntry::info("claude-header", "Claude"));
+            }
             for view in &snapshot.views {
                 entries.push(MenuEntry::item(
                     format!("account:{}", view.id),
@@ -922,7 +1009,9 @@ fn provider_menu_entries(
                     entries.push(MenuEntry::info(format!("claude-limit:{index}"), line));
                 }
             }
-            push_common_footer(&mut entries, true);
+            if entries.is_empty() && multi {
+                entries.push(MenuEntry::info("claude-status", "Claude — no live account"));
+            }
         }
         TrayProvider::Codex => {
             let view = tray_provider(snapshot, TrayProvider::Codex);
@@ -936,6 +1025,9 @@ fn provider_menu_entries(
                     .and_then(|login| login.usage.as_ref())
             });
             if !snapshot.codex_logins.is_empty() {
+                if multi {
+                    entries.push(MenuEntry::info("codex-header", "Codex"));
+                }
                 for login in &snapshot.codex_logins {
                     entries.push(MenuEntry::item(
                         format!("codex:{}", login.account.acc),
@@ -966,7 +1058,6 @@ fn provider_menu_entries(
                     entries.push(MenuEntry::info(format!("codex-limit:{index}"), line));
                 }
             }
-            push_common_footer(&mut entries, false);
         }
         TrayProvider::Google => {
             let view = tray_provider(snapshot, TrayProvider::Google);
@@ -977,6 +1068,10 @@ fn provider_menu_entries(
                 .map(|usage| format::google_limit_lines(usage, now))
                 .unwrap_or_default();
             if !lines.is_empty() {
+                entries.push(MenuEntry::info(
+                    "google-header",
+                    format!("{abbr} · {label}"),
+                ));
                 for (index, line) in lines.into_iter().enumerate() {
                     entries.push(MenuEntry::info(format!("google-limit:{index}"), line));
                 }
@@ -999,7 +1094,6 @@ fn provider_menu_entries(
             if view.is_some_and(|v| v.can_connect) {
                 entries.push(MenuEntry::item("connect-agy", "Connect agy…"));
             }
-            push_common_footer(&mut entries, false);
         }
         TrayProvider::Ollama => {
             let view = tray_provider(snapshot, TrayProvider::Ollama);
@@ -1015,10 +1109,48 @@ fn provider_menu_entries(
                 now,
             );
             entries.push(MenuEntry::info("ollama-status", line));
-            push_common_footer(&mut entries, false);
         }
     }
     entries
+}
+
+/// The unified right-click menu entries for all visible gauges in configured
+/// left-to-right order, followed by the shared footer.
+pub(crate) fn combined_menu_entries(
+    gauges: &[TrayGaugeConfig],
+    snapshot: &Snapshot,
+    now: DateTime<Utc>,
+) -> Vec<MenuEntry> {
+    let mut entries = Vec::new();
+    let multi = gauges.len() > 1;
+    for gauge in gauges {
+        let section = provider_menu_section(gauge.provider, multi, snapshot, now);
+        if section.is_empty() {
+            continue;
+        }
+        if !entries.is_empty() {
+            entries.push(MenuEntry::Separator);
+        }
+        entries.extend(section);
+    }
+    let include_add_account =
+        gauges.iter().any(|g| g.provider == TrayProvider::Claude) || claude_found(snapshot);
+    push_common_footer(&mut entries, include_add_account);
+    entries
+}
+
+#[cfg(test)]
+fn provider_menu_entries(
+    provider: TrayProvider,
+    snapshot: &Snapshot,
+    now: DateTime<Utc>,
+) -> Vec<MenuEntry> {
+    let gauge = TrayGaugeConfig {
+        provider,
+        enabled: true,
+        color: TrayColorMode::Provider,
+    };
+    combined_menu_entries(&[gauge], snapshot, now)
 }
 
 fn build_menu(app: &AppHandle, entries: &[MenuEntry]) -> tauri::Result<Menu<tauri::Wry>> {
@@ -1725,8 +1857,6 @@ mod tests {
         let desired = desired_gauges(&snapshot);
         let providers: Vec<TrayProvider> = desired.iter().map(|g| g.provider).collect();
         assert_eq!(providers, vec![TrayProvider::Ollama, TrayProvider::Claude]);
-        assert_eq!(slot_id(0), "seatswap-1");
-        assert_eq!(slot_id(1), "seatswap-2");
 
         // Claude not set up with no views and NoLogin -> not found.
         let mut no_claude = snapshot_with(Vec::new(), None);
@@ -2209,5 +2339,318 @@ mod tests {
             entry,
             MenuEntry::Info { text, .. } if text.contains("local server not running")
         )));
+    }
+
+    #[test]
+    fn connected_strip_and_unified_tooltip_and_menu_follow_configured_gauge_order() {
+        use super::super::providers_rt::{CodexLoginState, CodexLoginView};
+        use seatswap_core::history::AccountRef;
+        use seatswap_core::providers::{Credits, CODEX_ORG};
+        use seatswap_core::store::{TrayColorMode, TrayGaugeConfig, TrayProvider};
+
+        let now: DateTime<Utc> = "2026-11-10T12:00:00Z".parse().expect("now");
+        let sess_reset = now + Duration::minutes(90);
+        let week_reset = now + Duration::hours(72);
+
+        let claude_usage = usage(vec![
+            limit(LimitKind::Session, 35.0, false, Some(sess_reset)),
+            limit(LimitKind::WeeklyAll, 62.0, true, Some(week_reset)),
+        ]);
+        let codex_usage = usage(vec![
+            limit(LimitKind::Session, 12.0, false, Some(sess_reset)),
+            limit(LimitKind::WeeklyAll, 48.0, true, Some(week_reset)),
+        ]);
+        let google_usage = usage(vec![
+            Limit {
+                kind: LimitKind::Session,
+                percent: 50.0,
+                severity: Severity::Normal,
+                resets_at: Some(sess_reset),
+                model: Some("Gemini".to_string()),
+                is_active: false,
+            },
+            Limit {
+                kind: LimitKind::WeeklyScoped,
+                percent: 20.0,
+                severity: Severity::Normal,
+                resets_at: Some(week_reset),
+                model: Some("Gemini".to_string()),
+                is_active: false,
+            },
+        ]);
+        let ollama_usage = usage(vec![Limit {
+            kind: LimitKind::Other("monthly_credits".to_string()),
+            percent: 29.0,
+            severity: Severity::Normal,
+            resets_at: Some("2026-12-03T00:00:00Z".parse().expect("until")),
+            model: None,
+            is_active: true,
+        }]);
+
+        let mut snapshot = snapshot_with(
+            vec![view(
+                "PR",
+                "Private",
+                true,
+                Some(claude_usage),
+                LoginState::Ok,
+            )],
+            None,
+        );
+        snapshot.codex_logins = vec![CodexLoginView {
+            account: AccountRef {
+                acc: "0f3a6c2e-7b1d-4e9a-8c5f-2d4b6a8e0c13".to_string(),
+                org: CODEX_ORG.to_string(),
+            },
+            abbr: "OA".to_string(),
+            label: "OpenAI".to_string(),
+            color: "#10b981".to_string(),
+            plan: Some("Plus".to_string()),
+            live: true,
+            usage: Some(codex_usage.clone()),
+            state: CodexLoginState::Ok,
+            message: None,
+            remove_note: None,
+        }];
+        let mut ollama_view = tray_provider_view(
+            TrayProvider::Ollama,
+            true,
+            "OL",
+            "Ollama",
+            None,
+            Some(ollama_usage),
+        );
+        ollama_view.credits = Some(Credits {
+            left: 212.4,
+            allowance: Some(300.0),
+            until: Some("2026-12-03T00:00:00Z".parse().expect("until")),
+            purchased: Some(0.0),
+        });
+        snapshot.tray_providers = vec![
+            tray_provider_view(
+                TrayProvider::Google,
+                true,
+                "GO",
+                "Google",
+                Some("#10b981"),
+                Some(google_usage),
+            ),
+            tray_provider_view(
+                TrayProvider::Codex,
+                true,
+                "OA",
+                "OpenAI",
+                Some("#8b5cf6"),
+                Some(codex_usage),
+            ),
+            ollama_view,
+        ];
+
+        // 1. Default order: Claude (Account #1e3a8a), Google (Provider #2563eb),
+        //    Codex (Provider #111318), Ollama (Provider #f8fafc).
+        let gauges_4 = vec![
+            TrayGaugeConfig {
+                provider: TrayProvider::Claude,
+                enabled: true,
+                color: TrayColorMode::Account,
+            },
+            TrayGaugeConfig {
+                provider: TrayProvider::Google,
+                enabled: true,
+                color: TrayColorMode::Provider,
+            },
+            TrayGaugeConfig {
+                provider: TrayProvider::Codex,
+                enabled: true,
+                color: TrayColorMode::Provider,
+            },
+            TrayGaugeConfig {
+                provider: TrayProvider::Ollama,
+                enabled: true,
+                color: TrayColorMode::Provider,
+            },
+        ];
+        snapshot.settings = Some(Settings {
+            tray_gauges: gauges_4.clone(),
+            ..Settings::default()
+        });
+        assert_eq!(desired_gauges(&snapshot), gauges_4);
+
+        let pixel_at = |rgba: &[u8], width: u32, x: u32, y: u32| -> [u8; 4] {
+            let i = ((y as usize * width as usize) + x as usize) * 4;
+            [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
+        };
+
+        // 4 gauges -> 194×44; disc colour at x = 22, 72, 122, 172 (y = 10 sits cleanly
+        // inside the 15 px disc above the centred letters).
+        let (strip, width, height) = render_gauge_strip(&gauges_4, &snapshot);
+        assert_eq!((width, height), (194, 44));
+        assert_eq!(pixel_at(&strip, width, 22, 10), [0x1e, 0x3a, 0x8a, 255]);
+        assert_eq!(pixel_at(&strip, width, 72, 10), [0x25, 0x63, 0xeb, 255]);
+        assert_eq!(pixel_at(&strip, width, 122, 10), [0x11, 0x13, 0x18, 255]);
+        assert_eq!(pixel_at(&strip, width, 172, 10), [0xf8, 0xfa, 0xfc, 255]);
+
+        // 3 gauges -> 144×44.
+        let (_, width_3, height_3) = render_gauge_strip(&gauges_4[..3], &snapshot);
+        assert_eq!((width_3, height_3), (144, 44));
+
+        // Reordering tray_gauges moves the disc colours across x = 22, 72, 122, 172 immediately.
+        let reordered = vec![
+            gauges_4[3].clone(), // Ollama
+            gauges_4[2].clone(), // Codex
+            gauges_4[0].clone(), // Claude
+            gauges_4[1].clone(), // Google
+        ];
+        let (strip_reordered, rw, rh) = render_gauge_strip(&reordered, &snapshot);
+        assert_eq!((rw, rh), (194, 44));
+        assert_eq!(
+            pixel_at(&strip_reordered, rw, 22, 10),
+            [0xf8, 0xfa, 0xfc, 255]
+        );
+        assert_eq!(
+            pixel_at(&strip_reordered, rw, 72, 10),
+            [0x11, 0x13, 0x18, 255]
+        );
+        assert_eq!(
+            pixel_at(&strip_reordered, rw, 122, 10),
+            [0x1e, 0x3a, 0x8a, 255]
+        );
+        assert_eq!(
+            pixel_at(&strip_reordered, rw, 172, 10),
+            [0x25, 0x63, 0xeb, 255]
+        );
+
+        // Unified tooltip orders provider blocks with "\n\n" in exact gauge order.
+        let tip = combined_tooltip(&gauges_4, &snapshot, now);
+        let blocks: Vec<&str> = tip.split("\n\n").collect();
+        assert_eq!(blocks.len(), 4, "{tip}");
+        assert!(blocks[0].starts_with("PR · Private — "), "{tip}");
+        assert!(blocks[1].starts_with("GO · Google\nGemini — "), "{tip}");
+        assert!(blocks[2].starts_with("OA · OpenAI — "), "{tip}");
+        assert!(blocks[3].starts_with("OL · Ollama — "), "{tip}");
+
+        let tip_reordered = combined_tooltip(&reordered, &snapshot, now);
+        let blocks_reordered: Vec<&str> = tip_reordered.split("\n\n").collect();
+        assert_eq!(blocks_reordered.len(), 4, "{tip_reordered}");
+        assert!(blocks_reordered[0].starts_with("OL · Ollama — "));
+        assert!(blocks_reordered[1].starts_with("OA · OpenAI — "));
+        assert!(blocks_reordered[2].starts_with("PR · Private — "));
+        assert!(blocks_reordered[3].starts_with("GO · Google\nGemini — "));
+
+        // Snapshot error edge cases:
+        // - Empty gauges -> empty tooltip.
+        // - Single Claude gauge -> error line only.
+        // - Single non-Claude gauge -> error line followed by provider block.
+        // - Multiple gauges -> error line once followed by all gauge blocks without repeating it for Claude.
+        let mut err_snapshot = snapshot.clone();
+        err_snapshot.error = Some("accounts.json: nope".to_string());
+        assert_eq!(combined_tooltip(&[], &err_snapshot, now), "");
+        assert_eq!(
+            combined_tooltip(&gauges_4[..1], &err_snapshot, now),
+            "seatswap — accounts.json: nope"
+        );
+        let single_google_err = combined_tooltip(&gauges_4[1..2], &err_snapshot, now);
+        let single_google_blocks: Vec<&str> = single_google_err.split("\n\n").collect();
+        assert_eq!(single_google_blocks.len(), 2, "{single_google_err}");
+        assert_eq!(single_google_blocks[0], "seatswap — accounts.json: nope");
+        assert!(single_google_blocks[1].starts_with("GO · Google\nGemini — "));
+
+        let err_tip = combined_tooltip(&gauges_4, &err_snapshot, now);
+        let err_blocks: Vec<&str> = err_tip.split("\n\n").collect();
+        assert_eq!(err_blocks.len(), 5, "{err_tip}");
+        assert_eq!(err_blocks[0], "seatswap — accounts.json: nope");
+        assert!(err_blocks[1].starts_with("PR · Private — "), "{err_tip}");
+        assert_eq!(err_tip.matches("accounts.json: nope").count(), 1);
+
+        // Unified tray text joins non-empty percents in configured order.
+        assert_eq!(
+            combined_tray_text(&gauges_4, &snapshot, now),
+            "62%  50%  48%  29%"
+        );
+        assert_eq!(
+            combined_tray_text(&reordered, &snapshot, now),
+            "29%  48%  62%  50%"
+        );
+
+        // Unified menu orders provider sections in exact gauge order with separators between them.
+        let menu = combined_menu_entries(&gauges_4, &snapshot, now);
+        let pos = |entries: &[MenuEntry], target_id: &str| {
+            entries
+                .iter()
+                .position(|e| match e {
+                    MenuEntry::Item { id, .. } | MenuEntry::Info { id, .. } => id == target_id,
+                    MenuEntry::Separator => false,
+                })
+                .unwrap_or_else(|| panic!("missing menu id {target_id} in {entries:?}"))
+        };
+        let p_claude = pos(&menu, "claude-header");
+        let p_google = pos(&menu, "google-header");
+        let p_codex = pos(&menu, "codex-header");
+        let p_ollama = pos(&menu, "ollama-status");
+        let p_open = pos(&menu, "open-panel");
+        assert!(
+            p_claude < p_google && p_google < p_codex && p_codex < p_ollama && p_ollama < p_open
+        );
+        assert!(matches!(menu[p_google - 1], MenuEntry::Separator));
+        assert!(matches!(menu[p_codex - 1], MenuEntry::Separator));
+        assert!(matches!(menu[p_ollama - 1], MenuEntry::Separator));
+        assert!(matches!(menu[p_open - 1], MenuEntry::Separator));
+
+        let menu_reordered = combined_menu_entries(&reordered, &snapshot, now);
+        assert!(
+            pos(&menu_reordered, "ollama-status") < pos(&menu_reordered, "codex-header")
+                && pos(&menu_reordered, "codex-header") < pos(&menu_reordered, "claude-header")
+                && pos(&menu_reordered, "claude-header") < pos(&menu_reordered, "google-header")
+        );
+
+        // Usage update without layout change triggers MenuChange::Texts in place.
+        let mut updated_snapshot = snapshot.clone();
+        updated_snapshot.views[0]
+            .usage
+            .as_mut()
+            .expect("usage")
+            .limits[1]
+            .percent = 65.0;
+        let updated_menu = combined_menu_entries(&gauges_4, &updated_snapshot, now);
+        match menu_change(Some(&menu), &updated_menu) {
+            MenuChange::Texts(changed) => {
+                assert!(changed
+                    .iter()
+                    .any(|(id, text)| id == "account:id-PR" && text.contains("65 %")));
+                assert!(changed
+                    .iter()
+                    .any(|(id, text)| id == "claude-summary" && text.contains("week 65 %")));
+            }
+            other => panic!("expected in-place MenuChange::Texts, got {other:?}"),
+        }
+
+        // Empty single-Claude section emits no leading separator; multi-gauge empty Claude
+        // emits `claude-status`; non-Claude menu without Claude installed omits `add-account`.
+        let mut no_claude_views = snapshot.clone();
+        no_claude_views.views.clear();
+        no_claude_views.active_id = None;
+        no_claude_views.live = LiveView::NoLogin;
+        let single_empty_claude = combined_menu_entries(&gauges_4[..1], &no_claude_views, now);
+        assert!(matches!(
+            single_empty_claude.first(),
+            Some(MenuEntry::Item { id, .. }) if id == "open-panel"
+        ));
+
+        let multi_empty_claude = combined_menu_entries(
+            &[gauges_4[0].clone(), gauges_4[3].clone()],
+            &no_claude_views,
+            now,
+        );
+        assert!(multi_empty_claude.iter().any(|entry| matches!(
+            entry,
+            MenuEntry::Info { id, text }
+                if id == "claude-status" && text == "Claude — no live account"
+        )));
+
+        no_claude_views.claude_not_set_up = true;
+        let ollama_only_no_claude = combined_menu_entries(&gauges_4[3..4], &no_claude_views, now);
+        assert!(!ollama_only_no_claude
+            .iter()
+            .any(|entry| matches!(entry, MenuEntry::Item { id, .. } if id == "add-account")));
     }
 }

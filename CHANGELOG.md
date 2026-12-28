@@ -6,6 +6,17 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **Connected multi-provider toolbar gauge strip:** all `1..=4` enabled and found toolbar gauges now
+  render side-by-side inside a single connected tray item (`seatswap`, composite RGBA strip
+  `width = N × 44 + (N − 1) × 6, height = 44`) in exact user-configured left-to-right order, with a
+  unified hover tooltip and unified right-click context menu. This prevents desktop panels such as
+  Cinnamon's `xapp-sn-watcher` from sorting separate tray icons alphabetically or placing other
+  apps' icons between them. On Windows, where `Shell_NotifyIconW` forces a square icon slot, the
+  first configured gauge is drawn at full square resolution while the tooltip and menu list all
+  active gauges.
+
 ## [1.10.0] - 2026-12-28
 
 ### Added

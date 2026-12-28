@@ -1300,14 +1300,21 @@ for closed Codex sessions. Auto-burn stays Anthropic-only.
 
 ### 8.1 What it shows
 
-seatswap shows up to **four square toolbar gauges** (`seatswap-1` .. `seatswap-4`, deterministic
-StatusNotifierItem / tray IDs in the user's configured `trayGauges` order), one for each provider
-that is both **enabled** in `trayGauges` and **found** on this machine: **Claude**, **Gemini**
-(Google / `agy`), **Codex** (OpenAI), and **Ollama**. A provider's toolbar gauge is independent of
-its pop-up `*Card` toggle: turning a pop-up card off hides only the card, not the toolbar gauge.
-Claude is found when Claude Code's config folder exists or seatswap knows a Claude account or live
-login. When `accounts.json` cannot be read or an app-wide error leaves no configured gauge visible,
-one fallback Claude gauge (`seatswap-1`) stays shown so the error remains reachable from the tray.
+seatswap renders up to **four toolbar gauges inside one connected tray icon** (`id = "seatswap"`),
+composited side-by-side into a single horizontal RGBA strip (`width = N × 44 + (N − 1) × 6`,
+`height = 44`, 6 px transparent gaps) in the user's exact configured `trayGauges` left-to-right
+order — one gauge for each provider that is both **enabled** in `trayGauges` and **found** on this
+machine: **Claude**, **Gemini** (Google / `agy`), **Codex** (OpenAI), and **Ollama**. Keeping all
+gauges in one tray item prevents desktop panels (such as Cinnamon's `xapp-sn-watcher`, macOS
+`NSStatusBar`, and SNI trays) from reordering them alphabetically or placing other apps' icons
+between them. On Windows, where `Shell_NotifyIconW` forces every `HICON` into a square
+`SM_CXSMICON × SM_CYSMICON` slot, seatswap draws the first configured visible gauge at full square
+resolution (`44 × 44`) while the unified tooltip and unified right-click menu still include every
+visible gauge. A provider's toolbar gauge is independent of its pop-up `*Card` toggle: turning a
+pop-up card off hides only the card, not the toolbar gauge. Claude is found when Claude Code's
+config folder exists or seatswap knows a Claude account or live login. When `accounts.json` cannot
+be read or an app-wide error leaves no configured gauge visible, one fallback Claude gauge stays
+shown so the error remains reachable from the tray.
 
 ```
  22 px icon (Linux panel)     what each part is
@@ -1356,8 +1363,11 @@ one fallback Claude gauge (`seatswap-1`) stays shown so the error remains reacha
 - **Text next to the icon, where the platform shows it:**
   - macOS: the menu bar title.
   - Linux: the AppIndicator label. **Cinnamon does not show it** *(tested, Cinnamon 6.6.9)*: the app publishes the label, but Cinnamon's tray bridge (`xapp-sn-watcher`) hands an empty one to the panel. There the ring carries the number, and the tooltip once the app publishes one (below).
-  - The text reads `97%`. A setting `trayText` offers `percent`, `percent+reset` (`97% · 1h 12min`) or `off`. Each provider's gauge formats its own binding limit (Gemini's binding limit on Google; `monthly_credits` or binding limit on Ollama, empty when not running).
-- **Multi-line hover tooltips (per provider):**
+  - The text reads `97%`. A setting `trayText` offers `percent`, `percent+reset` (`97% · 1h 12min`) or `off`. Each visible gauge formats its own binding limit (Gemini's binding limit on Google; `monthly_credits` or binding limit on Ollama, empty when not running), and non-empty labels are joined in configured left-to-right order separated by two spaces (`"  "`).
+- **Unified multi-line hover tooltip:** joins each visible provider's tooltip block in exact
+  configured left-to-right order separated by blank lines (`"\n\n"`). When an app-wide error is
+  present alongside multiple gauges or a non-Claude gauge, `seatswap — <error>` is prepended once
+  at the top before the provider blocks (without duplicating the error for Claude):
   - **Claude & Codex:** line 1 carries the whole-account 5h session and weekly limits with their
     reset times (`AC · Acme — session 97 % (resets 14:40) · week 48 % (resets Mon 02:00)`), followed
     by one line per scoped/per-model/other limit with its reset time (e.g.
@@ -1368,8 +1378,8 @@ one fallback Claude gauge (`seatswap-1`) stays shown so the error remains reacha
     error / `no usage yet`.
   - **Ollama:** single-line summary (`OL · Ollama — month 29 % ($212.40 of $300 left · resets 3 Dec)`,
     legacy `session … · week …`, `local server not running`, error, or `no usage yet`).
-  - On Windows, tooltips are cut to 127 UTF-16 units with a trailing `…` without splitting a
-    character.
+  - On Windows, the combined tooltip is cut to 127 UTF-16 units with a trailing `…` without
+    splitting a character.
 - **High-contrast / monochrome option:** macOS "template" style, or a plain white icon for dark panels. The ring stays, the letters become cut-outs.
 
 ### 8.2 Abbreviations
@@ -1387,29 +1397,42 @@ one fallback Claude gauge (`seatswap-1`) stays shown so the error remains reacha
 | macOS | opens the pop-up | menu |
 | Linux (StatusNotifierItem, via tray-icon's `ksni` backend) | opens the pop-up (`ItemIsMenu` is false, so the host calls `Activate`); confirmed on Cinnamon | menu |
 
-**Right-click menus (per provider gauge):**
+**Unified right-click menu (all visible gauges in configured order):**
 ```
-  Claude gauge:                              Codex gauge:
-    AC  Acme         97 % · 1h 12min ✓         OA  OpenAI   48 % · Mon 02:00 ✓
-    P   Private      12 % · 2h 05min           O2  OpenAI   12 % · Thu 08:00
-    (disabled) session 97 % (resets …) · …     (disabled) session 12 % (…) · week 48 % (…)
-    (disabled) Fable week 32 % (resets …)      (disabled) gpt-6-astra 24h limit 10 % (…)
-    ───────────────────────────────────        ───────────────────────────────────────────
-    Open panel…                                Open panel…
-    Add account…                               Sessions…
-    Sessions…                                  Statistics…
-    Statistics…                                Settings…
-    Settings…                                  ───────────────────────────────────────────
-    ───────────────────────────────────        Quit seatswap
+  (disabled) Claude                           ← header shown when multiple gauges are active
+    AC  Acme         97 % · 1h 12min ✓
+    P   Private      12 % · 2h 05min
+    (disabled) session 97 % (resets …) · …
+    (disabled) Fable week 32 % (resets …)
+  ───────────────────────────────────────────
+  (disabled) GO · Google
+    (disabled) Gemini — 5h 50 % (resets …) · week 20 % (resets …)
+    (disabled) Claude/GPT — 5h 10 % (resets …) · week 40 % (resets …)
+  ───────────────────────────────────────────
+  (disabled) Codex                            ← header shown when multiple gauges are active
+    OA  OpenAI       48 % · Mon 02:00 ✓
+    O2  OpenAI       12 % · Thu 08:00
+    (disabled) session 12 % (…) · week 48 % (…)
+    (disabled) gpt-6-astra 24h limit 10 % (…)
+  ───────────────────────────────────────────
+  (disabled) OL · Ollama — month 29 % ($212.40 of $300 left · resets 3 Dec)
+  ───────────────────────────────────────────
+    Open panel…
+    Add account…                              ← included when Claude is visible or found
+    Sessions…
+    Statistics…
+    Settings…
+  ───────────────────────────────────────────
     Quit seatswap
 ```
 
-- Left-clicking any provider gauge opens or closes the pop-up panel.
-- **Claude menu:** clicking a Claude account switches to it (`refuse` unsaved policy); an unknown live login shows `Save current login (…)…`; disabled info lines show the active account's whole-account session/weekly summary and any per-model/other limits with reset times; footer includes `Add account…`.
-- **Codex menu:** lists saved Codex logins (`OA  OpenAI   48 % · … ✓`, `expired` when renewal failed); clicking switches Codex's `auth.json` directly (`SwitchCodex`), followed by disabled summary and per-model limit lines (or a disabled status line when no saved logins exist).
-- **Google (`Gemini`) menu:** disabled per-model-group limit lines (`Gemini — …`, `Claude/GPT — …`) or a disabled status line (`agy not connected` / error / `no usage yet`), plus a clickable `Connect agy…` item whenever `agy` is installed without a status line.
-- **Ollama menu:** a disabled credit/limit/offline summary line (`OL · Ollama — …`).
-- All non-Claude menus end with the shared footer (`Open panel…`, `Sessions…`, `Statistics…`, `Settings…`, `Quit seatswap`). Menu items update their labels in place when the layout does not change so an open menu is not closed on Windows.
+- Left-clicking the tray strip opens or closes the pop-up panel.
+- Each visible gauge contributes one section in exact configured `trayGauges` left-to-right order, separated by menu separators:
+  - **Claude section:** when multiple gauges are shown, preceded by a disabled `Claude` header (or `Claude — no live account` when empty); clicking a Claude account switches to it (`refuse` unsaved policy); an unknown live login shows `Save current login (…)…`; disabled info lines show the active account's whole-account session/weekly summary and any per-model/other limits with reset times.
+  - **Codex section:** when saved Codex logins exist, preceded by a disabled `Codex` header when multiple gauges are shown, then lists saved Codex logins (`OA  OpenAI   48 % · … ✓`, `expired` when renewal failed) whose clicks switch Codex's `auth.json` directly (`SwitchCodex`), followed by disabled summary and per-model limit lines (or a disabled status line when no saved logins exist).
+  - **Google (`Gemini`) section:** when limits are available, a disabled `GO · Google` header followed by disabled per-model-group limit lines (`Gemini — …`, `Claude/GPT — …`), else a disabled status line (`agy not connected` / error / `no usage yet`), plus a clickable `Connect agy…` item whenever `agy` is installed without a status line.
+  - **Ollama section:** a disabled credit/limit/offline summary line (`OL · Ollama — …`).
+- The menu ends with the shared footer (`Open panel…`, `Add account…` whenever Claude is visible or found on this machine, `Sessions…`, `Statistics…`, `Settings…`, `Quit seatswap`). Menu items update their labels in place when the layout does not change so an open menu is not closed on Windows.
 - "Open panel…" opens the pop-up. "Sessions…", "Statistics…" and "Settings…" open the large window at that area.
 - An optional global shortcut (default Ctrl+Alt+C, configurable) opens the pop-up on every platform.
   - **Linux v1:** the app registers no shortcut itself. The person binds `seatswap panel` to a key in the desktop's keyboard settings; that command asks the running tray app to open its pop-up. It works the same on X11 and Wayland. A built-in shortcut would need Tauri's global-shortcut plugin, which is not in the project yet (and cannot grab keys on Wayland).
@@ -1483,7 +1506,7 @@ They give real click handling and exact placement on those desktops. They're not
 | `trayText` | `percent` | `percent` · `percent+reset` · `off` |
 | `iconLimit` | `binding` | which limit the ring shows: `binding` · `session` · `week` |
 | `iconText` | `letters` | what the disc shows: `letters` (the account's abbreviation) · `percent` (the ring's percent, 100 as `99`), §8.1 |
-| `trayGauges` | all 4 enabled, `provider` colour, in `claude`, `google`, `codex`, `ollama` order | host-local list of `{ provider, enabled, color }` (`provider`: `claude` · `google` · `codex` · `ollama`; `color`: `provider` · `account`). Controls which found providers show toolbar gauges (`seatswap-1` .. `seatswap-4`), their order, and each provider's disc colour independently of the pop-up's `*Card` switches (§8.1). A missing key in an older `accounts.json` loads the default; a present list that omits a provider, repeats one, or names an unknown provider or colour mode is rejected. Settings → General → Look, "Tray gauges" |
+| `trayGauges` | all 4 enabled, `provider` colour, in `claude`, `google`, `codex`, `ollama` order | host-local list of `{ provider, enabled, color }` (`provider`: `claude` · `google` · `codex` · `ollama`; `color`: `provider` · `account`). Controls which found providers show in the connected toolbar gauge strip (`seatswap`), their left-to-right order, and each provider's disc colour independently of the pop-up's `*Card` switches (§8.1). A missing key in an older `accounts.json` loads the default; a present list that omits a provider, repeats one, or names an unknown provider or colour mode is rejected. Settings → General → Look, "Tray gauges" |
 | `pollActive` / `pollInactive` | 120 s / 900 s | |
 | `autoBurn` | off | auto-burn switches by itself, §7.4 |
 | `suggestSwitches` | on | when auto-burn is off, say what it would do, §7.4 |

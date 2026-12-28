@@ -64,6 +64,51 @@ pub fn render(spec: &IconSpec, size_px: u32) -> Vec<u8> {
     rgba
 }
 
+/// Straight (not premultiplied) row-major RGBA horizontal strip of `specs`,
+/// each `size_px` × `size_px` with `gap_px` transparent columns between gauges.
+pub fn render_strip(specs: &[IconSpec], size_px: u32, gap_px: u32) -> (Vec<u8>, u32, u32) {
+    if specs.is_empty() || size_px == 0 {
+        return (Vec::new(), 0, 0);
+    }
+    if specs.len() == 1 {
+        return (render(&specs[0], size_px), size_px, size_px);
+    }
+    let Ok(count) = u32::try_from(specs.len()) else {
+        debug_assert!(false, "too many strip gauges for u32 dimensions");
+        return (Vec::new(), 0, 0);
+    };
+    let Some(width) = count
+        .checked_mul(size_px)
+        .and_then(|gauges_w| (count - 1).checked_mul(gap_px)?.checked_add(gauges_w))
+    else {
+        debug_assert!(false, "strip width overflows u32");
+        return (Vec::new(), 0, 0);
+    };
+    let height = size_px;
+    let Some(byte_len) = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|pixels| pixels.checked_mul(4))
+    else {
+        debug_assert!(false, "strip buffer size overflows usize");
+        return (Vec::new(), 0, 0);
+    };
+    let mut rgba = vec![0u8; byte_len];
+    let row_bytes = (size_px as usize) * 4;
+    let strip_row_bytes = (width as usize) * 4;
+    let stride_px = (size_px as usize) + (gap_px as usize);
+    for (index, spec) in specs.iter().enumerate() {
+        let tile = render(spec, size_px);
+        let x_offset_bytes = index * stride_px * 4;
+        for y in 0..(size_px as usize) {
+            let src_start = y * row_bytes;
+            let dst_start = y * strip_row_bytes + x_offset_bytes;
+            rgba[dst_start..dst_start + row_bytes]
+                .copy_from_slice(&tile[src_start..src_start + row_bytes]);
+        }
+    }
+    (rgba, width, height)
+}
+
 /// The circle geometry shared by every part of the icon.
 struct Geometry {
     size: f32,
@@ -968,6 +1013,58 @@ mod tests {
             unfilled_px[3],
             base_px[3]
         );
+    }
+
+    #[test]
+    fn render_strip_places_gauges_left_to_right_with_transparent_gaps() {
+        let size = 44;
+        let gap = 6;
+        let red = [0xd9, 0x77, 0x57];
+        let blue = [0x25, 0x63, 0xeb];
+        let dark = [0x11, 0x13, 0x18];
+
+        // 0 gauges or 0 size -> empty.
+        assert_eq!(render_strip(&[], size, gap), (Vec::new(), 0, 0));
+        let single = spec("", red, Some((40.0, [0x22, 0xc5, 0x5e])));
+        assert_eq!(
+            render_strip(std::slice::from_ref(&single), 0, gap),
+            (Vec::new(), 0, 0)
+        );
+
+        // 1 gauge -> 44×44 identical to `render`.
+        let (one_rgba, one_w, one_h) = render_strip(std::slice::from_ref(&single), size, gap);
+        assert_eq!((one_w, one_h), (size, size));
+        assert_eq!(one_rgba, render(&single, size));
+
+        // 3 gauges with gap = 6 -> 144×44.
+        let specs = [
+            spec("", red, Some((30.0, [0x22, 0xc5, 0x5e]))),
+            spec("", blue, Some((60.0, [0xf5, 0x9e, 0x0b]))),
+            spec("", dark, Some((90.0, [0xef, 0x44, 0x44]))),
+        ];
+        let (strip, width, height) = render_strip(&specs, size, gap);
+        assert_eq!((width, height), (144, 44));
+        assert_eq!(strip.len(), (width * height * 4) as usize);
+
+        // Center pixels at x = 22, 72, 122 match each gauge's disc colour.
+        for (center_x, color) in [(22_u32, red), (72, blue), (122, dark)] {
+            assert_close(
+                pixel(&strip, width, center_x, 22),
+                [color[0], color[1], color[2], 255],
+                1,
+            );
+        }
+
+        // Gap columns x = 44..50 and x = 94..100 are completely transparent.
+        for y in 0..height {
+            for x in (44..50).chain(94..100) {
+                assert_eq!(
+                    pixel(&strip, width, x, y),
+                    [0, 0, 0, 0],
+                    "gap pixel ({x},{y}) must be transparent"
+                );
+            }
+        }
     }
 
     #[test]
