@@ -995,15 +995,19 @@ then. A price edit writes `priceChanged` for the subscription's account referenc
 are shared between hosts like an account's.
 
 A provider is polled while its card is on **or** when it is found by itself, even with the card off
-(R6). Codex is found when `<codex folder>/auth.json` exists. Ollama is found when the `ollama`
-program is in a folder of `PATH` (`ollama.exe` on Windows) or when this host's `accounts.json` holds
-an Ollama subscription; an Ollama subscription that only another host stores does not bring Ollama
-in. `PATH` is read once at startup, and that one value decides every poll of the run. A found
-provider is polled like a switched-on one: its first reading creates or updates its subscription as
-above, its `priceChanged` and `planChanged` travel, and a found Codex login is saved into seatswap's
-store and may write a `providerSwitch`. With the card off there is no card to show an error, so a
-found provider's error is printed once on standard error, never notified. A provider that is
-neither on nor found is never read and no request is sent.
+(R6). Codex is found when `<codex folder>/auth.json` exists or this host stores a Codex
+subscription. Ollama is found when the `ollama` program is in a folder of `PATH` (`ollama.exe` on
+Windows) or when this host's `accounts.json` holds an Ollama subscription; an Ollama subscription
+that only another host stores does not bring Ollama in. Google is found when `google.json` exists or
+`agy` is installed (`~/.gemini/antigravity-cli` exists). `PATH` is read once at startup, and that
+one value decides every poll of the run. A found provider is polled like a switched-on one: its
+first reading creates or updates its subscription as above, its `priceChanged` and `planChanged`
+travel, and a found Codex login is saved into seatswap's store and may write a `providerSwitch`.
+With the card off there is no card to show an error, so a found provider's error is printed once on
+standard error, never notified. A provider that is neither on nor found is never read and no request
+is sent. Each found provider can also display its own toolbar gauge independently of its pop-up card
+switch (§8, §10), and saved Codex logins stay populated for the Codex toolbar gauge's right-click
+menu whenever Codex is found and enabled in `trayGauges`, even while `codexCard` is off.
 
 **The cards.** Two more usage sources are shown as cards under the account cards in the pop-up,
 under a thin heading "Other providers". Each card has its own switch and is off by default; while
@@ -1275,13 +1279,16 @@ because the export has no sample rows. An import copies a host folder as it is, 
 included. A history folder that could not be opened at start is already the snapshot's error and was
 notified there; the provider thread records nothing and reports nothing a second time.
 
-**Settings.** The five settings are in the settings table (§10) and in Settings → Providers:
-`codexCard` and `ollamaCard` default off, `googleCard` on (its card needs an account first), `codexHome` is empty unless set, and `ollamaUrl` defaults to
-`http://127.0.0.1:11434`. `codexHome` must be an absolute folder when set. `ollamaUrl` must start with
-`http://` or `https://` and name a host: a DNS name (dot-separated labels of letters, digits and inner
-hyphens), an IPv4 address or a bracketed IPv6 address. A whitespace or control character, user info
-(`user:pass@`, refused without quoting the URL), a query string, a fragment and an empty path segment
-are refused, while a port, a path, an IPv6 host and one trailing `/` are accepted.
+**Settings.** The five provider settings are in the settings table (§10) and in Settings →
+Providers: `codexCard` and `ollamaCard` default off, `googleCard` on (its card needs an account
+first), `codexHome` is empty unless set, and `ollamaUrl` defaults to `http://127.0.0.1:11434`. The
+three `*Card` switches only control cards in the pop-up; toolbar gauges are configured separately
+through `trayGauges` in Settings → General → Look (§8, §10). `codexHome` must be an absolute folder
+when set. `ollamaUrl` must start with `http://` or `https://` and name a host: a DNS name
+(dot-separated labels of letters, digits and inner hyphens), an IPv4 address or a bracketed IPv6
+address. A whitespace or control character, user info (`user:pass@`, refused without quoting the
+URL), a query string, a fragment and an empty path segment are refused, while a port, a path, an
+IPv6 host and one trailing `/` are accepted.
 
 **What is not done.** No sign-in or sign-out (of OpenAI or Ollama), no request that generates text,
 no keyring read (a Codex login kept in the keyring is only named on the card), and no session rows
@@ -1293,26 +1300,76 @@ for closed Codex sessions. Auto-burn stays Anthropic-only.
 
 ### 8.1 What it shows
 
+seatswap shows up to **four square toolbar gauges** (`seatswap-1` .. `seatswap-4`, deterministic
+StatusNotifierItem / tray IDs in the user's configured `trayGauges` order), one for each provider
+that is both **enabled** in `trayGauges` and **found** on this machine: **Claude**, **Gemini**
+(Google / `agy`), **Codex** (OpenAI), and **Ollama**. A provider's toolbar gauge is independent of
+its pop-up `*Card` toggle: turning a pop-up card off hides only the card, not the toolbar gauge.
+Claude is found when Claude Code's config folder exists or seatswap knows a Claude account or live
+login. When `accounts.json` cannot be read or an app-wide error leaves no configured gauge visible,
+one fallback Claude gauge (`seatswap-1`) stays shown so the error remains reachable from the tray.
+
 ```
  22 px icon (Linux panel)     what each part is
 
-    ╭──────╮                   ring   = binding limit of the active account, clockwise
-   ╱  ▓▓▓▓ ╲                            from 12 o'clock, coloured per §7.3
-  │   AC    │                  letters = the active account's abbreviation, white or black,
-   ╲       ╱                             whichever contrasts best with the account colour
-    ╰──────╯                   disc   = account colour
+    ╭──────╮                   ring   = provider's chosen limit, clockwise from 12 o'clock,
+   ╱  ▓▓▓▓ ╲                            coloured per §7.3
+  │   AC    │                  letters = active account/subscription abbr (or ring %, iconText),
+   ╲       ╱                             white or dark (#0f1115), whichever contrasts best
+    ╰──────╯                   disc   = provider brand colour or account colour (per provider)
                                (lock badge bottom right at 100 %, grey ring while unknown)
 ```
 
-- **Split ring when the 5h session exceeds the week.** When `iconLimit` is `binding`, both whole-account limits exist, and the 5h session percent is higher than the weekly percent, the ring splits into two clockwise segments from 12 o'clock: `0 → week %` in the week's load colour (§7.3) and `week % → 5h %` in the 5h limit's load colour (or a lighter tint of its band — `#86efac` for fine, `#fde047` for close, `#fca5a5` for critical/locked — whenever both limits share the same load colour or the weekly arc is below 2 %), separated by a crisp dark radial cut (`#0f1115`, plus a matching cut at 12 o'clock when the 5h segment reaches 100 %). When the week binds or equals the 5h session, or when `iconLimit` is `session` or `week`, the ring stays a single arc.
-- **Letters or percent.** The setting `iconText` puts the ring's percent in the disc instead of the letters: the whole percent of the limit `iconLimit` names, `0` to `99`, with 100 % (or more) shown as `99` so the disc never holds three digits; the closed ring and the lock badge show a full limit. While that limit has no reading yet, the disc keeps the letters beside the grey ring.
+- **Disc colour (per provider, `trayGauges[].color`).** Each provider chooses independently in
+  `Settings → General → Look → Tray gauges` between:
+  - `provider` *(default)*: fixed brand disc colour — **Claude** `#d97757` (terracotta), **Gemini**
+    `#2563eb` (royal blue), **Codex** `#111318` (charcoal-black), **Ollama** `#f8fafc` (crisp
+    white).
+  - `account`: the active account or subscription colour from `accounts.json` (or grey `#555b66`
+    when no account/subscription colour exists yet).
+- **Ring rules per provider:**
+  - **Claude & Codex:** whole-account 5h `session` and `weekly_all` limits under `iconLimit`
+    (`binding`, `session`, or `week`), with the split ring below when `iconLimit` is `binding` and
+    5h session exceeds weekly.
+  - **Google (`Gemini`):** the `Gemini` model group's `session` (`model == "Gemini"`) and
+    `weekly_scoped` (`model == "Gemini"`) limits under `iconLimit`, with the same split ring when
+    `iconLimit` is `binding` and Gemini 5h exceeds Gemini week.
+  - **Ollama:** `monthly_credits` single arc on the monthly-credit plan (or whole-account `session`
+    / `weekly_all` on the legacy plan). When the local Ollama server is not running (`not_running`),
+    the icon draws no ring (`ring: None`) and shows the letters beside the chosen disc colour.
+- **Split ring when the 5h session exceeds the week.** When `iconLimit` is `binding`, both limits
+  exist (whole-account on Claude/Codex, `Gemini` pool on Google), and the 5h session percent is
+  higher than the weekly percent, the ring splits into two clockwise segments from 12 o'clock:
+  `0 → week %` in the week's load colour (§7.3) and `week % → 5h %` in the 5h limit's load colour
+  (or a lighter tint of its band — `#86efac` for fine, `#fde047` for close, `#fca5a5` for
+  critical/locked — whenever both limits share the same load colour or the weekly arc is below 2 %),
+  separated by a crisp dark radial cut (`#0f1115`, plus a matching cut at 12 o'clock when the 5h
+  segment reaches 100 %). When the week binds or equals the 5h session, or when `iconLimit` is
+  `session` or `week`, the ring stays a single arc.
+- **Letters or percent.** The setting `iconText` puts the ring's percent in the disc instead of the
+  letters: the whole percent of the limit `iconLimit` names (or `monthly_credits` on Ollama's new
+  plan), `0` to `99`, with 100 % (or more) shown as `99` so the disc never holds three digits; the
+  closed ring and the lock badge show a full limit. While that limit has no reading yet (or Ollama
+  is not running), the disc keeps the letters beside the grey/empty ring.
 
 - The icon is drawn at run time with `tiny-skia` and a bundled font, at each size the platform asks for (16, 20, 22, 24 and 32 px, and @2x/@3x). It is redrawn when the usage or the account changes. On Cinnamon a new icon every 0.5 s showed at once, at 1–2 ms per update *(tested)*.
 - **Text next to the icon, where the platform shows it:**
   - macOS: the menu bar title.
   - Linux: the AppIndicator label. **Cinnamon does not show it** *(tested, Cinnamon 6.6.9)*: the app publishes the label, but Cinnamon's tray bridge (`xapp-sn-watcher`) hands an empty one to the panel. There the ring carries the number, and the tooltip once the app publishes one (below).
-  - The text reads `97%`. A setting `trayText` offers `percent`, `percent+reset` (`97% · 1h 12min`) or `off`.
-- Tooltip: "AC · Acme — session 97 % (resets 14:40) · week 48 %".
+  - The text reads `97%`. A setting `trayText` offers `percent`, `percent+reset` (`97% · 1h 12min`) or `off`. Each provider's gauge formats its own binding limit (Gemini's binding limit on Google; `monthly_credits` or binding limit on Ollama, empty when not running).
+- **Multi-line hover tooltips (per provider):**
+  - **Claude & Codex:** line 1 carries the whole-account 5h session and weekly limits with their
+    reset times (`AC · Acme — session 97 % (resets 14:40) · week 48 % (resets Mon 02:00)`), followed
+    by one line per scoped/per-model/other limit with its reset time (e.g.
+    `Fable week 32 % (resets Fri 10:00)`).
+  - **Google (`Gemini`):** header `GO · Google` followed by one line per model group
+    (`Gemini — 5h … (resets …) · week … (resets …)` and
+    `Claude/GPT — 5h … (resets …) · week … (resets …)`), or `GO · Google — agy not connected` /
+    error / `no usage yet`.
+  - **Ollama:** single-line summary (`OL · Ollama — month 29 % ($212.40 of $300 left · resets 3 Dec)`,
+    legacy `session … · week …`, `local server not running`, error, or `no usage yet`).
+  - On Windows, tooltips are cut to 127 UTF-16 units with a trailing `…` without splitting a
+    character.
 - **High-contrast / monochrome option:** macOS "template" style, or a plain white icon for dark panels. The ring stays, the letters become cut-outs.
 
 ### 8.2 Abbreviations
@@ -1330,21 +1387,29 @@ for closed Codex sessions. Auto-burn stays Anthropic-only.
 | macOS | opens the pop-up | menu |
 | Linux (StatusNotifierItem, via tray-icon's `ksni` backend) | opens the pop-up (`ItemIsMenu` is false, so the host calls `Activate`); confirmed on Cinnamon | menu |
 
-**Linux menu:**
+**Right-click menus (per provider gauge):**
 ```
-  ● AC  Acme                97 % · 5h   ✓
-  ● P   Private             12 % · 5h
-  ───────────────────────────────────────
-  Open panel…                       ⌃⌥C
-  Add account…
-  Sessions…
-  Statistics…
-  Settings…
-  Quit seatswap
+  Claude gauge:                              Codex gauge:
+    AC  Acme         97 % · 1h 12min ✓         OA  OpenAI   48 % · Mon 02:00 ✓
+    P   Private      12 % · 2h 05min           O2  OpenAI   12 % · Thu 08:00
+    (disabled) session 97 % (resets …) · …     (disabled) session 12 % (…) · week 48 % (…)
+    (disabled) Fable week 32 % (resets …)      (disabled) gpt-6-astra 24h limit 10 % (…)
+    ───────────────────────────────────        ───────────────────────────────────────────
+    Open panel…                                Open panel…
+    Add account…                               Sessions…
+    Sessions…                                  Statistics…
+    Statistics…                                Settings…
+    Settings…                                  ───────────────────────────────────────────
+    ───────────────────────────────────        Quit seatswap
+    Quit seatswap
 ```
 
-- Clicking an account switches to it.
-- The usage text in the menu updates live.
+- Left-clicking any provider gauge opens or closes the pop-up panel.
+- **Claude menu:** clicking a Claude account switches to it (`refuse` unsaved policy); an unknown live login shows `Save current login (…)…`; disabled info lines show the active account's whole-account session/weekly summary and any per-model/other limits with reset times; footer includes `Add account…`.
+- **Codex menu:** lists saved Codex logins (`OA  OpenAI   48 % · … ✓`, `expired` when renewal failed); clicking switches Codex's `auth.json` directly (`SwitchCodex`), followed by disabled summary and per-model limit lines (or a disabled status line when no saved logins exist).
+- **Google (`Gemini`) menu:** disabled per-model-group limit lines (`Gemini — …`, `Claude/GPT — …`) or a disabled status line (`agy not connected` / error / `no usage yet`), plus a clickable `Connect agy…` item whenever `agy` is installed without a status line.
+- **Ollama menu:** a disabled credit/limit/offline summary line (`OL · Ollama — …`).
+- All non-Claude menus end with the shared footer (`Open panel…`, `Sessions…`, `Statistics…`, `Settings…`, `Quit seatswap`). Menu items update their labels in place when the layout does not change so an open menu is not closed on Windows.
 - "Open panel…" opens the pop-up. "Sessions…", "Statistics…" and "Settings…" open the large window at that area.
 - An optional global shortcut (default Ctrl+Alt+C, configurable) opens the pop-up on every platform.
   - **Linux v1:** the app registers no shortcut itself. The person binds `seatswap panel` to a key in the desktop's keyboard settings; that command asks the running tray app to open its pop-up. It works the same on X11 and Wayland. A built-in shortcut would need Tauri's global-shortcut plugin, which is not in the project yet (and cannot grab keys on Wayland).
@@ -1387,8 +1452,9 @@ write failure is named on standard error and never stops the start. Nothing is w
 
 ### 9.2 Placing the pop-up
 
-- **Windows and macOS:** anchored to the icon, using the tray rectangle that Tauri reports.
-- **Linux X11:** at the mouse position, kept inside the monitor that has the mouse, and flipped to sit above or below depending on whether the panel is at the top or bottom.
+- **Work-area anchoring (all non-Wayland platforms):** when the pop-up opens, seatswap selects the monitor containing the pointer using the full monitor rectangle (because a tray click lies inside the desktop toolbar outside the usable work area) and records both the full monitor and `monitor.work_area()` in the opening's anchor. When no pointer position is available (for example `seatswap panel` from a keyboard shortcut), seatswap derives a synthetic anchor on the toolbar edge whenever `work_area` has a bottom or top strut, or else at the monitor centre. Horizontally the panel centres on the pointer; vertically it sits above the pointer in the lower half of the monitor and below it in the upper half, clamped on all four edges to `work_area`. Because a bottom-toolbar click sits at or below `work_area.bottom`, `y + height` stays locked to `work_area.bottom` whenever the panel's height grows or shrinks (for example after dismissing a switch warning banner).
+- **Linux X11:** on GTK3/X11, `apply_panel_geometry` sets window gravity to `SouthWest` for lower-half anchors (`NorthWest` for upper-half) and issues `gdk::Window::move_resize` so X11 receives a single atomic `ConfigureWindow(X | Y | Width | Height)` request. This prevents the window manager (such as Cinnamon's Muffin) from clamping a downward move against the pre-shrink height and leaving the panel floating above the toolbar.
+- **Windows and macOS:** anchored to the pointer/monitor `work_area` as above; when shrinking, size is applied before moving down, and when growing, the window moves up before resizing so the bottom edge never dips into the taskbar.
 - **Linux Wayland:** windows can't place themselves, so the compositor decides. The pop-up is a centred, borderless card, like a launcher. It closes on Esc or when it loses focus.
 
 ### 9.3 Optional native front ends (later)
@@ -1417,6 +1483,7 @@ They give real click handling and exact placement on those desktops. They're not
 | `trayText` | `percent` | `percent` · `percent+reset` · `off` |
 | `iconLimit` | `binding` | which limit the ring shows: `binding` · `session` · `week` |
 | `iconText` | `letters` | what the disc shows: `letters` (the account's abbreviation) · `percent` (the ring's percent, 100 as `99`), §8.1 |
+| `trayGauges` | all 4 enabled, `provider` colour, in `claude`, `google`, `codex`, `ollama` order | host-local list of `{ provider, enabled, color }` (`provider`: `claude` · `google` · `codex` · `ollama`; `color`: `provider` · `account`). Controls which found providers show toolbar gauges (`seatswap-1` .. `seatswap-4`), their order, and each provider's disc colour independently of the pop-up's `*Card` switches (§8.1). A missing key in an older `accounts.json` loads the default; a present list that omits a provider, repeats one, or names an unknown provider or colour mode is rejected. Settings → General → Look, "Tray gauges" |
 | `pollActive` / `pollInactive` | 120 s / 900 s | |
 | `autoBurn` | off | auto-burn switches by itself, §7.4 |
 | `suggestSwitches` | on | when auto-burn is off, say what it would do, §7.4 |

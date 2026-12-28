@@ -343,9 +343,22 @@ pub enum TrayText { Percent, PercentReset, Off }
 pub enum IconLimit { Binding, Session, Week }
 pub enum IconText { Letters, Percent }  // what the icon's disc shows, spec §8.1
 pub enum Theme { System, Light, Dark }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TrayProvider { Claude, Google, Codex, Ollama } // ALL, brand_color()
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TrayColorMode { Provider, Account }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrayGaugeConfig { pub provider: TrayProvider, pub enabled: bool, pub color: TrayColorMode }
+pub fn default_tray_gauges() -> Vec<TrayGaugeConfig>; // TrayProvider::ALL, enabled: true, color: Provider
+pub fn validate_tray_gauges(gauges: &[TrayGaugeConfig]) -> Result<(), StoreError>;
+// Host-local field on Settings (not in SHARED_SETTINGS):
+//   #[serde(default = "default_tray_gauges")] pub tray_gauges: Vec<TrayGaugeConfig>
 impl Settings { pub fn validate(&self) -> Result<(), StoreError>; } // percents 1..=100, polls >= 30 s,
 // an absolute claudeConfigDir, an absolute historyDir, a hostName that passes paths::host_name,
-// and validate_statusline (below)
+// validate_statusline (below), and validate_tray_gauges (all 4 providers present once each)
 
 pub struct AccountsFile { pub version: u32, pub accounts: Vec<Account>,
     #[serde(default)] pub provider_subscriptions: Vec<ProviderSubscription>,
@@ -1356,7 +1369,8 @@ pub struct Snapshot {
     pub error: Option<String>,            // last engine-wide error (store/cache unreadable)
     pub sessions: Option<SessionsSummary>, // None = readSessions off
     pub providers: Vec<ProviderView>,    // switched-on cards, filled by the provider thread
-    pub codex_logins: Vec<CodexLoginView>, // saved Codex logins, live first; empty while the card is off
+    pub codex_logins: Vec<CodexLoginView>, // saved Codex logins, live first; populated when Codex card is on or Codex tray gauge is enabled & found
+    pub tray_providers: Vec<TrayProviderView>, // non-Claude tray provider state (Google, Codex, Ollama), regardless of *Card toggles
     pub settings: Option<Settings>,      // None when accounts.json cannot be read: the panel disables Save
 }
 ```
@@ -1366,10 +1380,9 @@ pub struct Snapshot {
 Event `navigate` (payload `"main"|"add"`) when the panel is shown for a menu item. The pop-up has no
 settings view; its gear, `,` and the CLI's `panel settings` open the large window at Settings.
 
-**Tray** (`tray.rs`, redrawn on every snapshot): icon from `icon::render` at 22 px ×2 (44 px image) for the active account — ring = `settings.iconLimit` limit (binding/session/week) with its `LoadLevel` colour; when `iconLimit` is `binding` and the 5h session exceeds `weekly_all`, `ring` holds the week (`0 → week %`) and `ring_extension` holds the 5h session (`week % → 5h %`) in the 5h limit's load colour when their load colours differ and `week >= 2 %`, or in the lighter tint of its band (`#86efac` / `#fde047` / `#fca5a5`) when both share the same load colour or `week < 2 %`; disc text = the abbreviation or, with `iconText` `percent`, that limit's whole percent with 100 as `99` (`IconSpec.text`; the letters while it has no reading), `locked` at ≥ 100 %, grey ring while the usage is unknown, a grey "?" disc when no account is live; tooltip as §8.1; tray label (`set_title`) per `trayText`. Linux backend: tray-icon's `ksni` (StatusNotifierItem over D-Bus), switched on in `crates/app/Cargo.toml` next to Tauri's libappindicator, because libappindicator reports no clicks and drops the tooltip; with ksni the item has `ItemIsMenu = false`, a left click arrives as `TrayIconEvent::Click(Left)` (opens the panel), a right click shows the menu, and the tooltip is published (checked on the session bus, 2026-11-10). Without a StatusNotifierWatcher on the bus (plain GNOME without the AppIndicator extension, or a desktop panel that starts after seatswap at login) tray-icon cannot create the item and has no option to wait; `tray::start` then keeps the app running without an icon, says so on stderr at once and in a notification only if no tray has appeared after 30 s (`TRAY_GRACE`: at login Cinnamon starts its tray in the same second as seatswap, so the first try often comes too early) (`seatswap panel` still opens the pop-up), and creates the icon when the name `org.kde.StatusNotifierWatcher` appears (`gio::bus_watch_name`, GTK's own gio). Once the item exists, ksni registers it again whenever the watcher restarts. Menu as §8.3: one item per account (`AC  Acme   97 % · 1h 12min` + "✓" for the live one, "logged out" when so), clicking switches with `refuse`; then "Save current login (…)…" when live is unknown; "Open panel…", "Add account…", "Sessions…",
-"Statistics…", "Settings…", "Quit seatswap". Number formatting is shared with the CLI (one module, `crates/app/src/format.rs`); durations are `seatswap_core::duration`, and `format::login_ends_text(days_left)` is the one "login ends" phrase for the CLI and notifications.
+**Tray** (`tray.rs`, synced on every snapshot via `TraySlots` in `GuiState.tray`): manages `0..=4` `TraySlot` entries with deterministic IDs `"seatswap-1"` .. `"seatswap-4"` (`SLOT_IDS`) for providers that are both `enabled` in `settings.tray_gauges` and `found` (`desired_gauges`; keeps 1 fallback Claude slot `"seatswap-1"` when settings cannot be read or `snapshot.error.is_some()` leaves no gauge visible). Existing slots update in place (`update_slot`), tail slots are created on growth (`build_slot`) and removed on shrink (`app.remove_tray_by_id`). Each slot's icon comes from `provider_icon_spec` → `icon::render` at 44 px: disc colour is `provider.brand_color()` under `TrayColorMode::Provider` (`#d97757` Claude, `#2563eb` Google, `#111318` Codex, `#f8fafc` Ollama) or the active account/subscription colour (else grey `#555b66`) under `TrayColorMode::Account`; Claude and Codex use whole-account `session` / `weekly_all` with the Option C split ring when `iconLimit == Binding` and `session > week`; Google uses the `Gemini` model-group `session` / `weekly_scoped` with the same split ring; Ollama uses `monthly_credits` (or legacy `session` / `weekly_all`) and omits the ring when `not_running`. Disc text follows `iconText` (`letters` vs `percent`, 100 as `99`), `locked` at ≥ 100 %. Tray title (`provider_tray_text`), multi-line hover tooltip (`provider_tooltip` → `format::account_tray_tooltip` / `google_tray_tooltip` / `ollama_tray_tooltip`, cut to 127 UTF-16 units on Windows), and per-provider right-click menus (`provider_menu_entries` with `MenuEntry::{Item, Info, Separator}`) all update per slot (`apply_menu` mutates labels in place when layout is unchanged). Clicking a Claude account switches via `request_switch`; clicking a Codex login (`codex:<acc>`) switches via `request_switch_codex` (`ActionCommand::SwitchCodex`); clicking `Connect agy…` (`connect-agy`) runs `request_connect_agy` (`ActionCommand::ConnectAgy`). Linux backend: tray-icon's `ksni` (StatusNotifierItem over D-Bus) with `ItemIsMenu = false` and `gio::bus_watch_name` for `org.kde.StatusNotifierWatcher` (`TRAY_GRACE` = 30 s, guarded by `TraySlots.watching_for_tray`). Number formatting is shared with the CLI (`crates/app/src/format.rs`); durations are `seatswap_core::duration`, and `format::login_ends_text(days_left)` is the one "login ends" phrase for the CLI and notifications.
 
-**Panel** (`panel.rs`): one window label `panel`, created on first open (`index.html#<view>`), kept and hidden afterwards. 380 px wide, height from `fit_panel`, no decorations, always on top, skip taskbar. Placement §9.2: X11 at the mouse, inside the monitor that holds it, above the mouse when the mouse is in the lower half, else below; Wayland (`XDG_SESSION_TYPE=wayland`) centred. `show` takes an `Anchor { cursor, monitor, scale }` once per opening and keeps it with the last requested logical height in `GuiState.panel: Mutex<Placement>`; `fit_panel` resizes and re-places from that anchor (`anchored_position(anchor, height, wayland)` → `place_panel`), so the panel keeps its bottom edge above the mouse, its top edge below it, and stays inside the monitor. Never read the window's position or size back to place it: on X11 they report the old values until the window system has applied a change (the headless run of 2026-11-10 drifted the panel to y = 836 and y = −386 that way). The window is built `resizable(true)`: GTK ignores `set_size` on a non-resizable window. Closes on Esc and the header's × (panel.js → `hide_panel`), on focus loss, and on a left click on the tray icon while open (`panel::toggle`, decision in the pure `tray_click(visible, focus_hidden_ago)`; a click within `REOPEN_GUARD` = 400 ms after a focus-loss hide is the click that caused it and does not reopen). Focus loss hides only if the panel is still unfocused `FOCUS_RECHECK` = 150 ms later and no pop-up of the process holds a GTK grab (`own_popup_open` → `gtk::grab_get_current`): WebKitGTK shows a `<select>` list as its own window with a grab, so the panel is unfocused for as long as the list is open; the list closes on the next click outside and hands the focus back. Focus on X11 (`take_focus`, `focus_x11`): `present_with_time` + `gdk_window.focus` with the X server's current time (`gdkx11::x11_get_server_time`) — Cinnamon's window manager refuses `set_focus`, which asks without a timestamp; and on every map the request is repeated up to `FOCUS_RETRIES` = 5 times, `FOCUS_RETRY_GAP` = 80 ms apart, until the window is active, because a freshly mapped window is not yet managed and the first request is ignored (both seen on Cinnamon 2026-11-10). Built hidden at startup (`panel::preload` in `setup`) so the page has loaded and measured itself before the first opening. While the panel is hidden (`document.hidden`), `panel.js` only keeps the newest snapshot and does not draw it, and the one-second age timer is still: WebKit runs no animation frame in a hidden page, so each drawing waited in memory for its ring and card animations until the next opening (1.4.2, gigabytes a day). Every opening draws through `navigate` → `setView`; a snapshot that came while the page was still hidden is drawn on `visibilitychange`. A hidden panel does not appear when `show` is called: `show` stores the anchor, sets `PanelState.pending_show` and sends `navigate`; the page answers every navigation with `fit_panel` (setView), and that call sizes, places and only then shows it (`reveal`: move, then `show`), so the window manager maps it once, at its final size and place. If no height arrives within `SHOW_DEADLINE` = 300 ms it appears anyway with a log line. On Linux, nothing may map the window before the move is applied (`present_with_time` maps through GTK at once, and the panel flashed at its old place); focus is asked from the map handler instead. `.panel` has `flex-shrink: 0`: before the first showing the viewport has no width and a shrinking panel measured 2698 px tall. Opening it sends `Poll(PanelOpened)`.
+**Panel** (`panel.rs`): one window label `panel`, created on first open (`index.html#<view>`), kept and hidden afterwards. 380 px wide, height from `fit_panel`, no decorations, always on top, skip taskbar. Placement §9.2: `show` captures `Anchor { cursor, monitor, work_area, scale }` once per opening (selecting the monitor by its full `Rect`, reading `monitor.work_area()`, and deriving a toolbar-side `default_cursor` when `cursor_position()` is unavailable) and keeps it with the last requested logical height in `GuiState.panel: Mutex<PanelState>`. Every resize places the panel from that anchor via `anchored_position` → `place_panel_in_work_area(cursor, monitor, work_area, panel, wayland)`: upper vs lower half is judged from `monitor`, all four edges are clamped to `work_area`, and a bottom-toolbar click stays locked to `work_area.bottom` across shrinks and grows. `apply_panel_geometry` applies size and position together: on Linux (`#[cfg(target_os = "linux")]`) it sets `gdk::Gravity::SouthWest` for lower-half anchors (`NorthWest` for upper-half), calls `gtk_window.resize` + `move_`, and on X11 calls `gdk::Window::move_resize` for a single atomic `ConfigureWindow` so Muffin never clamps a downward move against the pre-shrink height; on non-Linux it shrinks before moving down and moves up before growing. Never read the window's position or size back to place it: on X11 they report the old values until the window system has applied a change (the headless run of 2026-11-10 drifted the panel to y = 836 and y = −386 that way). The window is built `resizable(true)`: GTK ignores `set_size` on a non-resizable window. Closes on Esc and the header's × (panel.js → `hide_panel`), on focus loss, and on a left click on any tray gauge while open (`panel::toggle`, decision in the pure `tray_click(visible, focus_hidden_ago)`; a click within `REOPEN_GUARD` = 400 ms after a focus-loss hide is the click that caused it and does not reopen). Focus loss hides only if the panel is still unfocused `FOCUS_RECHECK` = 150 ms later and no pop-up of the process holds a GTK grab (`own_popup_open` → `gtk::grab_get_current`): WebKitGTK shows a `<select>` list as its own window with a grab, so the panel is unfocused for as long as the list is open; the list closes on the next click outside and hands the focus back. Focus on X11 (`take_focus`, `focus_x11`): `present_with_time` + `gdk_window.focus` with the X server's current time (`gdkx11::x11_get_server_time`) — Cinnamon's window manager refuses `set_focus`, which asks without a timestamp; and on every map the request is repeated up to `FOCUS_RETRIES` = 5 times, `FOCUS_RETRY_GAP` = 80 ms apart, until the window is active, because a freshly mapped window is not yet managed and the first request is ignored (both seen on Cinnamon 2026-11-10). Built hidden at startup (`panel::preload` in `setup`) so the page has loaded and measured itself before the first opening. While the panel is hidden (`document.hidden`), `panel.js` only keeps the newest snapshot and does not draw it, and the one-second age timer is still: WebKit runs no animation frame in a hidden page, so each drawing waited in memory for its ring and card animations until the next opening (1.4.2, gigabytes a day). Every opening draws through `navigate` → `setView`; a snapshot that came while the page was still hidden is drawn on `visibilitychange`. A hidden panel does not appear when `show` is called: `show` stores the anchor, sets `PanelState.pending_show` and sends `navigate`; the page answers every navigation with `fit_panel` (setView), and that call sizes, places and only then shows it (`reveal`: `apply_panel_geometry`, then `show_window`), so the window manager maps it once, at its final size and place. If no height arrives within `SHOW_DEADLINE` = 300 ms it appears anyway with a log line. On Linux, nothing may map the window before the move is applied (`present_with_time` maps through GTK at once, and the panel flashed at its old place); focus is asked from the map handler instead. `.panel` has `flex-shrink: 0`: before the first showing the viewport has no width and a shrinking panel measured 2698 px tall. Opening it sends `Poll(PanelOpened)`.
 
 **Notifications** (`notify.rs`, notify-rust): every notification is built from `base()` (summary "seatswap"; on Windows `.app_id("dev.seatswap.app")`), the only caller of `Notification::new()`. It shows the picture at `<data folder>/notification-icon.png` (`AppPaths::notification_icon`), written from the embedded icon when the file is missing or holds different bytes; a failed write is a warning on stderr and the notification still goes out. On Windows `register_app_id()` writes the display name "seatswap" under `HKCU\Software\Classes\AppUserModelId\dev.seatswap.app` once at startup, before the single-instance listener; a failure is a startup error `notification name: …`. After a switch when `notifyOnSwitch` ("Switched to P — Private"); auto-burn's suggestion (§7.4) once per target and hour, with a "Switch" action (`wait_for_response` on its own thread; click on the body opens the panel); login warnings once per account and level per run; an unknown live login once per identity per run ("New login found: <email>. Save it as an account?" → a click on its button or body opens the add view). What counts as a click is decided in one pure function, `click(response, button)`: the offered button (`NotificationResponse::Action`) or the body (`Default`); a notification that timed out, was dismissed or closed (`Closed`) does nothing. On Linux the body click only arrives when the notification announces the action `default` (`clickable()`); the notification service shows no button for it. Windows reports a body click by itself, so `default` is announced on Linux only.
 
@@ -4819,9 +4832,17 @@ pub(crate) struct CodexLoginView {
     pub remove_note: Option<String> } // codex::LIVE_LOGIN_REMOVE on the live row, else None
 #[derive(Serialize)] #[serde(rename_all = "lowercase")]
 pub(crate) enum CodexLoginState { Ok, Expired, Error }
-/// The cards and the saved logins, handed to the UI in one event.
+/// Non-Claude tray provider state published on every snapshot, independent of `*Card` toggles.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct TrayProviderView {
+    pub provider: TrayProvider, // Google, Codex, or Ollama
+    pub found: bool, pub abbr: String, pub label: String,
+    pub account_color: Option<String>, pub usage: Option<Usage>, pub credits: Option<Credits>,
+    pub not_running: bool, pub can_connect: bool, pub error: Option<String> }
+/// The cards, the saved logins, and the non-Claude tray provider states, handed to the UI in one event.
 pub(crate) struct ProviderLists { pub cards: Vec<ProviderView>,
-    pub codex_logins: Vec<CodexLoginView> }
+    pub codex_logins: Vec<CodexLoginView>, pub tray_providers: Vec<TrayProviderView> }
 
 enum ProvidersCommand { Opened, SettingsSaved, CodexChanged, Stop }
 #[derive(Clone)]
@@ -5425,5 +5446,39 @@ with every sessions pass.
   reads Antigravity stores, folds Antigravity running/busy/waiting into `SessionsSummary` (and
   waiting notifications), saves `agy.json` crash-safely before `recorder.tokens` with rollback, and
   requests missing `Company::Google` model prices via `want_missing_prices`.
+
+---
+
+## Plan 1.10: Multi-provider toolbar gauges and bottom-docked panel
+
+- **`store.rs`:** adds `TrayProvider::{Claude, Google, Codex, Ollama}` (`ALL`, `brand_color()` →
+  `#d97757`, `#2563eb`, `#111318`, `#f8fafc`), `TrayColorMode::{Provider, Account}`,
+  `TrayGaugeConfig { provider, enabled, color }`, `default_tray_gauges()`, `validate_tray_gauges()`,
+  and host-local `Settings.tray_gauges` (not in `SHARED_SETTINGS`; missing key in older files loads
+  default, present invalid/missing/duplicate list fails `Settings::validate` with
+  `StoreError::InvalidSetting`).
+- **`format.rs`:** adds `account_limit_summary`, `extra_limit_lines`, `account_tray_tooltip`,
+  `google_limit_lines`, `google_tray_tooltip`, `ollama_tray_summary`, and `ollama_tray_tooltip` for
+  multi-line hover tooltips and disabled menu summary lines across all four providers.
+- **`gui/providers_rt.rs` & `gui/worker.rs`:** adds `TrayProviderView` on `ProviderLists` and
+  `Snapshot.tray_providers` in `[Google, Codex, Ollama]` order; keeps internal latest readings for
+  found providers even when pop-up `*Card` switches are off; populates `codex_logins` whenever Codex
+  is either card-on or tray-enabled+found; polls enabled+found tray providers on `opened` (> 60 s)
+  and `settings_saved`.
+- **`gui/tray.rs` & `gui/mod.rs`:** replaces the single `Option<TrayIcon>` with `TraySlots`
+  managing `0..=4` `TraySlot` instances (`"seatswap-1"` .. `"seatswap-4"`) via `desired_gauges`,
+  `provider_icon_spec`, `provider_tray_text`, `provider_tooltip`, `provider_menu_entries` (adding
+  `MenuEntry::Info` disabled summary lines, Codex saved-login rows `codex:<acc>`, and Google
+  `connect-agy`), and `gui::request_switch_codex` / `gui::request_connect_agy`.
+- **`gui/panel.rs`:** extends `Anchor` with `work_area: Rect`; adds `place_panel_in_work_area` and
+  `default_cursor` (bottom/top strut fallback when no pointer is reported); adds OS-isolated
+  `apply_panel_geometry` (Linux GTK3/X11 `SouthWest`/`NorthWest` gravity + `gdk::Window::move_resize`
+  atomic `ConfigureWindow`; non-Linux shrink-then-move / move-then-grow).
+- **Settings UI (`crates/app/ui/areas/settings.js`, `window.css`, `fixture.js`, `fixture/settings.js`):**
+  adds `General → Look → Tray gauges` with per-provider enable checkbox, live `<canvas>` gauge
+  preview (`drawTrayGaugeCanvas`, reflecting `iconLimit`, `iconText`, brand vs account disc colour, split ring, and
+  offline state), per-provider `Provider` | `Account` segmented colour toggle, found/hidden status,
+  and `↑` / `↓` + drag-and-drop reordering saving `"trayGauges"` through `save_setting`.
+
 
 

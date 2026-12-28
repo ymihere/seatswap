@@ -6,6 +6,25 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Multi-provider toolbar gauges (`seatswap-1` .. `seatswap-4`):** seatswap now shows up to four
+  toolbar icons — one for each provider enabled in Settings and found on this machine (**Claude**,
+  **Gemini** / `agy`, **Codex**, **Ollama**) — in the user's chosen order, independent of the
+  pop-up's `*Card` switches. Claude, Codex, and Google's `Gemini` pool share the Option C split ring
+  when 5h session exceeds weekly under `iconLimit: "binding"`; Ollama draws its `monthly_credits`
+  arc (or letters with no ring when the local server is not running).
+- **Per-provider disc colour and order in Settings → General → Look:** the new *Tray gauges* control
+  toggles each provider's gauge, reorders slots (`↑` / `↓` or drag-and-drop), shows live gauge
+  previews and found/hidden status, and switches each provider independently between **Provider**
+  brand colour (`#d97757` Claude, `#2563eb` Gemini, `#111318` Codex, `#f8fafc` Ollama) and
+  **Account** colour (`trayGauges`, host-local).
+- **Multi-line hover tooltips and per-provider tray menus:** hover tooltips and disabled menu info
+  lines now carry weekly and per-model reset times on Claude and Codex, per-model-group 5h and
+  weekly resets (`Gemini` and `Claude/GPT`) on Google, and monthly credits / reset date (or
+  `local server not running`) on Ollama. Right-clicking the Codex gauge switches directly between
+  saved Codex logins; right-clicking an unconnected Google gauge offers `Connect agy…`.
+
 ### Changed
 
 - **Split tray ring when the 5h session exceeds the week:** with `iconLimit: "binding"`, when the
@@ -15,6 +34,14 @@ All notable changes to this project are documented here. The format follows
   same load colour or the weekly arc is below 2 %), separated by a dark radial cut (and a matching
   cut at 12 o'clock when 5h reaches 100 %). The disc still shows the 5h percentage under
   `iconText: "percent"` and the lock badge at 100 %.
+
+### Fixed
+
+- **Pop-up panel stays docked to the toolbar edge on resize:** panel placement now anchors against
+  `monitor.work_area()` (falling back to the bottom or top toolbar edge when opened without a
+  pointer) and applies size and position atomically on Linux GTK3/X11 with `SouthWest` / `NorthWest`
+  gravity and `gdk::Window::move_resize` (and shrink-then-move / move-then-grow ordering on other
+  platforms), preventing the panel from floating above a bottom toolbar when its height shrinks.
 
 ## [1.9.3] - 2026-12-26
 
