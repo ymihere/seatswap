@@ -53,6 +53,7 @@ use super::lookup_rt::{self, LookupClient, LookupHandle, MoneyView};
 use super::notify;
 use super::providers_rt::{
     self, CodexLoginView, Provider, ProviderLists, ProviderView, ProvidersClient, ProvidersHandle,
+    TrayProviderView,
 };
 use super::sessions_rt::{self, SessionsHandle};
 use super::ReportedErrors;
@@ -127,8 +128,13 @@ pub(crate) struct Snapshot {
     /// main thread.
     pub providers: Vec<ProviderView>,
     /// The saved Codex logins (R8), live first; the provider thread fills them
-    /// in on the main thread and it is empty while the OpenAI card is off.
+    /// in on the main thread whenever the OpenAI card is on or Codex is enabled
+    /// in `trayGauges` and found.
     pub codex_logins: Vec<CodexLoginView>,
+    /// The non-Claude tray provider views (Google, Codex, Ollama), published
+    /// even when their pop-up cards are off; the provider thread fills them in
+    /// on the main thread.
+    pub tray_providers: Vec<TrayProviderView>,
     /// `None` when accounts.json cannot be read: the panel shows the error and
     /// disables Save instead of offering defaults that would overwrite it.
     pub settings: Option<Settings>,
@@ -265,6 +271,7 @@ impl Snapshot {
             sessions: None,
             providers: Vec::new(),
             codex_logins: Vec::new(),
+            tray_providers: Vec::new(),
             settings,
             claude_config_dir: String::new(),
             claude_not_set_up: false,
@@ -718,6 +725,7 @@ pub(crate) fn build_snapshot(parts: SnapshotParts) -> Snapshot {
         sessions: None,
         providers: Vec::new(),
         codex_logins: Vec::new(),
+        tray_providers: Vec::new(),
         settings,
         claude_config_dir: parts.claude_config_dir,
         claude_not_set_up: false,
@@ -1679,6 +1687,9 @@ impl ActionRuntime {
                 }
                 self.share();
                 let _ = self.engine.send(EngineCommand::Publish);
+                if let Some(providers) = &self.providers {
+                    let _ = providers.settings_saved();
+                }
                 ActionReply::Done
             }
             Err(error) => ActionReply::Failed(error),
@@ -1713,6 +1724,9 @@ impl ActionRuntime {
                     self.reported_errors.report(&error);
                 }
                 let _ = self.engine.send(EngineCommand::Publish);
+                if let Some(providers) = &self.providers {
+                    let _ = providers.settings_saved();
+                }
                 ActionReply::Done
             }
             Err(error) => ActionReply::Failed(error.to_string()),
@@ -1752,6 +1766,9 @@ impl ActionRuntime {
                     self.reported_errors.report(&error);
                 }
                 let _ = self.engine.send(EngineCommand::Publish);
+                if let Some(providers) = &self.providers {
+                    let _ = providers.settings_saved();
+                }
                 ActionReply::Done
             }
             Err(error) => ActionReply::Failed(error.to_string()),
@@ -1772,6 +1789,9 @@ impl ActionRuntime {
                     self.reported_errors.report(&error);
                 }
                 let _ = self.engine.send(EngineCommand::Publish);
+                if let Some(providers) = &self.providers {
+                    let _ = providers.settings_saved();
+                }
                 ActionReply::Done
             }
             Err(error) => ActionReply::Failed(error),
@@ -2581,6 +2601,7 @@ mod tests {
                 "secretsWarning",
                 "sessions",
                 "settings",
+                "trayProviders",
                 "views",
                 "warnings",
             ]

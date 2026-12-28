@@ -7,9 +7,13 @@
 use chrono::Datelike;
 use chrono::{DateTime, FixedOffset, TimeZone, Utc};
 
+#[cfg(feature = "gui")]
+use seatswap_core::api::{Limit, LimitKind};
 use seatswap_core::api::{LoadLevel, Usage};
 use seatswap_core::duration::duration_text;
 use seatswap_core::engine::{AccountView, LoginWarning};
+#[cfg(feature = "gui")]
+use seatswap_core::providers::Credits;
 
 /// A percentage without the `%` sign, rounded to a whole number.
 pub(crate) fn integer_percent(value: f64) -> i64 {
@@ -313,6 +317,252 @@ pub(crate) fn tooltip(view: &AccountView, usage: &Usage, now: DateTime<Utc>) -> 
         return format!("{} · {} — no usage yet", view.abbr, view.label);
     }
     format!("{} · {} — {}", view.abbr, view.label, details.join(" · "))
+}
+
+#[cfg(feature = "gui")]
+fn reset_suffix(limit: &Limit, now: DateTime<Utc>) -> String {
+    match limit.resets_at {
+        Some(resets_at) => format!(
+            " (resets {})",
+            format_reset_clock(resets_at, now, &chrono::Local)
+        ),
+        None => String::new(),
+    }
+}
+
+/// Whole-account session and weekly limit summary, each with its reset time
+/// when known: `session 97 % (resets 14:40) · week 48 % (resets Mon 02:00)`.
+#[cfg(feature = "gui")]
+pub(crate) fn account_limit_summary(usage: &Usage, now: DateTime<Utc>) -> Option<String> {
+    let mut details = Vec::new();
+    if let Some(session) = usage.session() {
+        details.push(format!(
+            "session {} %{}",
+            integer_percent(session.percent),
+            reset_suffix(session, now)
+        ));
+    }
+    if let Some(week) = usage.weekly_all() {
+        details.push(format!(
+            "week {} %{}",
+            integer_percent(week.percent),
+            reset_suffix(week, now)
+        ));
+    }
+    if details.is_empty() {
+        None
+    } else {
+        Some(details.join(" · "))
+    }
+}
+
+/// Per-model and other limit lines (excluding whole-account `Session` and
+/// `WeeklyAll`), each carrying its reset time when known.
+#[cfg(feature = "gui")]
+pub(crate) fn extra_limit_lines(usage: &Usage, now: DateTime<Utc>) -> Vec<String> {
+    let mut lines = Vec::new();
+    for limit in &usage.limits {
+        if limit.model.is_none() && matches!(limit.kind, LimitKind::Session | LimitKind::WeeklyAll)
+        {
+            continue;
+        }
+        let prefix = match (&limit.kind, limit.model.as_deref()) {
+            (LimitKind::WeeklyScoped | LimitKind::WeeklyAll, Some(model)) => {
+                format!("{model} week")
+            }
+            (LimitKind::WeeklyScoped, None) => "week".to_string(),
+            (LimitKind::Session, Some(model)) => format!("{model} 5h"),
+            (LimitKind::Other(name), Some(model)) => format!("{model} {name}"),
+            (LimitKind::Other(name), None) => name.clone(),
+            (LimitKind::Session | LimitKind::WeeklyAll, None) => continue,
+        };
+        lines.push(format!(
+            "{prefix} {} %{}",
+            integer_percent(limit.percent),
+            reset_suffix(limit, now)
+        ));
+    }
+    lines
+}
+
+/// Multi-line tray hover tooltip for Claude or Codex: line 1 carries the whole-
+/// account session and weekly limits with their resets, followed by one line
+/// per scoped/per-model/other limit.
+#[cfg(feature = "gui")]
+pub(crate) fn account_tray_tooltip(
+    abbr: &str,
+    label: &str,
+    usage: &Usage,
+    now: DateTime<Utc>,
+) -> String {
+    let summary = account_limit_summary(usage, now);
+    let extra = extra_limit_lines(usage, now);
+    if summary.is_none() && extra.is_empty() {
+        return format!("{abbr} · {label} — no usage yet");
+    }
+    let mut lines = Vec::with_capacity(1 + extra.len());
+    match summary {
+        Some(summary) => lines.push(format!("{abbr} · {label} — {summary}")),
+        None => lines.push(format!("{abbr} · {label}")),
+    }
+    lines.extend(extra);
+    lines.join("\n")
+}
+
+/// Per-model-group limit summary lines for Google (Antigravity):
+/// `Gemini — 5h 50 % (resets ..) · week 20 % (resets ..)` and
+/// `Claude/GPT — 5h 10 % (resets ..) · week 40 % (resets ..)`.
+#[cfg(feature = "gui")]
+pub(crate) fn google_limit_lines(usage: &Usage, now: DateTime<Utc>) -> Vec<String> {
+    let mut lines = Vec::new();
+    for group in ["Gemini", "Claude/GPT"] {
+        let session = usage
+            .limits
+            .iter()
+            .find(|l| l.kind == LimitKind::Session && l.model.as_deref() == Some(group));
+        let week = usage
+            .limits
+            .iter()
+            .find(|l| l.kind == LimitKind::WeeklyScoped && l.model.as_deref() == Some(group));
+        let mut parts = Vec::new();
+        if let Some(session) = session {
+            parts.push(format!(
+                "5h {} %{}",
+                integer_percent(session.percent),
+                reset_suffix(session, now)
+            ));
+        }
+        if let Some(week) = week {
+            parts.push(format!(
+                "week {} %{}",
+                integer_percent(week.percent),
+                reset_suffix(week, now)
+            ));
+        }
+        if !parts.is_empty() {
+            lines.push(format!("{group} — {}", parts.join(" · ")));
+        }
+    }
+    for limit in &usage.limits {
+        let known_group = matches!(limit.model.as_deref(), Some("Gemini" | "Claude/GPT"))
+            && matches!(limit.kind, LimitKind::Session | LimitKind::WeeklyScoped);
+        if known_group {
+            continue;
+        }
+        let name = match (&limit.kind, limit.model.as_deref()) {
+            (LimitKind::Other(name), Some(model)) => format!("{model} {name}"),
+            (LimitKind::Other(name), None) => name.clone(),
+            (LimitKind::Session, Some(model)) => format!("{model} 5h"),
+            (LimitKind::WeeklyScoped | LimitKind::WeeklyAll, Some(model)) => {
+                format!("{model} week")
+            }
+            (LimitKind::Session, None) => "5h".to_string(),
+            (LimitKind::WeeklyScoped | LimitKind::WeeklyAll, None) => "week".to_string(),
+        };
+        lines.push(format!(
+            "{name} {} %{}",
+            integer_percent(limit.percent),
+            reset_suffix(limit, now)
+        ));
+    }
+    lines
+}
+
+/// Multi-line tray hover tooltip for Google (Antigravity).
+#[cfg(feature = "gui")]
+pub(crate) fn google_tray_tooltip(
+    abbr: &str,
+    label: &str,
+    usage: Option<&Usage>,
+    can_connect: bool,
+    error: Option<&str>,
+    now: DateTime<Utc>,
+) -> String {
+    if let Some(usage) = usage {
+        let lines = google_limit_lines(usage, now);
+        if !lines.is_empty() {
+            return format!("{abbr} · {label}\n{}", lines.join("\n"));
+        }
+    }
+    if let Some(error) = error {
+        return format!("{abbr} · {label} — {error}");
+    }
+    if can_connect {
+        return format!("{abbr} · {label} — agy not connected");
+    }
+    format!("{abbr} · {label} — no usage yet")
+}
+
+#[cfg(feature = "gui")]
+fn usd_amount(amount: f64) -> String {
+    let cents = (amount * 100.0).round() as i64;
+    if cents % 100 == 0 {
+        format!("${}", cents / 100)
+    } else {
+        format!("${amount:.2}")
+    }
+}
+
+/// Ollama's single-line tray summary (used in both hover tooltip and menu):
+/// `local server not running`, `month 29 % ($212.40 of $300 left · resets 3 Dec)`,
+/// legacy `session .. · week ..`, error, or `no usage yet`.
+#[cfg(feature = "gui")]
+pub(crate) fn ollama_tray_summary(
+    usage: Option<&Usage>,
+    credits: Option<&Credits>,
+    not_running: bool,
+    error: Option<&str>,
+    now: DateTime<Utc>,
+) -> String {
+    if not_running {
+        return "local server not running".to_string();
+    }
+    if let Some(credits) = credits {
+        let monthly = usage.and_then(|u| {
+            u.limits
+                .iter()
+                .find(|l| matches!(&l.kind, LimitKind::Other(name) if name == "monthly_credits"))
+        });
+        let left = usd_amount(credits.left);
+        let balance = match credits.allowance {
+            Some(allowance) => format!("{left} of {} left", usd_amount(allowance)),
+            None => format!("{left} left"),
+        };
+        let detail = match credits.until {
+            Some(until) => format!("{balance} · resets {}", day(until, &chrono::Local)),
+            None => balance,
+        };
+        return match monthly {
+            Some(limit) => format!("month {} % ({detail})", integer_percent(limit.percent)),
+            None => detail,
+        };
+    }
+    if let Some(usage) = usage {
+        if let Some(summary) = account_limit_summary(usage, now) {
+            return summary;
+        }
+    }
+    if let Some(error) = error {
+        return error.to_string();
+    }
+    "no usage yet".to_string()
+}
+
+/// Tray hover tooltip for Ollama.
+#[cfg(feature = "gui")]
+pub(crate) fn ollama_tray_tooltip(
+    abbr: &str,
+    label: &str,
+    usage: Option<&Usage>,
+    credits: Option<&Credits>,
+    not_running: bool,
+    error: Option<&str>,
+    now: DateTime<Utc>,
+) -> String {
+    format!(
+        "{abbr} · {label} — {}",
+        ollama_tray_summary(usage, credits, not_running, error, now)
+    )
 }
 
 /// `#rrggbb` (either case) → its three channels.

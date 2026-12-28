@@ -5,16 +5,20 @@
 //! which texts the menu and tooltip carry.
 
 use chrono::{DateTime, Local, Utc};
-use seatswap_core::api::{LimitKind, LoadLevel, Usage};
+use seatswap_core::api::{Limit, LimitKind, LoadLevel, Usage};
 use seatswap_core::engine::AccountView;
 use seatswap_core::paths::AppPaths;
-use seatswap_core::store::{IconLimit, IconText, LoginState, Settings, TrayText};
+use seatswap_core::store::{
+    IconLimit, IconText, LoginState, Settings, TrayColorMode, TrayGaugeConfig, TrayProvider,
+    TrayText,
+};
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager};
 
 use super::format;
+use super::providers_rt::{CodexLoginState, CodexLoginView, TrayProviderView};
 use super::worker::{LiveView, Snapshot};
 use super::GuiState;
 use crate::icon::{self, IconSpec};
@@ -23,8 +27,9 @@ use crate::icon::{self, IconSpec};
 const GREY: [u8; 3] = [0x55, 0x5b, 0x66];
 /// Pixel size of the image handed to the platform.
 const ICON_SIZE: u32 = 44;
-/// Tray id used by `update`.
-const TRAY_ID: &str = "seatswap-tray";
+/// Deterministic SNI / tray IDs in configured order (Cinnamon sorts
+/// StatusNotifierItems alphabetically by ID).
+const SLOT_IDS: [&str; 4] = ["seatswap-1", "seatswap-2", "seatswap-3", "seatswap-4"];
 /// The longest tooltip the platform shows in full, in UTF-16 units. Windows
 /// cuts a tray tooltip without notice at 128 units including the closing NUL.
 #[cfg(windows)]
@@ -32,8 +37,62 @@ const TOOLTIP_LIMIT: Option<usize> = Some(127);
 #[cfg(not(windows))]
 const TOOLTIP_LIMIT: Option<usize> = None;
 
+pub(crate) fn slot_id(index: usize) -> &'static str {
+    SLOT_IDS[index]
+}
+
 fn active_view(views: &[AccountView]) -> Option<&AccountView> {
     views.iter().find(|view| view.is_active)
+}
+
+fn tray_provider(snapshot: &Snapshot, provider: TrayProvider) -> Option<&TrayProviderView> {
+    snapshot
+        .tray_providers
+        .iter()
+        .find(|view| view.provider == provider)
+}
+
+/// Whether Claude Code is found on this machine: its config folder exists, or
+/// seatswap already knows an account or a live login.
+pub(crate) fn claude_found(snapshot: &Snapshot) -> bool {
+    !snapshot.claude_not_set_up
+        || !snapshot.views.is_empty()
+        || !matches!(snapshot.live, LiveView::NoLogin)
+}
+
+fn provider_found(provider: TrayProvider, snapshot: &Snapshot) -> bool {
+    match provider {
+        TrayProvider::Claude => claude_found(snapshot),
+        other => tray_provider(snapshot, other).is_some_and(|view| view.found),
+    }
+}
+
+/// The toolbar gauges to show right now, in the user's configured order,
+/// filtered to enabled + found providers. When settings cannot be read or an
+/// app error leaves no configured gauge visible, keeps 1 fallback Claude gauge
+/// so errors remain reachable from the tray.
+pub(crate) fn desired_gauges(snapshot: &Snapshot) -> Vec<TrayGaugeConfig> {
+    let fallback = || {
+        vec![TrayGaugeConfig {
+            provider: TrayProvider::Claude,
+            enabled: true,
+            color: TrayColorMode::Provider,
+        }]
+    };
+    let Some(settings) = &snapshot.settings else {
+        return fallback();
+    };
+    let gauges: Vec<TrayGaugeConfig> = settings
+        .tray_gauges
+        .iter()
+        .filter(|entry| entry.enabled && provider_found(entry.provider, snapshot))
+        .take(SLOT_IDS.len())
+        .cloned()
+        .collect();
+    if gauges.is_empty() && snapshot.error.is_some() {
+        return fallback();
+    }
+    gauges
 }
 
 /// Lighter tint of a load level used for the 5h split-ring extension when both
@@ -46,32 +105,21 @@ fn session_extension_tint(level: LoadLevel) -> [u8; 3] {
     }
 }
 
-/// The icon for the live account and the `iconLimit` and `iconText` settings.
-pub(crate) fn icon_spec(views: &[AccountView], settings: Option<&Settings>) -> IconSpec {
-    let (Some(view), Some(settings)) = (active_view(views), settings) else {
-        return IconSpec {
-            text: "?".to_string(),
-            account_color: GREY,
-            ring: None,
-            ring_extension: None,
-            locked: false,
-            monochrome: false,
-        };
-    };
-    let color = format::parse_color(&view.color).unwrap_or(GREY);
-    let limit = view
-        .usage
-        .as_ref()
-        .and_then(|usage| match settings.icon_limit {
-            IconLimit::Binding => usage.binding(),
-            IconLimit::Session => usage.session(),
-            IconLimit::Week => usage.weekly_all(),
-        });
-    let (ring, ring_extension) = match (
-        settings.icon_limit,
-        limit,
-        view.usage.as_ref().and_then(Usage::weekly_all),
-    ) {
+fn disc_color(provider: TrayProvider, mode: TrayColorMode, account_color: Option<&str>) -> [u8; 3] {
+    match mode {
+        TrayColorMode::Provider => format::parse_color(provider.brand_color()).unwrap_or(GREY),
+        TrayColorMode::Account => account_color.and_then(format::parse_color).unwrap_or(GREY),
+    }
+}
+
+type RingArc = (f64, [u8; 3]);
+
+fn split_ring(
+    icon_limit: IconLimit,
+    chosen: Option<&Limit>,
+    week: Option<&Limit>,
+) -> (Option<RingArc>, Option<RingArc>) {
+    match (icon_limit, chosen, week) {
         (IconLimit::Binding, Some(session), Some(week))
             if session.kind == LimitKind::Session && session.percent > week.percent =>
         {
@@ -88,28 +136,208 @@ pub(crate) fn icon_spec(views: &[AccountView], settings: Option<&Settings>) -> I
             )
         }
         _ => {
-            let ring = limit.map(|limit| {
+            let ring = chosen.map(|limit| {
                 let level_color = format::parse_color(limit.level().color()).unwrap_or(GREY);
                 (limit.percent, level_color)
             });
             (ring, None)
         }
-    };
+    }
+}
+
+fn whole_account_spec(
+    abbr: &str,
+    account_color: [u8; 3],
+    usage: Option<&Usage>,
+    settings: &Settings,
+) -> IconSpec {
+    let limit = usage.and_then(|usage| match settings.icon_limit {
+        IconLimit::Binding => usage.binding(),
+        IconLimit::Session => usage.session(),
+        IconLimit::Week => usage.weekly_all(),
+    });
+    let (ring, ring_extension) = split_ring(
+        settings.icon_limit,
+        limit,
+        usage.and_then(Usage::weekly_all),
+    );
     let text = match settings.icon_text {
-        IconText::Letters => view.abbr.clone(),
-        // No reading yet: the letters, beside the grey ring that says so.
+        IconText::Letters => abbr.to_string(),
         IconText::Percent => {
-            limit.map_or_else(|| view.abbr.clone(), |limit| icon_percent(limit.percent))
+            limit.map_or_else(|| abbr.to_string(), |limit| icon_percent(limit.percent))
         }
     };
     IconSpec {
         text,
-        account_color: color,
+        account_color,
         ring,
         ring_extension,
         locked: limit.is_some_and(|limit| limit.percent >= 100.0),
         monochrome: false,
     }
+}
+
+fn gemini_limits(usage: &Usage) -> (Option<&Limit>, Option<&Limit>) {
+    let session = usage
+        .limits
+        .iter()
+        .find(|limit| limit.kind == LimitKind::Session && limit.model.as_deref() == Some("Gemini"));
+    let week = usage.limits.iter().find(|limit| {
+        limit.kind == LimitKind::WeeklyScoped && limit.model.as_deref() == Some("Gemini")
+    });
+    (session, week)
+}
+
+fn gemini_binding(usage: &Usage) -> Option<&Limit> {
+    let (session, week) = gemini_limits(usage);
+    match (session, week) {
+        (Some(session), Some(week)) => {
+            if session.percent > week.percent {
+                Some(session)
+            } else {
+                Some(week)
+            }
+        }
+        (Some(session), None) => Some(session),
+        (None, Some(week)) => Some(week),
+        (None, None) => None,
+    }
+}
+
+fn monthly_credits_limit(usage: &Usage) -> Option<&Limit> {
+    usage
+        .limits
+        .iter()
+        .find(|limit| matches!(&limit.kind, LimitKind::Other(name) if name == "monthly_credits"))
+}
+
+/// The icon for one configured toolbar gauge (Claude, Google, Codex, or Ollama).
+pub(crate) fn provider_icon_spec(gauge: &TrayGaugeConfig, snapshot: &Snapshot) -> IconSpec {
+    let Some(settings) = snapshot.settings.as_ref() else {
+        return IconSpec {
+            text: "?".to_string(),
+            account_color: GREY,
+            ring: None,
+            ring_extension: None,
+            locked: false,
+            monochrome: false,
+        };
+    };
+    match gauge.provider {
+        TrayProvider::Claude => match active_view(&snapshot.views) {
+            Some(view) => {
+                let color = disc_color(TrayProvider::Claude, gauge.color, Some(&view.color));
+                whole_account_spec(&view.abbr, color, view.usage.as_ref(), settings)
+            }
+            None => IconSpec {
+                text: "?".to_string(),
+                account_color: if snapshot.error.is_some() {
+                    GREY
+                } else {
+                    disc_color(TrayProvider::Claude, gauge.color, None)
+                },
+                ring: None,
+                ring_extension: None,
+                locked: false,
+                monochrome: false,
+            },
+        },
+        TrayProvider::Codex => {
+            let view = tray_provider(snapshot, TrayProvider::Codex);
+            let abbr = view.map(|v| v.abbr.as_str()).unwrap_or("OA");
+            let color = disc_color(
+                TrayProvider::Codex,
+                gauge.color,
+                view.and_then(|v| v.account_color.as_deref()),
+            );
+            whole_account_spec(abbr, color, view.and_then(|v| v.usage.as_ref()), settings)
+        }
+        TrayProvider::Google => {
+            let view = tray_provider(snapshot, TrayProvider::Google);
+            let abbr = view.map(|v| v.abbr.as_str()).unwrap_or("GO");
+            let color = disc_color(
+                TrayProvider::Google,
+                gauge.color,
+                view.and_then(|v| v.account_color.as_deref()),
+            );
+            let usage = view.and_then(|v| v.usage.as_ref());
+            let (session, week) = usage.map(gemini_limits).unwrap_or((None, None));
+            let chosen = match settings.icon_limit {
+                IconLimit::Binding => usage.and_then(gemini_binding),
+                IconLimit::Session => session,
+                IconLimit::Week => week,
+            };
+            let (ring, ring_extension) = split_ring(settings.icon_limit, chosen, week);
+            let text = match settings.icon_text {
+                IconText::Letters => abbr.to_string(),
+                IconText::Percent => {
+                    chosen.map_or_else(|| abbr.to_string(), |limit| icon_percent(limit.percent))
+                }
+            };
+            IconSpec {
+                text,
+                account_color: color,
+                ring,
+                ring_extension,
+                locked: chosen.is_some_and(|limit| limit.percent >= 100.0),
+                monochrome: false,
+            }
+        }
+        TrayProvider::Ollama => {
+            let view = tray_provider(snapshot, TrayProvider::Ollama);
+            let abbr = view.map(|v| v.abbr.as_str()).unwrap_or("OL");
+            let color = disc_color(
+                TrayProvider::Ollama,
+                gauge.color,
+                view.and_then(|v| v.account_color.as_deref()),
+            );
+            if view.is_some_and(|v| v.not_running) {
+                return IconSpec {
+                    text: abbr.to_string(),
+                    account_color: color,
+                    ring: None,
+                    ring_extension: None,
+                    locked: false,
+                    monochrome: false,
+                };
+            }
+            let usage = view.and_then(|v| v.usage.as_ref());
+            if let Some(monthly) = usage.and_then(monthly_credits_limit) {
+                let level_color = format::parse_color(monthly.level().color()).unwrap_or(GREY);
+                let text = match settings.icon_text {
+                    IconText::Letters => abbr.to_string(),
+                    IconText::Percent => icon_percent(monthly.percent),
+                };
+                return IconSpec {
+                    text,
+                    account_color: color,
+                    ring: Some((monthly.percent, level_color)),
+                    ring_extension: None,
+                    locked: monthly.percent >= 100.0,
+                    monochrome: false,
+                };
+            }
+            whole_account_spec(abbr, color, usage, settings)
+        }
+    }
+}
+
+/// The Claude icon for the live account in account-colour mode and the
+/// `iconLimit` / `iconText` settings.
+#[cfg(test)]
+pub(crate) fn icon_spec(views: &[AccountView], settings: Option<&Settings>) -> IconSpec {
+    let (Some(view), Some(settings)) = (active_view(views), settings) else {
+        return IconSpec {
+            text: "?".to_string(),
+            account_color: GREY,
+            ring: None,
+            ring_extension: None,
+            locked: false,
+            monochrome: false,
+        };
+    };
+    let color = format::parse_color(&view.color).unwrap_or(GREY);
+    whole_account_spec(&view.abbr, color, view.usage.as_ref(), settings)
 }
 
 /// The ring's percent as the disc's text (`iconText` `percent`): the whole
@@ -126,9 +354,8 @@ fn icon_percent(percent: f64) -> String {
     }
 }
 
-/// The label next to the tray icon (`trayText`).
-pub(crate) fn tray_text(
-    views: &[AccountView],
+fn format_tray_text(
+    limit: Option<&Limit>,
     settings: Option<&Settings>,
     now: DateTime<Utc>,
 ) -> String {
@@ -138,10 +365,7 @@ pub(crate) fn tray_text(
     if settings.tray_text == TrayText::Off {
         return String::new();
     }
-    let Some(view) = active_view(views) else {
-        return String::new();
-    };
-    let Some(limit) = view.usage.as_ref().and_then(Usage::binding) else {
+    let Some(limit) = limit else {
         return String::new();
     };
     let percent = format::percent(limit.percent);
@@ -154,6 +378,48 @@ pub(crate) fn tray_text(
         }
     }
     percent
+}
+
+/// The label next to one provider's tray icon (`trayText`).
+pub(crate) fn provider_tray_text(
+    provider: TrayProvider,
+    snapshot: &Snapshot,
+    now: DateTime<Utc>,
+) -> String {
+    let limit = match provider {
+        TrayProvider::Claude => active_view(&snapshot.views)
+            .and_then(|view| view.usage.as_ref())
+            .and_then(Usage::binding),
+        TrayProvider::Codex => tray_provider(snapshot, TrayProvider::Codex)
+            .and_then(|view| view.usage.as_ref())
+            .and_then(Usage::binding),
+        TrayProvider::Google => tray_provider(snapshot, TrayProvider::Google)
+            .and_then(|view| view.usage.as_ref())
+            .and_then(gemini_binding),
+        TrayProvider::Ollama => {
+            let view = tray_provider(snapshot, TrayProvider::Ollama);
+            if view.is_some_and(|v| v.not_running) {
+                None
+            } else {
+                view.and_then(|v| v.usage.as_ref())
+                    .and_then(|usage| monthly_credits_limit(usage).or_else(|| usage.binding()))
+            }
+        }
+    };
+    format_tray_text(limit, snapshot.settings.as_ref(), now)
+}
+
+/// The label next to the Claude tray icon (`trayText`).
+#[cfg(test)]
+pub(crate) fn tray_text(
+    views: &[AccountView],
+    settings: Option<&Settings>,
+    now: DateTime<Utc>,
+) -> String {
+    let limit = active_view(views)
+        .and_then(|view| view.usage.as_ref())
+        .and_then(Usage::binding);
+    format_tray_text(limit, settings, now)
 }
 
 /// One account's menu item text:
@@ -173,6 +439,27 @@ pub(crate) fn menu_text(view: &AccountView, now: DateTime<Utc>) -> String {
         text.push_str("   no usage");
     }
     if view.is_active {
+        text.push_str(" ✓");
+    }
+    text
+}
+
+/// One saved Codex login's menu item text:
+/// `OA  OpenAI   48 % · Mon 02:00 ✓` on the live login.
+pub(crate) fn codex_menu_text(login: &CodexLoginView, now: DateTime<Utc>) -> String {
+    let mut text = format!("{}  {}", login.abbr, login.label);
+    if login.state == CodexLoginState::Expired {
+        text.push_str("   expired");
+    } else if let Some(limit) = login.usage.as_ref().and_then(Usage::binding) {
+        text.push_str(&format!("   {} %", format::integer_percent(limit.percent)));
+        if let Some(resets_at) = limit.resets_at {
+            text.push_str(" · ");
+            text.push_str(&format::format_reset_at(resets_at, now, &Local));
+        }
+    } else {
+        text.push_str("   no usage");
+    }
+    if login.live {
         text.push_str(" ✓");
     }
     text
@@ -198,53 +485,154 @@ fn fit_tooltip(text: &str, max_units: usize) -> String {
     format!("{}…", &text[..end])
 }
 
-/// The tooltip as handed to the tray: [`tooltip`], cut to [`TOOLTIP_LIMIT`]
-/// where the platform has one, so the cut is visible ("…") and never splits a
-/// character.
-fn tray_tooltip(snapshot: &Snapshot, now: DateTime<Utc>) -> String {
-    let text = tooltip(snapshot, now);
+/// The tooltip as handed to the tray: [`provider_tooltip`], cut to
+/// [`TOOLTIP_LIMIT`] where the platform has one, so the cut is visible ("…")
+/// and never splits a character.
+fn tray_tooltip(provider: TrayProvider, snapshot: &Snapshot, now: DateTime<Utc>) -> String {
+    let text = provider_tooltip(provider, snapshot, now);
     match TOOLTIP_LIMIT {
         Some(max_units) => fit_tooltip(&text, max_units),
         None => text,
     }
 }
 
-/// The tooltip of the live account (spec §8.1), or the startup error so it can
-/// be read without opening the panel.
-pub(crate) fn tooltip(snapshot: &Snapshot, now: DateTime<Utc>) -> String {
-    if let Some(error) = &snapshot.error {
-        return format!("seatswap — {error}");
-    }
-    match active_view(&snapshot.views) {
-        Some(view) => match &view.usage {
-            Some(usage) => format::tooltip(view, usage, now),
-            None => format!("{} · {} — no usage yet", view.abbr, view.label),
-        },
-        None => match &snapshot.live {
-            LiveView::Unknown { email, org_name } => format!(
-                "seatswap — new login: {}",
-                email
-                    .as_deref()
-                    .or(org_name.as_deref())
-                    .unwrap_or("unknown")
-            ),
-            _ => "seatswap — no live account".to_string(),
-        },
+/// Multi-line hover tooltip for one toolbar gauge provider.
+pub(crate) fn provider_tooltip(
+    provider: TrayProvider,
+    snapshot: &Snapshot,
+    now: DateTime<Utc>,
+) -> String {
+    match provider {
+        TrayProvider::Claude => {
+            if let Some(error) = &snapshot.error {
+                return format!("seatswap — {error}");
+            }
+            match active_view(&snapshot.views) {
+                Some(view) => match &view.usage {
+                    Some(usage) => {
+                        format::account_tray_tooltip(&view.abbr, &view.label, usage, now)
+                    }
+                    None => format!("{} · {} — no usage yet", view.abbr, view.label),
+                },
+                None => match &snapshot.live {
+                    LiveView::Unknown { email, org_name } => format!(
+                        "seatswap — new login: {}",
+                        email
+                            .as_deref()
+                            .or(org_name.as_deref())
+                            .unwrap_or("unknown")
+                    ),
+                    _ => "seatswap — no live account".to_string(),
+                },
+            }
+        }
+        TrayProvider::Codex => {
+            let view = tray_provider(snapshot, TrayProvider::Codex);
+            let abbr = view.map(|v| v.abbr.as_str()).unwrap_or("OA");
+            let label = view.map(|v| v.label.as_str()).unwrap_or("OpenAI");
+            if let Some(usage) = view.and_then(|v| v.usage.as_ref()) {
+                format::account_tray_tooltip(abbr, label, usage, now)
+            } else if let Some(error) = view.and_then(|v| v.error.as_deref()) {
+                format!("{abbr} · {label} — {error}")
+            } else {
+                format!("{abbr} · {label} — no usage yet")
+            }
+        }
+        TrayProvider::Google => {
+            let view = tray_provider(snapshot, TrayProvider::Google);
+            let abbr = view.map(|v| v.abbr.as_str()).unwrap_or("GO");
+            let label = view.map(|v| v.label.as_str()).unwrap_or("Google");
+            format::google_tray_tooltip(
+                abbr,
+                label,
+                view.and_then(|v| v.usage.as_ref()),
+                view.is_some_and(|v| v.can_connect),
+                view.and_then(|v| v.error.as_deref()),
+                now,
+            )
+        }
+        TrayProvider::Ollama => {
+            let view = tray_provider(snapshot, TrayProvider::Ollama);
+            let abbr = view.map(|v| v.abbr.as_str()).unwrap_or("OL");
+            let label = view.map(|v| v.label.as_str()).unwrap_or("Ollama");
+            format::ollama_tray_tooltip(
+                abbr,
+                label,
+                view.and_then(|v| v.usage.as_ref()),
+                view.and_then(|v| v.credits.as_ref()),
+                view.is_some_and(|v| v.not_running),
+                view.and_then(|v| v.error.as_deref()),
+                now,
+            )
+        }
     }
 }
 
-/// Create the tray icon from the current snapshot. Without a tray to show it
-/// in (on Linux: no StatusNotifierWatcher, because the desktop has no tray
-/// support or its panel starts after seatswap at login), seatswap keeps running
-/// and says so; the pop-up stays reachable with `seatswap panel`, and the icon
-/// is created as soon as a tray appears.
-pub(crate) fn start(app: &AppHandle) {
-    if let Err(error) = try_build(app) {
-        let message = no_tray_message(&error);
-        eprintln!("seatswap: {message}");
-        let paths = app.state::<GuiState>().app.clone();
-        wait_for_a_tray(app, &paths, message);
+/// The tooltip of the live Claude account, or the startup error so it can be
+/// read without opening the panel.
+#[cfg(test)]
+pub(crate) fn tooltip(snapshot: &Snapshot, now: DateTime<Utc>) -> String {
+    provider_tooltip(TrayProvider::Claude, snapshot, now)
+}
+
+/// One live toolbar gauge slot with its deterministic ID (`seatswap-1`..`4`),
+/// Tauri `TrayIcon`, and currently applied menu.
+struct TraySlot {
+    id: &'static str,
+    tray: TrayIcon,
+    menu: AppliedMenu,
+}
+
+/// The `0..=4` active toolbar gauges owned by `GuiState`.
+pub(crate) struct TraySlots {
+    slots: Vec<TraySlot>,
+    /// True while a Linux `StatusNotifierWatcher` bus watch is waiting for the
+    /// desktop's tray to appear, so we never register duplicate watches.
+    watching_for_tray: bool,
+}
+
+impl TraySlots {
+    pub(crate) fn new() -> TraySlots {
+        TraySlots {
+            slots: Vec::new(),
+            watching_for_tray: false,
+        }
     }
+
+    #[cfg(target_os = "linux")]
+    fn is_watching(&self) -> bool {
+        self.watching_for_tray
+    }
+}
+
+/// Create the toolbar tray icon(s) from the current snapshot. Without a tray
+/// to show them in (on Linux: no StatusNotifierWatcher, because the desktop
+/// has no tray support or its panel starts after seatswap at login), seatswap
+/// keeps running and says so; the pop-up stays reachable with `seatswap panel`,
+/// and the icons are created as soon as a tray appears.
+pub(crate) fn start(app: &AppHandle) {
+    // Register the single global menu event handler once for all tray slots.
+    app.on_menu_event(|app, event| menu_event(app, event.id().as_ref()));
+    if let Err(error) = try_build(app) {
+        begin_waiting_for_tray(app, &error);
+    }
+}
+
+fn begin_waiting_for_tray(app: &AppHandle, error: &str) {
+    let Some(state) = app.try_state::<GuiState>() else {
+        return;
+    };
+    {
+        let mut slots = super::lock(&state.tray);
+        if slots.watching_for_tray {
+            return;
+        }
+        slots.watching_for_tray = true;
+    }
+    let message = no_tray_message(error);
+    eprintln!("seatswap: {message}");
+    let paths = state.app.clone();
+    wait_for_a_tray(app, &paths, message);
 }
 
 fn no_tray_message(error: &str) -> String {
@@ -260,14 +648,15 @@ fn try_build(app: &AppHandle) -> Result<(), String> {
         .try_state::<GuiState>()
         .ok_or_else(|| "the app state is missing".to_string())?;
     let snapshot = state.snapshot()?;
-    let tray = build(app, &snapshot).map_err(|error| error.to_string())?;
-    *super::lock(&state.tray) = Some(tray);
+    let mut slots = super::lock(&state.tray);
+    sync_slots(app, &mut slots, &snapshot)?;
+    slots.watching_for_tray = false;
     Ok(())
 }
 
-/// Watch the session bus for the StatusNotifierWatcher and create the icon when
-/// it appears. Once the icon exists, ksni registers it again by itself whenever
-/// the watcher restarts.
+/// Watch the session bus for the StatusNotifierWatcher and create the icons
+/// when it appears. Once the icons exist, ksni registers them again by itself
+/// whenever the watcher restarts.
 ///
 /// At login the desktop starts its tray and seatswap at the same moment
 /// (Cinnamon: `xapp-sn-watcher` and the autostart entry, same second), so the
@@ -302,10 +691,10 @@ fn wait_for_a_tray(app: &AppHandle, paths: &AppPaths, message: String) {
     let app = app.clone();
     let paths = paths.clone();
     glib::timeout_add_local_once(TRAY_GRACE, move || {
-        let shown = app
+        let still_waiting = app
             .try_state::<GuiState>()
-            .is_some_and(|state| super::lock(&state.tray).is_some());
-        if !shown {
+            .is_some_and(|state| super::lock(&state.tray).is_watching());
+        if still_waiting {
             super::notify::send_error(&paths, &message);
         }
     });
@@ -328,22 +717,23 @@ const STATUS_NOTIFIER_WATCHER: &str = "org.kde.StatusNotifierWatcher";
 #[cfg(target_os = "linux")]
 const TRAY_GRACE: std::time::Duration = std::time::Duration::from_secs(30);
 
-fn build(app: &AppHandle, snapshot: &Snapshot) -> tauri::Result<TrayIcon> {
-    let entries = menu_entries(snapshot, Utc::now());
-    let menu = build_menu(app, &entries)?;
-    let spec = icon_spec(&snapshot.views, snapshot.settings.as_ref());
+fn build_slot(
+    app: &AppHandle,
+    id: &'static str,
+    gauge: &TrayGaugeConfig,
+    snapshot: &Snapshot,
+    now: DateTime<Utc>,
+) -> Result<TraySlot, String> {
+    let entries = provider_menu_entries(gauge.provider, snapshot, now);
+    let menu = build_menu(app, &entries).map_err(|error| error.to_string())?;
+    let spec = provider_icon_spec(gauge, snapshot);
     let image = Image::new_owned(icon::render(&spec, ICON_SIZE), ICON_SIZE, ICON_SIZE);
-    TrayIconBuilder::with_id(TRAY_ID)
+    let tray = TrayIconBuilder::with_id(id)
         .menu(&menu)
-        .title(tray_text(
-            &snapshot.views,
-            snapshot.settings.as_ref(),
-            Utc::now(),
-        ))
-        .tooltip(tray_tooltip(snapshot, Utc::now()))
+        .title(provider_tray_text(gauge.provider, snapshot, now))
+        .tooltip(tray_tooltip(gauge.provider, snapshot, now))
         .icon(image)
         .show_menu_on_left_click(false)
-        .on_menu_event(|app, event| menu_event(app, event.id().as_ref()))
         .on_tray_icon_event(|tray, event| {
             if let TrayIconEvent::Click {
                 button: MouseButton::Left,
@@ -357,34 +747,99 @@ fn build(app: &AppHandle, snapshot: &Snapshot) -> tauri::Result<TrayIcon> {
             }
         })
         .build(app)
-        .inspect(|_| *applied_menu() = Some(AppliedMenu { entries, menu }))
+        .map_err(|error| error.to_string())?;
+    Ok(TraySlot {
+        id,
+        tray,
+        menu: AppliedMenu { entries, menu },
+    })
 }
 
-/// Update icon, tooltip, title and menu from a new snapshot.
-pub(crate) fn update(tray: &TrayIcon, snapshot: &Snapshot) {
-    let now = Utc::now();
-    let spec = icon_spec(&snapshot.views, snapshot.settings.as_ref());
+fn update_slot(
+    slot: &mut TraySlot,
+    gauge: &TrayGaugeConfig,
+    snapshot: &Snapshot,
+    now: DateTime<Utc>,
+) {
+    let spec = provider_icon_spec(gauge, snapshot);
     let image = Image::new_owned(icon::render(&spec, ICON_SIZE), ICON_SIZE, ICON_SIZE);
-    if let Err(error) = tray.set_icon(Some(image)) {
+    if let Err(error) = slot.tray.set_icon(Some(image)) {
         eprintln!("seatswap: tray icon: {error}");
     }
-    if let Err(error) = tray.set_tooltip(Some(tray_tooltip(snapshot, now))) {
+    if let Err(error) = slot
+        .tray
+        .set_tooltip(Some(tray_tooltip(gauge.provider, snapshot, now)))
+    {
         eprintln!("seatswap: tray tooltip: {error}");
     }
-    let title = tray_text(&snapshot.views, snapshot.settings.as_ref(), now);
+    let title = provider_tray_text(gauge.provider, snapshot, now);
     let empty = title.is_empty();
-    if let Err(error) = tray.set_title(if empty { None::<String> } else { Some(title) }) {
+    if let Err(error) = slot
+        .tray
+        .set_title(if empty { None::<String> } else { Some(title) })
+    {
         eprintln!("seatswap: tray title: {error}");
     }
-    if let Err(error) = apply_menu(tray, menu_entries(snapshot, now)) {
+    let entries = provider_menu_entries(gauge.provider, snapshot, now);
+    if let Err(error) = apply_menu(&slot.tray, &mut slot.menu, entries) {
         eprintln!("seatswap: tray menu: {error}");
     }
 }
 
-/// One line of the tray menu: an item with its id and text, or a separator.
+fn sync_slots(app: &AppHandle, slots: &mut TraySlots, snapshot: &Snapshot) -> Result<(), String> {
+    let desired = desired_gauges(snapshot);
+    let now = Utc::now();
+    for (index, gauge) in desired.iter().enumerate() {
+        if index < slots.slots.len() {
+            update_slot(&mut slots.slots[index], gauge, snapshot, now);
+        } else {
+            let slot = build_slot(app, slot_id(index), gauge, snapshot, now)?;
+            slots.slots.push(slot);
+        }
+    }
+    while slots.slots.len() > desired.len() {
+        if let Some(removed) = slots.slots.pop() {
+            let _ = app.remove_tray_by_id(removed.id);
+        }
+    }
+    Ok(())
+}
+
+/// Sync all `0..=4` toolbar tray slots from a new snapshot.
+pub(crate) fn update(app: &AppHandle, snapshot: &Snapshot) {
+    let state = app.state::<GuiState>();
+    let failed_first = {
+        let mut slots = super::lock(&state.tray);
+        if slots.watching_for_tray {
+            return;
+        }
+        match sync_slots(app, &mut slots, snapshot) {
+            Ok(()) => None,
+            Err(error) if slots.slots.is_empty() => Some(error),
+            Err(error) => {
+                eprintln!("seatswap: tray: {error}");
+                None
+            }
+        }
+    };
+    if let Some(error) = failed_first {
+        begin_waiting_for_tray(app, &error);
+    }
+}
+
+/// One line of a tray menu: a clickable item, a disabled info line, or a
+/// separator.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum MenuEntry {
     Item { id: String, text: String },
+    Info { id: String, text: String },
+    Separator,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EntryLayout<'a> {
+    Item(&'a str),
+    Info(&'a str),
     Separator,
 }
 
@@ -396,38 +851,31 @@ impl MenuEntry {
         }
     }
 
+    fn info(id: impl Into<String>, text: impl Into<String>) -> MenuEntry {
+        MenuEntry::Info {
+            id: id.into(),
+            text: text.into(),
+        }
+    }
+
     /// The entry without its text: two menus with the same layout differ only
     /// in texts, which an open menu can take in place.
-    fn layout(&self) -> Option<&str> {
+    fn layout(&self) -> EntryLayout<'_> {
         match self {
-            MenuEntry::Item { id, .. } => Some(id),
-            MenuEntry::Separator => None,
+            MenuEntry::Item { id, .. } => EntryLayout::Item(id),
+            MenuEntry::Info { id, .. } => EntryLayout::Info(id),
+            MenuEntry::Separator => EntryLayout::Separator,
         }
     }
 }
 
-/// The menu a snapshot asks for: one item per account, *Save current login*
-/// for an unknown login, the windows, and *Quit*.
-fn menu_entries(snapshot: &Snapshot, now: DateTime<Utc>) -> Vec<MenuEntry> {
-    let mut entries: Vec<MenuEntry> = snapshot
-        .views
-        .iter()
-        .map(|view| MenuEntry::item(format!("account:{}", view.id), menu_text(view, now)))
-        .collect();
-    if let LiveView::Unknown { email, org_name } = &snapshot.live {
-        let who = email
-            .as_deref()
-            .or(org_name.as_deref())
-            .unwrap_or("new login");
-        entries.push(MenuEntry::item(
-            "save-current",
-            format!("Save current login ({who})…"),
-        ));
-    }
+fn push_common_footer(entries: &mut Vec<MenuEntry>, include_add_account: bool) {
     entries.push(MenuEntry::Separator);
+    entries.push(MenuEntry::item("open-panel", "Open panel…"));
+    if include_add_account {
+        entries.push(MenuEntry::item("add-account", "Add account…"));
+    }
     for (id, text) in [
-        ("open-panel", "Open panel…"),
-        ("add-account", "Add account…"),
         ("sessions", "Sessions…"),
         ("statistics", "Statistics…"),
         ("settings", "Settings…"),
@@ -436,6 +884,140 @@ fn menu_entries(snapshot: &Snapshot, now: DateTime<Utc>) -> Vec<MenuEntry> {
     }
     entries.push(MenuEntry::Separator);
     entries.push(MenuEntry::item("quit", "Quit seatswap"));
+}
+
+/// The right-click menu entries for one toolbar gauge provider.
+fn provider_menu_entries(
+    provider: TrayProvider,
+    snapshot: &Snapshot,
+    now: DateTime<Utc>,
+) -> Vec<MenuEntry> {
+    let mut entries = Vec::new();
+    match provider {
+        TrayProvider::Claude => {
+            for view in &snapshot.views {
+                entries.push(MenuEntry::item(
+                    format!("account:{}", view.id),
+                    menu_text(view, now),
+                ));
+            }
+            if let LiveView::Unknown { email, org_name } = &snapshot.live {
+                let who = email
+                    .as_deref()
+                    .or(org_name.as_deref())
+                    .unwrap_or("new login");
+                entries.push(MenuEntry::item(
+                    "save-current",
+                    format!("Save current login ({who})…"),
+                ));
+            }
+            if let Some(usage) = active_view(&snapshot.views).and_then(|v| v.usage.as_ref()) {
+                if let Some(summary) = format::account_limit_summary(usage, now) {
+                    entries.push(MenuEntry::info("claude-summary", summary));
+                }
+                for (index, line) in format::extra_limit_lines(usage, now)
+                    .into_iter()
+                    .enumerate()
+                {
+                    entries.push(MenuEntry::info(format!("claude-limit:{index}"), line));
+                }
+            }
+            push_common_footer(&mut entries, true);
+        }
+        TrayProvider::Codex => {
+            let view = tray_provider(snapshot, TrayProvider::Codex);
+            let abbr = view.map(|v| v.abbr.as_str()).unwrap_or("OA");
+            let label = view.map(|v| v.label.as_str()).unwrap_or("OpenAI");
+            let usage = view.and_then(|v| v.usage.as_ref()).or_else(|| {
+                snapshot
+                    .codex_logins
+                    .iter()
+                    .find(|login| login.live)
+                    .and_then(|login| login.usage.as_ref())
+            });
+            if !snapshot.codex_logins.is_empty() {
+                for login in &snapshot.codex_logins {
+                    entries.push(MenuEntry::item(
+                        format!("codex:{}", login.account.acc),
+                        codex_menu_text(login, now),
+                    ));
+                }
+                if let Some(summary) = usage.and_then(|u| format::account_limit_summary(u, now)) {
+                    entries.push(MenuEntry::info("codex-summary", summary));
+                }
+            } else {
+                let status = if let Some(usage) = usage {
+                    match format::account_limit_summary(usage, now) {
+                        Some(summary) => format!("{abbr} · {label} — {summary}"),
+                        None => format!("{abbr} · {label} — no usage yet"),
+                    }
+                } else if let Some(error) = view.and_then(|v| v.error.as_deref()) {
+                    format!("{abbr} · {label} — {error}")
+                } else {
+                    format!("{abbr} · {label} — no usage yet")
+                };
+                entries.push(MenuEntry::info("codex-status", status));
+            }
+            if let Some(usage) = usage {
+                for (index, line) in format::extra_limit_lines(usage, now)
+                    .into_iter()
+                    .enumerate()
+                {
+                    entries.push(MenuEntry::info(format!("codex-limit:{index}"), line));
+                }
+            }
+            push_common_footer(&mut entries, false);
+        }
+        TrayProvider::Google => {
+            let view = tray_provider(snapshot, TrayProvider::Google);
+            let abbr = view.map(|v| v.abbr.as_str()).unwrap_or("GO");
+            let label = view.map(|v| v.label.as_str()).unwrap_or("Google");
+            let lines = view
+                .and_then(|v| v.usage.as_ref())
+                .map(|usage| format::google_limit_lines(usage, now))
+                .unwrap_or_default();
+            if !lines.is_empty() {
+                for (index, line) in lines.into_iter().enumerate() {
+                    entries.push(MenuEntry::info(format!("google-limit:{index}"), line));
+                }
+            } else if let Some(error) = view.and_then(|v| v.error.as_deref()) {
+                entries.push(MenuEntry::info(
+                    "google-status",
+                    format!("{abbr} · {label} — {error}"),
+                ));
+            } else if view.is_some_and(|v| v.can_connect) {
+                entries.push(MenuEntry::info(
+                    "google-status",
+                    format!("{abbr} · {label} — agy not connected"),
+                ));
+            } else {
+                entries.push(MenuEntry::info(
+                    "google-status",
+                    format!("{abbr} · {label} — no usage yet"),
+                ));
+            }
+            if view.is_some_and(|v| v.can_connect) {
+                entries.push(MenuEntry::item("connect-agy", "Connect agy…"));
+            }
+            push_common_footer(&mut entries, false);
+        }
+        TrayProvider::Ollama => {
+            let view = tray_provider(snapshot, TrayProvider::Ollama);
+            let abbr = view.map(|v| v.abbr.as_str()).unwrap_or("OL");
+            let label = view.map(|v| v.label.as_str()).unwrap_or("Ollama");
+            let line = format::ollama_tray_tooltip(
+                abbr,
+                label,
+                view.and_then(|v| v.usage.as_ref()),
+                view.and_then(|v| v.credits.as_ref()),
+                view.is_some_and(|v| v.not_running),
+                view.and_then(|v| v.error.as_deref()),
+                now,
+            );
+            entries.push(MenuEntry::info("ollama-status", line));
+            push_common_footer(&mut entries, false);
+        }
+    }
     entries
 }
 
@@ -447,27 +1029,23 @@ fn build_menu(app: &AppHandle, entries: &[MenuEntry]) -> tauri::Result<Menu<taur
                 let item = MenuItem::with_id(app, id.as_str(), text, true, None::<&str>)?;
                 menu.append(&item)?;
             }
+            MenuEntry::Info { id, text } => {
+                let item = MenuItem::with_id(app, id.as_str(), text, false, None::<&str>)?;
+                menu.append(&item)?;
+            }
             MenuEntry::Separator => menu.append(&PredefinedMenuItem::separator(app)?)?,
         }
     }
     Ok(menu)
 }
 
-/// The menu the tray shows now, with the entries it was built from.
+/// The menu one tray slot shows now, with the entries it was built from.
 struct AppliedMenu {
     entries: Vec<MenuEntry>,
     menu: Menu<tauri::Wry>,
 }
 
-/// The tray has one menu; this module alone keeps it.
-fn applied_menu() -> std::sync::MutexGuard<'static, Option<AppliedMenu>> {
-    static APPLIED: std::sync::Mutex<Option<AppliedMenu>> = std::sync::Mutex::new(None);
-    APPLIED
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-/// What a new list of entries needs from the menu the tray shows.
+/// What a new list of entries needs from the menu a tray slot shows.
 #[derive(Debug, PartialEq, Eq)]
 enum MenuChange {
     /// The same entries: nothing to do.
@@ -499,6 +1077,7 @@ fn menu_change(applied: Option<&[MenuEntry]>, entries: &[MenuEntry]) -> MenuChan
             .zip(entries)
             .filter_map(|(old, new)| match (old, new) {
                 (MenuEntry::Item { text: old, .. }, MenuEntry::Item { id, text })
+                | (MenuEntry::Info { text: old, .. }, MenuEntry::Info { id, text })
                     if old != text =>
                 {
                     Some((id.clone(), text.clone()))
@@ -509,24 +1088,21 @@ fn menu_change(applied: Option<&[MenuEntry]>, entries: &[MenuEntry]) -> MenuChan
     )
 }
 
-/// Show `entries` in the tray's menu. Replacing the menu closes it while it is
-/// open on Windows, and a snapshot comes with every sessions pass (about once a
-/// second while a session works), so the menu is replaced only when its items
-/// change; a changed text is set on the item in place, which an open menu
-/// keeps.
-fn apply_menu(tray: &TrayIcon, entries: Vec<MenuEntry>) -> Result<(), String> {
-    let mut applied = applied_menu();
-    match menu_change(
-        applied.as_ref().map(|menu| menu.entries.as_slice()),
-        &entries,
-    ) {
+/// Show `entries` in one tray slot's menu. Replacing the menu closes it while
+/// it is open on Windows, and a snapshot comes with every sessions pass (about
+/// once a second while a session works), so the menu is replaced only when its
+/// items change; a changed text is set on the item in place, which an open
+/// menu keeps.
+fn apply_menu(
+    tray: &TrayIcon,
+    applied: &mut AppliedMenu,
+    entries: Vec<MenuEntry>,
+) -> Result<(), String> {
+    match menu_change(Some(applied.entries.as_slice()), &entries) {
         MenuChange::None => Ok(()),
         MenuChange::Texts(texts) => {
-            let Some(current) = applied.as_mut() else {
-                return Err("the tray menu is not built".to_string());
-            };
             for (id, text) in &texts {
-                let Some(item) = current.menu.get(id.as_str()) else {
+                let Some(item) = applied.menu.get(id.as_str()) else {
                     return Err(format!("the tray menu has no item {id}"));
                 };
                 let Some(item) = item.as_menuitem() else {
@@ -534,7 +1110,7 @@ fn apply_menu(tray: &TrayIcon, entries: Vec<MenuEntry>) -> Result<(), String> {
                 };
                 item.set_text(text).map_err(|error| error.to_string())?;
             }
-            current.entries = entries;
+            applied.entries = entries;
             Ok(())
         }
         MenuChange::Rebuild => {
@@ -542,7 +1118,7 @@ fn apply_menu(tray: &TrayIcon, entries: Vec<MenuEntry>) -> Result<(), String> {
                 build_menu(tray.app_handle(), &entries).map_err(|error| error.to_string())?;
             tray.set_menu(Some(menu.clone()))
                 .map_err(|error| error.to_string())?;
-            *applied = Some(AppliedMenu { entries, menu });
+            *applied = AppliedMenu { entries, menu };
             Ok(())
         }
     }
@@ -555,6 +1131,7 @@ fn menu_event(app: &AppHandle, id: &str) {
         "sessions" => super::show_window(app, "sessions"),
         "statistics" => super::show_window(app, "statistics"),
         "settings" => super::show_window(app, "settings"),
+        "connect-agy" => super::request_connect_agy(app),
         "quit" => app.exit(0),
         other => {
             if let Some(key) = other.strip_prefix("account:") {
@@ -564,6 +1141,8 @@ fn menu_event(app: &AppHandle, id: &str) {
                     seatswap_core::switcher::UnsavedPolicy::Refuse,
                     None,
                 );
+            } else if let Some(acc) = other.strip_prefix("codex:") {
+                super::request_switch_codex(app, acc.to_string());
             }
         }
     }
@@ -1048,9 +1627,11 @@ mod tests {
         assert!(!menu.contains("94"), "{menu}");
 
         let tip = tooltip(&snapshot_with(views, None), now);
-        assert!(tip.starts_with("AC · Acme — session 15 %"), "{tip}");
-        assert!(tip.contains("week 82 %"), "{tip}");
-        assert!(!tip.contains("94"), "{tip}");
+        let first_line = tip.lines().next().unwrap_or("");
+        assert!(first_line.starts_with("AC · Acme — session 15 %"), "{tip}");
+        assert!(first_line.contains("week 82 %"), "{tip}");
+        assert!(!first_line.contains("94"), "{tip}");
+        assert!(tip.contains("\nFable week 94 %"), "{tip}");
     }
 
     fn snapshot_with(views: Vec<AccountView>, error: Option<&str>) -> Snapshot {
@@ -1058,6 +1639,7 @@ mod tests {
             accounts: Vec::new(),
             provider_subscriptions: Vec::new(),
             codex_logins: Vec::new(),
+            tray_providers: Vec::new(),
             active_id: views
                 .iter()
                 .find(|view| view.is_active)
@@ -1076,5 +1658,556 @@ mod tests {
             claude_config_dir: String::new(),
             claude_not_set_up: false,
         }
+    }
+
+    fn tray_provider_view(
+        provider: seatswap_core::store::TrayProvider,
+        found: bool,
+        abbr: &str,
+        label: &str,
+        account_color: Option<&str>,
+        usage: Option<Usage>,
+    ) -> super::super::providers_rt::TrayProviderView {
+        super::super::providers_rt::TrayProviderView {
+            provider,
+            found,
+            abbr: abbr.to_string(),
+            label: label.to_string(),
+            account_color: account_color.map(str::to_string),
+            usage,
+            credits: None,
+            not_running: false,
+            can_connect: false,
+            error: None,
+        }
+    }
+
+    #[test]
+    fn desired_tray_gauges_filters_to_enabled_and_found_in_configured_order() {
+        use seatswap_core::store::{TrayColorMode, TrayGaugeConfig, TrayProvider};
+
+        let mut snapshot = snapshot_with(
+            vec![view("PR", "Private", true, None, LoginState::Ok)],
+            None,
+        );
+        snapshot.tray_providers = vec![
+            tray_provider_view(TrayProvider::Google, true, "GO", "Google", None, None),
+            tray_provider_view(TrayProvider::Codex, false, "OA", "OpenAI", None, None),
+            tray_provider_view(TrayProvider::Ollama, true, "OL", "Ollama", None, None),
+        ];
+        let settings = Settings {
+            tray_gauges: vec![
+                TrayGaugeConfig {
+                    provider: TrayProvider::Ollama,
+                    enabled: true,
+                    color: TrayColorMode::Provider,
+                },
+                TrayGaugeConfig {
+                    provider: TrayProvider::Google,
+                    enabled: false,
+                    color: TrayColorMode::Provider,
+                },
+                TrayGaugeConfig {
+                    provider: TrayProvider::Codex,
+                    enabled: true,
+                    color: TrayColorMode::Provider,
+                },
+                TrayGaugeConfig {
+                    provider: TrayProvider::Claude,
+                    enabled: true,
+                    color: TrayColorMode::Account,
+                },
+            ],
+            ..Settings::default()
+        };
+        snapshot.settings = Some(settings);
+
+        let desired = desired_gauges(&snapshot);
+        let providers: Vec<TrayProvider> = desired.iter().map(|g| g.provider).collect();
+        assert_eq!(providers, vec![TrayProvider::Ollama, TrayProvider::Claude]);
+        assert_eq!(slot_id(0), "seatswap-1");
+        assert_eq!(slot_id(1), "seatswap-2");
+
+        // Claude not set up with no views and NoLogin -> not found.
+        let mut no_claude = snapshot_with(Vec::new(), None);
+        no_claude.claude_not_set_up = true;
+        assert!(!claude_found(&no_claude));
+        assert!(desired_gauges(&no_claude).is_empty());
+
+        // Fallback gauge when settings is None or error is Some and no gauges match.
+        no_claude.error = Some("watcher failed".to_string());
+        let fallback = desired_gauges(&no_claude);
+        assert_eq!(fallback.len(), 1);
+        assert_eq!(fallback[0].provider, TrayProvider::Claude);
+
+        let mut no_settings = snapshot_with(Vec::new(), None);
+        no_settings.settings = None;
+        let fallback = desired_gauges(&no_settings);
+        assert_eq!(fallback.len(), 1);
+        assert_eq!(fallback[0].provider, TrayProvider::Claude);
+    }
+
+    #[test]
+    fn per_provider_disc_color_switches_independently_between_brand_and_account() {
+        use seatswap_core::store::{TrayColorMode, TrayGaugeConfig, TrayProvider};
+
+        let mut snapshot = snapshot_with(
+            vec![view("PR", "Private", true, None, LoginState::Ok)],
+            None,
+        );
+        snapshot.tray_providers = vec![
+            tray_provider_view(
+                TrayProvider::Google,
+                true,
+                "GO",
+                "Google",
+                Some("#10b981"),
+                None,
+            ),
+            tray_provider_view(
+                TrayProvider::Codex,
+                true,
+                "OA",
+                "OpenAI",
+                Some("#8b5cf6"),
+                None,
+            ),
+            tray_provider_view(TrayProvider::Ollama, true, "OL", "Ollama", None, None),
+        ];
+
+        // Brand colors for all four providers.
+        let claude_brand = provider_icon_spec(
+            &TrayGaugeConfig {
+                provider: TrayProvider::Claude,
+                enabled: true,
+                color: TrayColorMode::Provider,
+            },
+            &snapshot,
+        );
+        assert_eq!(claude_brand.account_color, [0xd9, 0x77, 0x57]);
+
+        let google_brand = provider_icon_spec(
+            &TrayGaugeConfig {
+                provider: TrayProvider::Google,
+                enabled: true,
+                color: TrayColorMode::Provider,
+            },
+            &snapshot,
+        );
+        assert_eq!(google_brand.account_color, [0x25, 0x63, 0xeb]);
+
+        let codex_brand = provider_icon_spec(
+            &TrayGaugeConfig {
+                provider: TrayProvider::Codex,
+                enabled: true,
+                color: TrayColorMode::Provider,
+            },
+            &snapshot,
+        );
+        assert_eq!(codex_brand.account_color, [0x11, 0x13, 0x18]);
+
+        let ollama_brand = provider_icon_spec(
+            &TrayGaugeConfig {
+                provider: TrayProvider::Ollama,
+                enabled: true,
+                color: TrayColorMode::Provider,
+            },
+            &snapshot,
+        );
+        assert_eq!(ollama_brand.account_color, [0xf8, 0xfa, 0xfc]);
+
+        // Switching individual providers to Account uses their account/subscription colour,
+        // falling back to GREY when no account colour exists.
+        let claude_acct = provider_icon_spec(
+            &TrayGaugeConfig {
+                provider: TrayProvider::Claude,
+                enabled: true,
+                color: TrayColorMode::Account,
+            },
+            &snapshot,
+        );
+        assert_eq!(claude_acct.account_color, [0x1e, 0x3a, 0x8a]);
+
+        let google_acct = provider_icon_spec(
+            &TrayGaugeConfig {
+                provider: TrayProvider::Google,
+                enabled: true,
+                color: TrayColorMode::Account,
+            },
+            &snapshot,
+        );
+        assert_eq!(google_acct.account_color, [0x10, 0xb9, 0x81]);
+
+        let codex_acct = provider_icon_spec(
+            &TrayGaugeConfig {
+                provider: TrayProvider::Codex,
+                enabled: true,
+                color: TrayColorMode::Account,
+            },
+            &snapshot,
+        );
+        assert_eq!(codex_acct.account_color, [0x8b, 0x5c, 0xf6]);
+
+        let ollama_acct_missing = provider_icon_spec(
+            &TrayGaugeConfig {
+                provider: TrayProvider::Ollama,
+                enabled: true,
+                color: TrayColorMode::Account,
+            },
+            &snapshot,
+        );
+        assert_eq!(ollama_acct_missing.account_color, GREY);
+    }
+
+    #[test]
+    fn google_and_ollama_tray_icons_render_gemini_split_ring_and_monthly_or_offline_states() {
+        use seatswap_core::store::{TrayColorMode, TrayGaugeConfig, TrayProvider};
+
+        let google_usage = usage(vec![
+            Limit {
+                kind: LimitKind::WeeklyScoped,
+                percent: 40.0,
+                severity: Severity::Normal,
+                resets_at: None,
+                model: Some("Gemini".to_string()),
+                is_active: false,
+            },
+            Limit {
+                kind: LimitKind::Session,
+                percent: 82.0,
+                severity: Severity::Normal,
+                resets_at: None,
+                model: Some("Gemini".to_string()),
+                is_active: false,
+            },
+            Limit {
+                kind: LimitKind::WeeklyScoped,
+                percent: 95.0,
+                severity: Severity::Critical,
+                resets_at: None,
+                model: Some("Claude/GPT".to_string()),
+                is_active: true,
+            },
+        ]);
+        let ollama_monthly = usage(vec![Limit {
+            kind: LimitKind::Other("monthly_credits".to_string()),
+            percent: 29.0,
+            severity: Severity::Normal,
+            resets_at: None,
+            model: None,
+            is_active: true,
+        }]);
+
+        let mut snapshot = snapshot_with(Vec::new(), None);
+        snapshot.settings = Some(Settings {
+            icon_limit: IconLimit::Binding,
+            icon_text: IconText::Percent,
+            ..Settings::default()
+        });
+        snapshot.tray_providers = vec![
+            tray_provider_view(
+                TrayProvider::Google,
+                true,
+                "GO",
+                "Google",
+                None,
+                Some(google_usage),
+            ),
+            tray_provider_view(
+                TrayProvider::Ollama,
+                true,
+                "OL",
+                "Ollama",
+                None,
+                Some(ollama_monthly),
+            ),
+        ];
+
+        let google_cfg = TrayGaugeConfig {
+            provider: TrayProvider::Google,
+            enabled: true,
+            color: TrayColorMode::Provider,
+        };
+        let spec = provider_icon_spec(&google_cfg, &snapshot);
+        assert_eq!(spec.ring, Some((40.0, [0x22, 0xc5, 0x5e])));
+        assert_eq!(spec.ring_extension, Some((82.0, [0xf5, 0x9e, 0x0b])));
+        assert_eq!(spec.text, "82");
+        assert!(!spec.locked);
+
+        // Week-only setting selects Gemini week (40%) without extension.
+        snapshot.settings.as_mut().expect("settings").icon_limit = IconLimit::Week;
+        let week_spec = provider_icon_spec(&google_cfg, &snapshot);
+        assert_eq!(week_spec.ring, Some((40.0, [0x22, 0xc5, 0x5e])));
+        assert_eq!(week_spec.ring_extension, None);
+        assert_eq!(week_spec.text, "40");
+
+        // Ollama monthly credits: single ring arc, percent text.
+        let ollama_cfg = TrayGaugeConfig {
+            provider: TrayProvider::Ollama,
+            enabled: true,
+            color: TrayColorMode::Provider,
+        };
+        let ollama_spec = provider_icon_spec(&ollama_cfg, &snapshot);
+        assert_eq!(ollama_spec.ring, Some((29.0, [0x22, 0xc5, 0x5e])));
+        assert_eq!(ollama_spec.ring_extension, None);
+        assert_eq!(ollama_spec.text, "29");
+        assert!(!ollama_spec.locked);
+
+        // Ollama offline: grey ring (None) and abbr letters even when iconText is Percent.
+        snapshot.tray_providers[1].not_running = true;
+        let offline_spec = provider_icon_spec(&ollama_cfg, &snapshot);
+        assert_eq!(offline_spec.ring, None);
+        assert_eq!(offline_spec.ring_extension, None);
+        assert_eq!(offline_spec.text, "OL");
+        assert!(!offline_spec.locked);
+    }
+
+    #[test]
+    fn provider_tooltips_and_menus_include_weekly_and_model_resets_and_codex_logins() {
+        use super::super::providers_rt::{CodexLoginState, CodexLoginView};
+        use seatswap_core::history::AccountRef;
+        use seatswap_core::providers::{Credits, CODEX_ORG};
+        use seatswap_core::store::TrayProvider;
+
+        let now: DateTime<Utc> = "2026-11-10T12:00:00Z".parse().expect("now");
+        let sess_reset = now + Duration::minutes(90);
+        let week_reset = now + Duration::hours(72);
+
+        let claude_usage = usage(vec![
+            limit(LimitKind::Session, 35.0, false, Some(sess_reset)),
+            limit(LimitKind::WeeklyAll, 62.0, true, Some(week_reset)),
+            Limit {
+                kind: LimitKind::WeeklyScoped,
+                percent: 88.0,
+                severity: Severity::Normal,
+                resets_at: Some(week_reset),
+                model: Some("Sonnet".to_string()),
+                is_active: false,
+            },
+        ]);
+        let codex_usage = usage(vec![
+            limit(LimitKind::Session, 12.0, false, Some(sess_reset)),
+            limit(LimitKind::WeeklyAll, 48.0, true, Some(week_reset)),
+            Limit {
+                kind: LimitKind::WeeklyScoped,
+                percent: 25.0,
+                severity: Severity::Normal,
+                resets_at: Some(week_reset),
+                model: Some("GPT-5.3-Codex-Spark".to_string()),
+                is_active: false,
+            },
+        ]);
+        let google_usage = usage(vec![
+            Limit {
+                kind: LimitKind::Session,
+                percent: 50.0,
+                severity: Severity::Normal,
+                resets_at: Some(sess_reset),
+                model: Some("Gemini".to_string()),
+                is_active: false,
+            },
+            Limit {
+                kind: LimitKind::WeeklyScoped,
+                percent: 20.0,
+                severity: Severity::Normal,
+                resets_at: Some(week_reset),
+                model: Some("Gemini".to_string()),
+                is_active: false,
+            },
+            Limit {
+                kind: LimitKind::Session,
+                percent: 10.0,
+                severity: Severity::Normal,
+                resets_at: Some(sess_reset),
+                model: Some("Claude/GPT".to_string()),
+                is_active: false,
+            },
+            Limit {
+                kind: LimitKind::WeeklyScoped,
+                percent: 40.0,
+                severity: Severity::Normal,
+                resets_at: Some(week_reset),
+                model: Some("Claude/GPT".to_string()),
+                is_active: false,
+            },
+        ]);
+        let ollama_usage = usage(vec![Limit {
+            kind: LimitKind::Other("monthly_credits".to_string()),
+            percent: 29.2,
+            severity: Severity::Normal,
+            resets_at: Some("2026-12-03T00:00:00Z".parse().expect("until")),
+            model: None,
+            is_active: true,
+        }]);
+
+        let mut snapshot = snapshot_with(
+            vec![view(
+                "PR",
+                "Private",
+                true,
+                Some(claude_usage),
+                LoginState::Ok,
+            )],
+            None,
+        );
+        snapshot.codex_logins = vec![
+            CodexLoginView {
+                account: AccountRef {
+                    acc: "0f3a6c2e-7b1d-4e9a-8c5f-2d4b6a8e0c13".to_string(),
+                    org: CODEX_ORG.to_string(),
+                },
+                abbr: "OA".to_string(),
+                label: "OpenAI".to_string(),
+                color: "#10b981".to_string(),
+                plan: Some("Plus".to_string()),
+                live: true,
+                usage: Some(codex_usage.clone()),
+                state: CodexLoginState::Ok,
+                message: None,
+                remove_note: None,
+            },
+            CodexLoginView {
+                account: AccountRef {
+                    acc: "7d2b9e4c-1a3f-4c5e-8b6d-9f0a1c2e3d4b".to_string(),
+                    org: CODEX_ORG.to_string(),
+                },
+                abbr: "O2".to_string(),
+                label: "OpenAI 2".to_string(),
+                color: "#8b5cf6".to_string(),
+                plan: Some("Pro".to_string()),
+                live: false,
+                usage: Some(usage(vec![limit(
+                    LimitKind::WeeklyAll,
+                    20.0,
+                    true,
+                    Some(week_reset),
+                )])),
+                state: CodexLoginState::Ok,
+                message: None,
+                remove_note: None,
+            },
+        ];
+        let mut ollama_view = tray_provider_view(
+            TrayProvider::Ollama,
+            true,
+            "OL",
+            "Ollama",
+            None,
+            Some(ollama_usage),
+        );
+        ollama_view.credits = Some(Credits {
+            left: 212.4,
+            allowance: Some(300.0),
+            until: Some("2026-12-03T00:00:00Z".parse().expect("until")),
+            purchased: Some(0.0),
+        });
+        snapshot.tray_providers = vec![
+            tray_provider_view(
+                TrayProvider::Google,
+                true,
+                "GO",
+                "Google",
+                None,
+                Some(google_usage),
+            ),
+            tray_provider_view(
+                TrayProvider::Codex,
+                true,
+                "OA",
+                "OpenAI",
+                Some("#10b981"),
+                Some(codex_usage),
+            ),
+            ollama_view,
+        ];
+
+        // Claude tooltip & menu include whole-account 5h/weekly resets and Sonnet model line.
+        let claude_tip = provider_tooltip(TrayProvider::Claude, &snapshot, now);
+        assert!(claude_tip.contains("week 62 % (resets "), "{claude_tip}");
+        assert!(
+            claude_tip.contains("\nSonnet week 88 % (resets "),
+            "{claude_tip}"
+        );
+        let claude_menu = provider_menu_entries(TrayProvider::Claude, &snapshot, now);
+        assert!(claude_menu.iter().any(|entry| matches!(
+            entry,
+            MenuEntry::Info { id, text }
+                if id == "claude-summary"
+                    && text.contains("session 35 % (resets ")
+                    && text.contains("week 62 % (resets ")
+        )));
+        assert!(claude_menu.iter().any(|entry| matches!(
+            entry,
+            MenuEntry::Info { text, .. } if text.contains("Sonnet week 88 % (resets ")
+        )));
+
+        // Codex tooltip includes weekly reset and Spark model line; menu lists clickable logins
+        // plus whole-account 5h/weekly reset and per-model info lines.
+        let codex_tip = provider_tooltip(TrayProvider::Codex, &snapshot, now);
+        assert!(codex_tip.contains("week 48 % (resets "), "{codex_tip}");
+        assert!(
+            codex_tip.contains("\nGPT-5.3-Codex-Spark week 25 % (resets "),
+            "{codex_tip}"
+        );
+        let codex_menu = provider_menu_entries(TrayProvider::Codex, &snapshot, now);
+        assert!(codex_menu.iter().any(|entry| matches!(
+            entry,
+            MenuEntry::Item { id, text }
+                if id == "codex:0f3a6c2e-7b1d-4e9a-8c5f-2d4b6a8e0c13"
+                    && text.starts_with("OA  OpenAI   48 % · ")
+                    && text.ends_with(" ✓")
+        )));
+        assert!(codex_menu.iter().any(|entry| matches!(
+            entry,
+            MenuEntry::Item { id, text }
+                if id == "codex:7d2b9e4c-1a3f-4c5e-8b6d-9f0a1c2e3d4b"
+                    && text.starts_with("O2  OpenAI 2   20 % · ")
+                    && !text.ends_with(" ✓")
+        )));
+        assert!(codex_menu.iter().any(|entry| matches!(
+            entry,
+            MenuEntry::Info { id, text }
+                if id == "codex-summary"
+                    && text.contains("session 12 % (resets ")
+                    && text.contains("week 48 % (resets ")
+        )));
+        assert!(codex_menu.iter().any(|entry| matches!(
+            entry,
+            MenuEntry::Info { text, .. } if text.contains("GPT-5.3-Codex-Spark week 25 %")
+        )));
+
+        // Google tooltip & menu show Gemini + Claude/GPT lines and Connect agy when applicable.
+        let google_tip = provider_tooltip(TrayProvider::Google, &snapshot, now);
+        assert!(
+            google_tip.contains("GO · Google\nGemini — 5h 50 % (resets "),
+            "{google_tip}"
+        );
+        assert!(
+            google_tip.contains("\nClaude/GPT — 5h 10 % (resets "),
+            "{google_tip}"
+        );
+
+        snapshot.tray_providers[0].usage = None;
+        snapshot.tray_providers[0].can_connect = true;
+        let google_menu = provider_menu_entries(TrayProvider::Google, &snapshot, now);
+        assert!(google_menu.iter().any(|entry| matches!(
+            entry,
+            MenuEntry::Item { id, text } if id == "connect-agy" && text == "Connect agy…"
+        )));
+
+        // Ollama tooltip & menu show monthly credits and offline state.
+        let ollama_tip = provider_tooltip(TrayProvider::Ollama, &snapshot, now);
+        assert!(
+            ollama_tip.contains("OL · Ollama — month 29 % ($212.40 of $300 left · resets "),
+            "{ollama_tip}"
+        );
+        snapshot.tray_providers[2].not_running = true;
+        let ollama_off = provider_tooltip(TrayProvider::Ollama, &snapshot, now);
+        assert_eq!(ollama_off, "OL · Ollama — local server not running");
+        let ollama_menu = provider_menu_entries(TrayProvider::Ollama, &snapshot, now);
+        assert!(ollama_menu.iter().any(|entry| matches!(
+            entry,
+            MenuEntry::Info { text, .. } if text.contains("local server not running")
+        )));
     }
 }
