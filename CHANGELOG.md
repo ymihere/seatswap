@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.11.0] - 2026-12-30
+
 ### Added
 
 - **Unified multi-provider pop-up panel in toolbar gauge order:** removed the separate *Other
