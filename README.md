@@ -16,7 +16,7 @@ history with statistics of what each subscription was used for and what it gives
 Code's status line.
 
 <p>
-  <img src="docs/images/panel-dark.png" alt="The pop-up in the dark theme: a login warning, auto-burn's line with account chips and a waiting switch, the sessions line, three Claude accounts with usage rings, bars and reset times, the OpenAI (Codex) card with two saved logins, the live one marked, and the Ollama card" width="380">
+  <img src="docs/images/panel-dark.png" alt="The pop-up in the dark theme: a login warning, collapsible Claude, Gemini, Codex and Ollama groups in toolbar gauge order, auto-burn inside the Claude group, three Claude accounts, the Gemini account with Gemini and Claude/GPT bars, two saved Codex accounts with Switch, and the Ollama account with its Month ring, Month bar and USD summary" width="380">
   <img src="docs/images/panel-light.png" alt="The same pop-up in the light theme" width="380">
 </p>
 
@@ -118,31 +118,30 @@ a running Claude Code session follows has not been tried on a Mac.
   Names that differ only in case are one organization. The project log travels with the history
   folder, so every host shows the same names once the folder has synced. History can be exported as
   CSV or JSON, and another history folder's files imported by hand.
-- **Usage at a glance.** The icon ring shows the active account's binding limit, coloured green,
-  amber or red. Inside the ring the icon shows the account's letters, or with *Settings → General →
-  The tray icon shows* the ring's percent (100 % shown as 99, so it stays two digits). The pop-up shows every account's session (5 h) and weekly limits, with the time
-  until each one resets — and its plan, such as "Team Premium".
-- **Google card.** Shows the plan, the 5h and weekly limits and their resets of the Google account
-  the Antigravity CLI (`agy`) is signed in to. When `agy` is installed, the card offers **Connect agy**:
-  it sets `agy`'s status line to `seatswap statusline` (the settings file is backed up first, and a
-  status line you set yourself is never replaced). Restart open `agy` sessions; the numbers appear with
-  `agy`'s next status line. `agy` then shows your own status line layout (below), with the Google
-  subscription's badge and the 5h and week of the model group the session runs on (Gemini or
-  Claude/GPT). The account is also a subscription in *Settings → Accounts* and in the
-  statistics: price, plan and weekly use. No switching, and the numbers move only while `agy` runs
-  interactively.
-- **OpenAI (Codex) and Ollama cards.** With a switch in *Settings → Providers*, the pop-up shows an
-  OpenAI card and an Ollama card. The OpenAI card lists every saved Codex login, marks the live one
-  and can switch Codex to another; an inactive login renews itself when its token expires. The
-  Ollama card shows credits left, reset date, spend in the last 24 h, or session and weekly limits on
-  an old plan. Both are off by default. A Codex login found in Codex's folder and an Ollama server
-  found on `PATH` or named by this host's stored subscription are still read while a card is off,
-  so their work is counted; a stopped Ollama says `Ollama is not running.` quietly. seatswap writes
-  Codex's `auth.json` only when switching between saved logins; sign-in and sign-out
-  stay Codex's own (`codex login`). Codex reads that file only when a session starts, so a switch
-  reaches new Codex sessions; running ones keep their login until they restart. On Windows a Codex
-  login is larger than one Credential Manager entry (2,560 bytes), so those copies are private files
-  in seatswap's `secrets` folder; Codex switching works there too.
+- **Usage at a glance.** Up to four connected toolbar gauges (**Claude**, **Gemini**, **Codex**,
+  **Ollama**) show each enabled and found provider in your chosen order, using either the provider's
+  brand colour or the active account's colour. Each ring shows the binding limit (with a split arc
+  when the 5h window exceeds the week), coloured green, amber or red; inside the ring sit the
+  account's letters or percent (100 % shown as 99, so it stays two digits). Clicking opens the
+  pop-up with collapsible provider groups in the same order as the toolbar gauges and unified cards
+  with outer main-limit rings, inner 5h rings, horizontal usage bars and reset times.
+- **Gemini (`agy`) group.** Polls `agy login --status` and `agy usage --json` automatically when
+  `agy` is on `PATH` (and accepts live `seatswap statusline` readings), showing the Gemini outer/inner
+  rings plus horizontal bars for **Gemini**, **Gemini · 5h**, **Claude/GPT** and **Claude/GPT · 5h**.
+  When `agy` is installed without a status line yet, the card offers **Connect** (`seatswap statusline`,
+  backing up `agy`'s settings file first and never replacing a custom status line). The account is
+  also a subscription in *Settings → Accounts* and in Statistics.
+- **Codex and Ollama groups.** With their switches in *Settings → Providers*, the pop-up shows a
+  **Codex** group (one full card per saved Codex login, marking the active one and switching Codex
+  to another with `Switch` or a click on its gauge; inactive logins renew themselves before expiry)
+  and an **Ollama** group (a `Month` ring, `Month` bar and compact USD credits + 24h spend summary,
+  or `Week`/`Session` on legacy plans). Both switches are off by default; found Codex logins and
+  Ollama servers are still read for Statistics and toolbar gauges while their pop-up switch is off,
+  and a stopped Ollama says `Ollama is not running.` quietly. seatswap writes Codex's `auth.json`
+  only when switching between saved logins; sign-in and sign-out stay Codex's own (`codex login`),
+  and running Codex sessions keep their login until they restart. On Windows, saved Codex logins are
+  kept as private files in seatswap's `secrets` folder because they exceed Credential Manager's
+  2,560-byte limit.
 - **Auto-burn.** Switched on, seatswap moves between accounts by itself so that as little work as
   possible is blocked and as little quota as possible expires: it moves to an account that is at
   risk of losing quota at its weekly reset (8 working hours of slack or less), and switches before
