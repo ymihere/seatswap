@@ -1010,12 +1010,22 @@ is sent. Each found provider can also display its own toolbar gauge independentl
 switch (§8, §10), and saved Codex logins stay populated for the Codex toolbar gauge's right-click
 menu whenever Codex is found and enabled in `trayGauges`, even while `codexCard` is off.
 
-**The cards.** Two more usage sources are shown as cards under the account cards in the pop-up,
-under a thin heading "Other providers". Each card has its own switch and is off by default; while
-it is off, the pop-up shows no card for it, but a found provider is still polled (above) and its
-reading recorded. The Sessions area is separate:
-while *Read sessions* is on it reads Codex's rollout files whatever the Codex card says (§11.4).
-Neither card signs in or out, refreshes the live login, or sends a request that generates text.
+**The provider groups.** All visible providers (**Claude**, **Gemini**, **Codex**, **Ollama**) are
+rendered as peer brand-tinted groups (`.group.g-<provider>`) in exact top-to-bottom
+`settings.trayGauges` order (matching the toolbar gauge strip's left-to-right order). Each
+non-Claude provider keeps its own `*Card` switch (`codexCard` and `ollamaCard` off by default,
+`googleCard` on by default); while a switch is off, the pop-up hides that provider's group, while a
+found provider is still polled (above), recorded in history, and displayed in its toolbar gauge if
+enabled in `trayGauges`. Every account across all four providers uses the same card layout (left
+accent stripe, 64 × 64 circular SVG gauge, badge + label + time-left + hover edit pencil + Active /
+Switch / Connect status, meta row, and horizontal usage bars): Codex renders one card per saved
+login (each inactive login switchable via its Switch button or clicking its gauge, plus `+ Add` in
+the Codex group header with inline `codex login` instructions), Gemini renders `Gemini` /
+`Gemini · 5h` rings with `Claude/GPT` bars and `Connect agy` before its first reading, and Ollama
+renders a `Month` ring and `Month` bar (`monthly_credits`, reset day) followed by a compact USD
+summary note (or `Ollama is not running.` when offline). The Sessions area is separate: while *Read
+sessions* is on it reads Codex's rollout files whatever the Codex card says (§11.4). Neither
+provider card signs in or out, refreshes the live login, or sends a request that generates text.
 Their readings go into the history like a Claude account's, under an organization of their own.
 
 **Codex.** The card reads `<codex folder>/auth.json`: the `codexHome` setting when set, else
@@ -1505,7 +1515,7 @@ write failure is named on standard error and never stops the start. Nothing is w
 
 ### 9.2 Placing the pop-up
 
-- **Work-area anchoring (all non-Wayland platforms):** when the pop-up opens, seatswap selects the monitor containing the pointer using the full monitor rectangle (because a tray click lies inside the desktop toolbar outside the usable work area) and records both the full monitor and `monitor.work_area()` in the opening's anchor. When no pointer position is available (for example `seatswap panel` from a keyboard shortcut), seatswap derives a synthetic anchor on the toolbar edge whenever `work_area` has a bottom or top strut, or else at the monitor centre. Horizontally the panel centres on the pointer; vertically it sits above the pointer in the lower half of the monitor and below it in the upper half, clamped on all four edges to `work_area`. Because a bottom-toolbar click sits at or below `work_area.bottom`, `y + height` stays locked to `work_area.bottom` whenever the panel's height grows or shrinks (for example after dismissing a switch warning banner).
+- **Work-area anchoring & height clamping (all non-Wayland platforms):** when the pop-up opens, seatswap selects the monitor containing the pointer using the full monitor rectangle (because a tray click lies inside the desktop toolbar outside the usable work area) and records both the full monitor and `monitor.work_area()` in the opening's anchor. When no pointer position is available (for example `seatswap panel` from a keyboard shortcut), seatswap derives a synthetic anchor on the toolbar edge whenever `work_area` has a bottom or top strut, or else at the monitor centre. Requested logical heights in `fit_panel`, visible `show`, and `reveal` are clamped to `max(240, floor(work_area.height / scale) - 12)` (`clamp_panel_height`) while shorter heights pass through unclamped; the pop-up reports its natural unscrolled content height (`panel.offsetHeight - scroller.clientHeight + scroller.scrollHeight`) and scrolls its middle container (`#panel-scroll`) with fixed header and footer whenever clamped. Horizontally the panel centres on the pointer; vertically it sits above the pointer in the lower half of the monitor and below it in the upper half, clamped on all four edges to `work_area`. Because a bottom-toolbar click sits at or below `work_area.bottom`, `y + height` stays locked to `work_area.bottom` whenever the panel's height grows or shrinks (for example after collapsing/expanding a provider group or dismissing a switch warning banner).
 - **Linux X11:** on GTK3/X11, `apply_panel_geometry` sets window gravity to `SouthWest` for lower-half anchors (`NorthWest` for upper-half) and issues `gdk::Window::move_resize` so X11 receives a single atomic `ConfigureWindow(X | Y | Width | Height)` request. This prevents the window manager (such as Cinnamon's Muffin) from clamping a downward move against the pre-shrink height and leaving the panel floating above the toolbar.
 - **Windows and macOS:** anchored to the pointer/monitor `work_area` as above; when shrinking, size is applied before moving down, and when growing, the window moves up before resizing so the bottom edge never dips into the taskbar.
 - **Linux Wayland:** windows can't place themselves, so the compositor decides. The pop-up is a centred, borderless card, like a launcher. It closes on Esc or when it loses focus.
@@ -1596,49 +1606,64 @@ out.
 
 The target is somewhere between the macOS Control Centre and Raycast: one floating card, calm until something needs attention.
 
-- **Card:** 380 px wide, height fitted to the content, 16 px corner radius, 1 px hairline border.
+- **Card & scrolling:** 380 px wide, height fitted to the natural content up to `work_area.height / scale - 12` (clamped with fixed header/footer and an internal `#panel-scroll` area when multi-provider content exceeds the monitor's usable height), 16 px corner radius, 1 px hairline border.
   - Translucent blur where the platform has it: vibrancy on macOS, Mica/Acrylic on Windows 11 (the `window-vibrancy` crate).
   - On Linux, a solid surface with 96 % opacity.
 - **Themes:** dark by default when the system is dark; light follows the system.
   - Dark: background `#0f1115`, cards `#171a21`, text `#e7e9ee`, muted text `#8b93a7`.
   - Light: background `#f6f7f9`, cards `#ffffff`, text `#0f1115`.
+- **Provider groups:** every visible provider (**Claude**, **Gemini**, **Codex**, **Ollama**) sits in a brand-tinted `.group.g-<provider>` frame ordered top-to-bottom by `settings.trayGauges` (matching the toolbar gauge strip left-to-right). Brand discs & tints follow the tray strip: Claude `#d97757`, Gemini `#2563eb`, Codex `#111318` (dark theme: `#07080a` well, `#000000` header, light hairline + ringed disc), Ollama `#f8fafc` (light theme: `#ffffff` well/header, grey hairline + ringed disc). Each group header shows its disc, provider name, account count (`1 account` / `N accounts`), a collapse/expand toggle (`aria-expanded`, refitting the pop-up), and `+ Add` on multi-account providers (Claude opens the add-account view; Codex toggles an inline `codex login` instructions banner). Auto-burn sits inside the Claude group above the Claude cards and moves with it.
 - **Type:** Inter, or the system UI font as a fallback. Numbers use tabular figures so percentages don't jitter.
-- **Gauges:** two concentric rings per account. The outer ring is the week, the inner the 5h session, each the one that counts every model; the week's percent is the large figure in the middle. The bars beside the gauge follow the same order: week, then session, then the per-model limits (a per-model week named by its model, a per-model 5h session `{model} · 5h`). A card with neither, Google's, has no gauge, only the bars. On a plan without a session limit the inner ring is left out (no grey track) and the week's figure sits centred.
+- **Gauges:** every account card across all four providers carries a 64 × 64 circular SVG gauge on the left. The outer ring (`r=26`) is the main limit — `Week` (`weekly_all`) for Claude, Codex, and legacy Ollama; `Gemini` (`weekly_scoped`, `model == "Gemini"`) for Gemini; `Month` (`Other("monthly_credits")`) for Ollama monthly-credit plans (empty grey outer track before any usage is read). The inner ring (`r=18`) is the `5h` limit when present (`Session` for Claude/Codex/legacy Ollama, `Gemini · 5h` for Gemini), omitted completely with the outer percent centred at `y=36` when no `5h` limit exists. Horizontal bars beside the gauge show every limit (`Week`, `Session`, per-model limits such as `Fable`, `Opus`, `Claude/GPT`, `Claude/GPT · 5h`, `gpt-6-astra · 5h`, or Ollama's `Month` bar plus a compact USD summary note).
   - Rings fill with an ease-out animation (400 ms) when the pop-up opens and when values change.
   - Colours follow §7.3, drawn as a soft gradient along the arc, with a faint glow on the red state.
-  - Clicking the gauge of an account that is not in use switches to it, like its Switch button. The pointer becomes a hand over it.
-- **Account colour:** a 3 px accent bar on the card's left edge and the abbreviation badge.
-- **Order:** every account, the active one too, stands by its weekly reset, the week that expires next on top; an account without a weekly reset follows them, and equal resets keep the list order. The provider cards keep their own section.
-- **Active account:** the card is raised (slightly lighter), with a subtle ring in the account colour and an "Active" pill.
-- **Card header:** the badge, the account's name, and after it, muted and small, the time left until the weekly reset in the status line's compact form (`3d 2h`, `14h 3min`, `35min`; tooltip "until the weekly reset"). A logged-out account and one without a weekly reset show none.
+  - Clicking the gauge of an inactive Claude account or inactive saved Codex login switches to it, like its Switch button. The pointer becomes a hand over it.
+- **Account colour:** a 3 px accent bar on the card's left edge and the abbreviation badge on every provider's cards.
+- **Order:** provider groups follow `settings.trayGauges` top-to-bottom. Inside the Claude group, every account — the active one too — stands by its weekly reset, the week that expires next on top; an account without a weekly reset follows them, and equal resets keep the list order. Inside the Codex group, the live login stands first followed by saved logins by abbreviation.
+- **Active account:** each provider's active account card is raised (slightly lighter), with a subtle ring in the account colour and an "Active" pill.
+- **Card header:** the badge, the account's name, and after it, muted and small, the time left until the main limit's reset in the status line's compact form (`3d 2h`, `14h 3min`, `35min`), followed by a hover edit pencil (`✎`) and the status pill or Switch / Connect button. A logged-out account and one without a reset show no time-left.
 - **Closing:** Esc, the × in the header, a click anywhere else (the pop-up loses focus), or a second left click on the tray icon. The pop-up must actually get the keyboard focus when it opens, or none of the first three work (on Cinnamon it did not at first, §17).
-- **Motion:** after a switch, the cards trade places with a 250 ms spring animation. The ticking reset countdowns ("1h 12min") update every minute without flicker. All animation is off when the system asks for reduced motion.
-- **Keyboard:** ↑/↓ moves between accounts, Enter switches, 1–9 switch directly, `,` opens the settings in the large window, Esc closes. The cursor (a blue ring) appears only with the first ↑/↓, starting from the account in use, and is gone again each time the pop-up opens; until then Enter does nothing. Clicking a card does not move it.
+- **Motion:** after a switch, cards within their group trade places with a 250 ms spring animation. The ticking reset countdowns ("1h 12min") update every minute without flicker. All animation is off when the system asks for reduced motion.
+- **Keyboard:** ↑/↓ moves across all visible switchable account cards in visual group order (Claude accounts and inactive saved Codex logins), Enter switches, 1–9 switch directly, `,` opens Settings in the large window, Esc closes. The cursor (a blue ring) appears only with the first ↑/↓, starting from the active Claude account, and is gone again each time the pop-up opens; until then Enter does nothing. Clicking a card does not move it.
 
-**Sessions line.** In the footer next to "+ Add account" the pop-up reads `9 sessions · 2 busy · see the plan` (the mock-up shows it shorter: `3 sessions · 1 busy`), and while someone waits ` · 1 waiting for you` in the warning colour before the plan link. With `readSessions` off there is no line. When the session files cannot be read, their reason stands there muted instead; a newer Claude Code adds a small ⚠ whose tooltip is the warning text. The numbers do not depend on the pop-up being open. `9 sessions` opens the Sessions area; `1 waiting for you` opens Sessions at that session (`sessions?<id>`), and a waiting id the window cannot parse is refused with an error; `see the plan` opens Settings → Auto-burn (`settings/auto-burn`); it shows only while auto-burn has a plan. With no stored account the auto-burn line is `Save an account to start.`
+**Sessions line.** While the Claude group is visible and expanded with auto-burn present, the auto-burn strip carries `9 sessions · 2 busy · see the plan` (and ` · 1 waiting for you` in the warning colour while someone waits). Whenever auto-burn is absent or the Claude group is collapsed or hidden, the fixed footer carries that line beside `Statistics ↗` so session counts and waiting links remain visible. With `readSessions` off there is no line. When the session files cannot be read, their reason stands there muted instead; a newer Claude Code adds a small ⚠ whose tooltip is the warning text. The numbers do not depend on the pop-up being open. `9 sessions` opens the Sessions area; `1 waiting for you` opens Sessions at that session (`sessions?<id>`), and a waiting id the window cannot parse is refused with an error; `see the plan` opens Settings → Auto-burn (`settings/auto-burn`); it shows only while auto-burn has a plan. With no stored account the auto-burn line is `Save an account to start.`
 
-**The auto-burn line.** The line under the cards names every account it mentions as a chip in the account's colour, so a sentence like `On AC until its 5h window is full, about 1h 30min. Then LB.` shows `AC` and `LB` as chips. Where plain text is needed — the tray menu, a notification, the CLI — the same line is printed with each account's abbreviation and no chips.
+**The auto-burn line.** The line in the auto-burn strip at the top of the Claude group names every account it mentions as a chip in the account's colour, so a sentence like `On AC until its 5h window is full, about 1h 30min. Then LB.` shows `AC` and `LB` as chips. Where plain text is needed — the tray menu, a notification, the CLI — the same line is printed with each account's abbreviation and no chips.
 
 ### 11.2 Mock-up
 
 ```
 ╭──────────────────────────────────────────────────────╮
 │  seatswap                           ⟳ 12s ago  ⚙  ✕ │
-│                                                      │
-│ ▌╭────╮  P   Private                       [ Switch ]│
-│ ▌│ 31 │  …@example.com · Ultra                       │
-│ ▌│    │  Week      ██████▏                31 %  Thu  │
-│ ▌╰────╯  Opus      ██▍                    12 %       │
-│                                                      │
-│ ▌╭────╮  AC  Acme ✎                       ● Active   │
-│ ▌│ 48 │  someone@… · Team                            │
-│ ▌│ 97 │  Week      █████████▋             48 %  Sun  │
-│ ▌╰────╯  Session   ████████████████▉   97 % 1h 12min │
-│ ▌        Fable     ████████▋              43 %       │
-│                                                      │
-│  ⚠ AC is almost out. P has room — switch?   [Switch] │
-│                                                      │
-│  + Add account                   3 sessions · 1 busy │
+│ ╭─ ● Claude  2 accounts ▾ ────────────────── + Add ─╮│
+│ │ [Auto-burn] On                           Pause 4h ││
+│ │ ▌╭────╮ PR Private 3d 5h                [ Switch ]││
+│ │ ▌│ 31 │ …@example.com · Ultra                     ││
+│ │ ▌╰────╯ Week     ██████▏             31 %  Thu    ││
+│ │ ▌╭────╮ AC Acme 5d 2h ✎                  ● Active ││
+│ │ ▌│ 48 │ someone@… · Team                          ││
+│ │ ▌│ 97 │ Week     █████████▋          48 %  Sun    ││
+│ │ ▌╰────╯ Session  ████████████████▉   97 % 1h 12m  ││
+│ ╰───────────────────────────────────────────────────╯│
+│ ╭─ ● Gemini  1 account ▾ ───────────────────────────╮│
+│ │ ▌╭────╮ GO Google 4d 20h                 ● Active ││
+│ │ ▌│ 25 │ sam@… · Google AI Pro                     ││
+│ │ ▌╰────╯ Gemini   █████               25 %  Sun    ││
+│ │         Claude/GPT ████              12 %  Tue    ││
+│ ╰───────────────────────────────────────────────────╯│
+│ ╭─ ○ Codex  2 accounts ▾ ─────────────────── + Add ─╮│
+│ │ ▌╭────╮ OA OpenAI 5d 3h                  ● Active ││
+│ │ ▌│ 48 │ Plus                                      ││
+│ │ ▌│ 12 │ Week / Session / gpt-6-astra · 5h         ││
+│ │ ▌╭────╮ O2 OpenAI Lab 3d 16h            [ Switch ]││
+│ ╰───────────────────────────────────────────────────╯│
+│ ╭─ ● Ollama  1 account ▾ ───────────────────────────╮│
+│ │ ▌╭────╮ OL Ollama 18d                    ● Active ││
+│ │ ▌│ 29 │ 127.0.0.1:11434 · Pro                     ││
+│ │ ▌╰────╯ Month    ██████             29.2 %  3 Jan ││
+│ │         212 USD of 300 USD left · 24h 3.18 USD    ││
+│ ╰───────────────────────────────────────────────────╯│
+│                                         Statistics ↗ │
 ╰──────────────────────────────────────────────────────╯
 ```
 

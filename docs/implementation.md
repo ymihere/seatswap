@@ -5512,5 +5512,46 @@ with every sessions pass.
   offline state), per-provider `Provider` | `Account` segmented colour toggle, found/hidden status,
   and `↑` / `↓` + drag-and-drop reordering saving `"trayGauges"` through `save_setting`.
 
+## Plan 1.11: Unified multi-provider pop-up panel
+
+- **`gui/providers_rt.rs`:**
+  - Extends `ProviderView` with `account: Option<AccountRef>`, `abbr: String`, `label: String`, and
+    `color: String`, initialized with each provider's default fallback (`GO` / `#0d9488`,
+    `OA` / `#db2777`, `OL` / `#ea580c`) in `success` (`account: Some(reading.account)`),
+    `last_numbers` (preserving previous identity across failed polls), and `agy_view`.
+  - Adds `refresh_provider_card_metadata(&mut self, subscriptions)` called in `publish()` beside
+    `refresh_codex_login_metadata`: matches Google by `view.account` / `view.email` / first
+    `GOOGLE_ORG` subscription, Codex by `self.codex_live_account` / `view.account` / first
+    `CODEX_ORG` subscription, and Ollama by `view.account` / first `OLLAMA_ORG` subscription,
+    resetting to provider defaults when no subscription exists.
+  - Extends `CodexAnswer` and `CodexLoginView` with `fetched_at: Option<DateTime<Utc>>`, populated
+    on successful live/saved answers and preserved across failed polls in `publish_codex_logins`.
+- **`gui/panel.rs`:**
+  - Adds `clamp_panel_height(wanted_height: f64, anchor: Option<&Anchor>) -> f64`
+    (`PANEL_WORK_AREA_MARGIN = 12.0`, `MIN_CLAMPED_PANEL_HEIGHT = 240.0`), capping logical heights
+    to `max(240.0, floor(work_area.height / scale) - 12.0)` while leaving shorter heights unclamped.
+  - Applies `clamp_panel_height` in `fit_panel`, visible `show`, and `reveal`, storing the clamped
+    logical height in `panel.height` so repeated tall height reports return `FitAction::None` while
+    collapsing a group shrinks cleanly with `y + height` docked to `work_area.y + work_area.height`.
+- **Pop-up UI (`crates/app/ui/index.html`, `panel.css`, `panel.js`, `fixture.js`):**
+  - Flex-column `.panel` (`max-height: 100vh`) with fixed `.panel-header` and `.footer` and
+    scrollable `#panel-scroll`; `measurePanelHeight()` reports natural unscrolled content height
+    (`panel.offsetHeight - scroller.clientHeight + scroller.scrollHeight`).
+  - Removes `#providers` ("Other providers") and footer `#add-btn`; renders peer brand-tinted
+    `.group.g-<provider>` frames in `settings.trayGauges` order (`claude`, `google`, `codex`,
+    `ollama`) with dark Codex black well and light Ollama white well, collapse/expand toggles
+    (`aria-expanded`, `state.collapsedGroups`), `+ Add` on Claude (`setView("add")`) and Codex
+    (inline `codex login` banner), and `.burn-strip` inside `g-claude` (falling back to
+    `.footer-sessions` when burn is null or `g-claude` is collapsed/hidden).
+  - Unified `.card` builder (`provider-card` secondary class on non-Claude cards) across all four
+    providers: 3 px `--accent` stripe, 64 × 64 circular SVG `.gauge` (`Week`/`Session` for Claude &
+    Codex, `Gemini`/`Gemini · 5h` for Gemini, `Month` single ring for Ollama), `.card-top`
+    (badge + label + time-left + hover edit pencil + `Active` / `Switch` / `Connect agy`),
+    `.card-meta-row`, `.usage-rows` (including Ollama's `Month` bar + compact USD summary `.card-note`
+    via `common.js`'s `money(val, "USD")`, and one full card per `codexLogins` entry), cross-group
+    keyboard navigation (`ArrowUp`/`ArrowDown`/`Enter`/`1-9`), `carryCardTimeTexts`, and per-group
+    FLIP reorder animation.
+
+
 
 

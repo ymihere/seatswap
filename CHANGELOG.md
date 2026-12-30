@@ -6,6 +6,31 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Unified multi-provider pop-up panel in toolbar gauge order:** removed the separate *Other
+  providers* section and footer *+ Add account* button; all visible providers (**Claude**,
+  **Gemini**, **Codex**, **Ollama**) now render as peer brand-tinted `.group` frames ordered
+  top-to-bottom by `settings.trayGauges` (matching the toolbar strip left-to-right), with
+  per-provider collapse/expand toggles (`aria-expanded`), contrast-safe dark/light group palettes
+  (dark Codex black well and light Ollama white well), and `+ Add` in the Claude and Codex group
+  headers. Auto-burn sits at the top of the Claude group (falling back to the fixed footer for
+  session counts whenever auto-burn is absent or Claude is collapsed/hidden).
+- **Consistent Claude-style account cards across all four providers:** every Gemini, Codex (one full
+  card per saved login, switchable via `Switch` or clicking the gauge), and Ollama account now uses
+  the shared `.card` layout with its subscription accent stripe, badge, label, time-left, hover edit
+  pencil, 64 × 64 circular SVG gauge (`Week`/`Session` on Claude & Codex, `Gemini`/`Gemini · 5h` on
+  Gemini, `Month` single ring on Ollama), full horizontal usage bars (including Ollama's `Month` bar
+  and compact USD summary note), stale poll timestamps (`fetchedAt` on saved Codex logins), and
+  cross-group keyboard navigation (`↑`/`↓`, `Enter`, `1`–`9`).
+
+### Fixed
+
+- **Pop-up height clamping and internal scrolling on tall multi-provider setups:** `fit_panel`,
+  visible `show`, and `reveal` now clamp logical pop-up heights to `work_area.height / scale - 12`
+  (floored at 240 px) while keeping the header and footer fixed, scrolling the middle `#panel-scroll`
+  region, and keeping the bottom edge flush with `work_area` across group collapse and expand.
+
 ## [1.10.2] - 2026-12-28
 
 ### Added
