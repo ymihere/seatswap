@@ -24,7 +24,9 @@ cargo run -p seatswap -- --claude-config-dir ~/cs-test --data-dir /tmp/sc-data l
 On Windows use the same two options with Windows folders. Setting `HOME` does not move the home
 folder there, so the explicit folders are what keeps a test run away from your real login.
 
-Tests never touch `~/.claude`, `~/.claude.json`, the app's data folder or the system keyring:
+Tests never touch `~/.claude`, `~/.claude.json`, the app's data folder, `~/.codex`
+(`$CODEX_HOME`), `~/.gemini`, `~/.local/share/botrave*`, `~/.dsh` (`$DSH_HOME`),
+`~/.local/state/flash-agents` (`$FLASH_DATA_DIR`), a real Ollama server, or the system keyring:
 they build a fake config folder in a temporary directory and pass every path explicitly. On
 Windows, tests that write to the registry use a throw-away key and delete it afterwards.
 Keep it that way in new tests.
@@ -56,8 +58,8 @@ cd crates/app/ui && python3 -m http.server 8765
 #                   (or #statistics, #statusline, #settings)
 ```
 
-Screenshots for the docs come from that demo data, except Statistics → Overview and Projects,
-which come from the maintainer's test bench (not in this repository). Every name in both is made up.
+All screenshots in `docs/images/` come from `crates/app/ui`'s built-in demo data (with Statistics
+fixtures exported from `seatswap_core`), where every name is made up.
 
 ## Rules the code follows
 

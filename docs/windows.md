@@ -415,19 +415,33 @@ under its own Harness id and folder. Codex's running rule keeps its other half o
 whose last event is younger than the Harness quiet time is running. A running job whose result no
 transcript holds yet is not shown as its session's agent on Windows.
 
-## 15. Codex logins on Windows (1.3.0, 2026-11-18)
+## 15. Codex logins on Windows (1.3.0, 2026-11-18; implemented 2026-11-19)
 
 1.3.0 keeps a copy of every ChatGPT login it sees in Codex's `auth.json`, in the secrets store, so it
-can switch Codex between them (`docs/spec.md` §7.9). On Windows the store is Credential Manager,
-which holds 2560 bytes per entry (section 3). A Codex login (the whole `auth.json` object: id token,
-access token, refresh token, account id) is about 3,900 characters, about 7,800 bytes as UTF-16, so
-the save fails there. Worked out from the sizes; not run on Windows yet.
+can switch Codex between them (`docs/spec.md` §7.9). On Windows Credential Manager holds 2,560 bytes
+per entry (section 3), whereas a Codex login (the whole `auth.json` object: id token, access token,
+refresh token, account id) is about 3,900 characters (~7,800 bytes as UTF-16).
 
-What happens then: the OpenAI card still reads and shows the live login's usage, and the login's row
-says `This login is not saved: {error}`. A switch away from it fails, because a switch saves the live
-login first. Without a keyring (the `0600`-file fallback) the save is not limited by size.
+**Implemented:** on Windows, saved Codex logins are stored as private files in `<data>\secrets`
+(outside Credential Manager), while Claude logins remain in Windows Credential Manager. This avoids
+the 2,560-byte entry limit without splitting Codex tokens across multiple Credential Manager entries.
 
-Not decided: keep Codex copies in the file store on Windows, split one copy over several keyring
-entries (as Claude Code does for its own Credential Manager login, section 13), or leave Windows
-without Codex switching. Each of the first two is a second way to store a secret and needs the owner's
-word.
+## 16. Antigravity, toolbar strip and docked pop-up on Windows (1.9–1.11)
+
+- **Antigravity (`agy`) paths and session probes:** `paths::AgyPaths` resolves
+  `%USERPROFILE%\.gemini\antigravity-cli` and
+  `%USERPROFILE%\.local\share\botrave-agy\antigravity-cli` via `dirs::home_dir()`. Because
+  `harness::RealProc` reports `ProcSource::has_proc_table() == false` on Windows,
+  `AgyPaths::discover_stores` skips `/proc` walks and returns only the deduplicated seed stores.
+- **Polling `agy` without console flashes:** `providers::google::poll_cli` runs `agy login --status`
+  and `agy usage --json` directly with `CREATE_NO_WINDOW` (`0x0800_0000`) on Windows so the GUI
+  subsystem binary (`seatswap-tray.exe`) does not flash a transient console window on each poll.
+- **Tray icon and tooltip:** Win32 `Shell_NotifyIconW` forces every `HICON` into a square
+  `SM_CXSMICON × SM_CYSMICON` slot, which would squash a wide multi-gauge strip. `gui/tray.rs`
+  therefore renders the first configured visible gauge at full `44 × 44` resolution on Windows,
+  while listing all active gauges in the unified right-click menu and the hover tooltip (clamped to
+  127 UTF-16 code units, matching Win32's 128-unit buffer including the closing NUL).
+- **Pop-up work-area clamping and bottom docking:** `gui/panel.rs` anchors the pop-up and clamps
+  tall heights against `monitor.work_area()` (`floor(work_area.height / scale) - 12`, floored at
+  `240`), applying geometry with shrink-then-move when shrinking and move-then-grow when growing so
+  the bottom edge stays flush above a bottom taskbar without dipping into it.

@@ -1,6 +1,6 @@
 [package]
 name = "seatswap"
-description = "Switch Claude Code between Claude accounts with one click (tray app + CLI)"
+description = "Switch Claude Code and Codex accounts and track Claude, Gemini, Codex and Ollama quotas, sessions and value (tray app + CLI)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,7 +8,7 @@ rust-version.workspace = true
 repository.workspace = true
 authors.workspace = true
 readme = "../../README.md"
-keywords = ["claude", "claude-code", "tray", "accounts", "switcher"]
+keywords = ["claude-code", "codex", "gemini", "ollama", "tray"]
 categories = ["command-line-utilities", "gui"]
 
 # One library, two programs (docs/windows.md §6.1): `seatswap-tray` is the same

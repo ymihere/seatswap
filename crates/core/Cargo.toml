@@ -1,6 +1,6 @@
 [package]
 name = "seatswap-core"
-description = "Core of seatswap: Claude Code login files, locks, account store, usage API, switching, history, auto-burn and statistics"
+description = "Core of seatswap: multi-provider quotas, Claude Code and Codex switching, live sessions, history, auto-burn and statistics"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

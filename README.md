@@ -4,16 +4,19 @@
 
 A tray app and command line tool for Linux, Windows and macOS that switches
 [Claude Code](https://docs.anthropic.com/en/docs/claude-code) between several Claude accounts with
-one click. Only the login is swapped. Your `~/.claude` (on Windows `%USERPROFILE%\.claude`) stays
-the same for every account: memory, skills, plugins, hooks, settings and history are shared.
+one click, and switches Codex between saved OpenAI logins just as easily. Only the login is
+swapped. Your `~/.claude` (on Windows `%USERPROFILE%\.claude`) stays the same for every account:
+memory, skills, plugins, hooks, settings and history are shared.
 
-The tray icon shows the active account's abbreviation (or, if you choose, its usage percent) with a
-ring for how much of its limit is used. A click opens a pop-up with the session and weekly usage of
-every stored account, so you can see at a glance which one still has room. Beyond that, seatswap
-can switch by itself so that as little quota as possible expires (auto-burn), switches Codex between
-saved OpenAI logins, shows the running Claude Code, Codex and DeepSeek Harness sessions, keeps a
-history with statistics of what each subscription was used for and what it gives, and builds Claude
-Code's status line.
+In the taskbar or menu bar, a connected toolbar gauge strip shows up to four gauges — **Claude**,
+**Gemini**, **Codex** and **Ollama** — in your chosen order, coloured by provider brand colour or
+account colour, with a split ring when the 5h window exceeds the week. A click opens a
+bottom-docked unified pop-up with collapsible provider groups in the same order as the toolbar
+gauges and unified cards carrying outer/inner rings, horizontal usage bars and reset times. Beyond
+that, seatswap can switch Claude accounts by itself so that as little quota as possible expires
+(auto-burn), tracks live sessions across **Claude Code, Antigravity (`agy`), Codex and DeepSeek
+Harness**, keeps a subscription history with valuation statistics across all four providers, and
+builds the status line for **Claude Code and `agy`**.
 
 <p>
   <img src="docs/images/panel-dark.png" alt="The pop-up in the dark theme: a login warning, collapsible Claude, Gemini, Codex and Ollama groups in toolbar gauge order, auto-burn inside the Claude group, three Claude accounts, the Gemini account with Gemini and Claude/GPT bars, two saved Codex accounts with Switch, and the Ollama account with its Month ring, Month bar and USD summary" width="380">
@@ -21,7 +24,7 @@ Code's status line.
 </p>
 
 <p>
-  <img src="docs/images/window-sessions.png" alt="The large window's Sessions area by project: each project's Claude Code and DeepSeek Harness sessions with their model and status, their agents listed directly under them, a flash job, tokens, last hour and values, and cards for the models, what a switch would cost and the last hour by project" width="760">
+  <img src="docs/images/window-sessions.png" alt="The large window's Sessions area by project: projects with an Antigravity (agy) session and subagent, Claude Code and DeepSeek Harness sessions with their model and status, their agents listed directly under them, a flash job, tokens, last hour and values, and cards for the models (including gpt-6-astra and gemini-3.5-pro-high), what a switch would cost and the last hour by project" width="760">
 </p>
 
 <p>
@@ -29,18 +32,18 @@ Code's status line.
 </p>
 
 <p>
-  <img src="docs/images/window-projects.png" alt="Statistics, Projects page over 5 weeks: organizations with their projects, output tokens, share of API value, Used money, API value, split by subscription and sessions, the lines outside the tree and All work total, the Organization × subscription table, and a project's detail with subscriptions, largest sessions and folders" width="760">
+  <img src="docs/images/window-projects.png" alt="Statistics, Projects page over 5 weeks: organizations with their projects, output tokens, share of API value, Used money, API value, split by subscription (including recorded Google GO work) and sessions, the lines outside the tree and All work total, the Organization × subscription table, and a project's detail with subscriptions, largest sessions and folders" width="760">
 </p>
 
 <p>
-  <img src="docs/images/window-subscriptions.png" alt="Statistics, Subscriptions page over 5 weeks: Each subscription with plan, Paid, money bar, Used, Expired, Extra, API value and × paid, the Week by week grid with extra, open, not read and month badges, and the selected subscription detail with its limit windows, Running now and One full week gives" width="760">
+  <img src="docs/images/window-subscriptions.png" alt="Statistics, Subscriptions page over 5 weeks: Each subscription (Claude, OpenAI, Ollama and Google GO with its recorded API value and × paid), Paid, money bar, Used, Expired, Extra, API value and × paid, the Week by week grid with extra, open, not read and month badges, and the selected subscription detail with its limit windows, Running now and One full week gives" width="760">
 </p>
 
 <p>
-  <img src="docs/images/window-statusline.png" alt="The large window's Status line area: the segment palette, the Left and Right zones with the margin, the options card, and a preview of the line at three terminal widths" width="760">
+  <img src="docs/images/window-statusline.png" alt="The large window's Status line area for Claude Code and agy: the segment palette, the Left and Right zones with the margin, the options card, a preview of the line at three terminal widths, and the field recorder" width="760">
 </p>
 
-*Screenshots show the app's built-in demo data and the made-up worlds of its test bench; every name in them is made up.*
+*Screenshots show the app's built-in demo data; every name in them is made up.*
 
 > **Not affiliated with Anthropic.** seatswap works with Claude Code's own login files and
 > the same endpoints Claude Code uses. They are undocumented and can change with any Claude Code
@@ -51,38 +54,44 @@ Code's status line.
 Built and used daily on **Linux Mint 22 Cinnamon (X11)**. On **Windows 11** version 1.2.2 was
 checked by hand on 2026-11-18: the tray icon and pop-up, a switch that a running Claude Code session
 follows, the notifications, start at login, settings shared with a Linux machine, the status line
-and the Sessions area all work (Claude Code keeps its login in the same file there). The parts new in
-1.3 and 1.4 pass their tests on Windows but have not run on a Windows desktop yet. **macOS** is
+and the Sessions area all work (Claude Code keeps its login in the same file there). The features
+added since 1.3 pass their unit tests and Windows cross-lints and are packaged in the Windows
+release, though they have not been exercised on a Windows desktop yet. **macOS** is
 new: seatswap reads and writes Claude Code's login in the Keychain there, and the tests and a switch
 by the command line ran on macOS 26 (Apple silicon), but it is not used daily yet and a switch that
 a running Claude Code session follows has not been tried on a Mac.
 
 ## Features
 
-- **One-click switch** from the tray menu or the pop-up, or `seatswap use AC`. Running Claude
-  Code sessions pick up the new login on their next request.
+- **One-click switch** for both Claude Code (from the tray menu, the pop-up, or `seatswap use AC`)
+  and saved Codex logins (`Switch` or clicking the gauge in the Codex group, the tray menu, or
+  `seatswap codex switch OA`). Running Claude Code sessions pick up the new login on their next
+  request.
 - **A large window with Sessions, Statistics, Status line and Settings.** The gear in the pop-up (or
   `,`) opens a full window: Sessions, Statistics, Status line and Settings, each with its page.
   Settings holds every setting, plus the account editor that used to sit in the pop-up; the Status
-  line area builds Claude Code's status line (below). `seatswap window [AREA]` opens it from a
-  terminal, and so do the tray's *Sessions…*, *Statistics…* and *Settings…*, each at its area.
-  Every control saves at once.
+  line area builds the status line for Claude Code and `agy` (below). `seatswap window [AREA]` opens
+  it from a terminal, and so do the tray's *Sessions…*, *Statistics…* and *Settings…*, each at its
+  area. Every control saves at once.
 - **The Swap S icon.** A lowercase s with arrow ends on a green square
   (`crates/app/icons/icon.svg`) is the app icon of the launcher, the Windows `.exe`,
-  notifications and every window; the tray icon stays the live account ring. On Linux the tray app
-  also writes its menu entry and icon under `$XDG_DATA_HOME`, so it appears in the applications menu;
-  a symbolic link there, and an entry it did not make, are left alone.
-- **The Sessions area.** It shows every running Claude Code session on this host and, through the
-  shared history folder, on your other hosts: live, with its agents to any depth, its tokens and
-  what they are worth, and the sessions that closed in the last 24 hours, 7 or 30 days. Codex
-  sessions and DeepSeek Harness sessions sit beside them, and a flash job hangs under the Claude
-  Code session that started it, with its workers below; a job already named in a transcript is
-  linked there, and on Windows a running job appears once its result is collected. A closed Codex
-  session is not a row of its own yet, though its tokens are kept and counted in Statistics. A
-  session goes by the name Claude Code shows for it, so a `/rename` shows within a minute; its
-  agents are listed directly under it, each with its model. Numbers on top, two orders (by project →
-  session, or by provider → model → session) and a card for what a switch would cost the running
-  sessions. It updates by itself
+  notifications and every window; the tray icon stays the live toolbar gauge strip. On Linux the tray
+  app also writes its menu entry and icon under `$XDG_DATA_HOME`, so it appears in the applications
+  menu; a symbolic link there, and an entry it did not make, are left alone.
+- **The Sessions area.** It shows every running Claude Code session on this host (including
+  headless/ACP sessions and, on Linux, PID-namespaced sessions such as `bwrap --unshare-pid`) and,
+  through the shared history folder, on your other hosts: live, with its agents to any depth, its
+  tokens and what they are worth, and the sessions that closed in the last 24 hours, 7 or 30 days.
+  **Antigravity (`agy` and `agy acp`)** sessions and nested subagents sit alongside them (read across
+  `~/.gemini/antigravity-cli`, `~/.local/share/botrave-agy/antigravity-cli`, and on Linux any live
+  `--gemini-dir`, with `.pbtxt` titles and `Waiting` status/notifications on `ask_question`), as do
+  Codex sessions and DeepSeek Harness sessions. A flash job hangs under the Claude Code session that
+  started it, with its workers below; a job already named in a transcript is linked there, and on
+  Windows a running job appears once its result is collected. A closed Codex session is not a row of
+  its own yet, though its tokens are kept and counted in Statistics. A session goes by the name
+  Claude Code shows for it, so a `/rename` shows within a minute; its agents are listed directly
+  under it, each with its model. Numbers on top, two orders (by project → session, or by provider →
+  model → session) and a card for what a switch would cost the running sessions. It updates by itself
   (at most twice a second) and needs *Read Claude Code's session files* (on by default); turning it
   on takes effect after a restart.
 - **The Statistics area.** Four pages over the recorded history (**Overview · Subscriptions ·
@@ -110,27 +119,32 @@ a running Claude Code session follows has not been tried on a Mac.
   switch, *Look up prices and the dollar rate*, turns both look-ups off; with it off, API values
   are in US dollars and the column says so. They send a User-Agent and nothing else — no account,
   token or machine data — and with the switch off neither site is contacted.
-- **Projects and organizations.** seatswap groups the folders Claude Code works in into projects
-  (a repository, or a folder), with names you choose, joins for the same project seen in two
-  places, and organizations. Settings → Projects groups projects under their organization and can
-  merge two organizations, split a merged one off again, and move a project to another organization;
-  an organization that comes from a GitHub owner cannot be removed, and an empty one stays dimmed.
-  Names that differ only in case are one organization. The project log travels with the history
-  folder, so every host shows the same names once the folder has synced. History can be exported as
-  CSV or JSON, and another history folder's files imported by hand.
+- **Projects and organizations.** seatswap groups the folders Claude Code, Antigravity (`agy`),
+  Codex and DeepSeek Harness work in into projects (a repository, or a folder), with names you
+  choose, joins for the same project seen in two places, and organizations. Settings → Projects
+  groups projects under their organization and can merge two organizations, split a merged one off
+  again, and move a project to another organization; an organization that comes from a GitHub owner
+  cannot be removed, and an empty one stays dimmed. Names that differ only in case are one
+  organization. The project log travels with the history folder, so every host shows the same names
+  once the folder has synced. History can be exported as CSV or JSON, and another history folder's
+  files imported by hand.
 - **Usage at a glance.** Up to four connected toolbar gauges (**Claude**, **Gemini**, **Codex**,
   **Ollama**) show each enabled and found provider in your chosen order, using either the provider's
-  brand colour or the active account's colour. Each ring shows the binding limit (with a split arc
-  when the 5h window exceeds the week), coloured green, amber or red; inside the ring sit the
-  account's letters or percent (100 % shown as 99, so it stays two digits). Clicking opens the
-  pop-up with collapsible provider groups in the same order as the toolbar gauges and unified cards
-  with outer main-limit rings, inner 5h rings, horizontal usage bars and reset times.
-- **Gemini (`agy`) group.** Polls `agy login --status` and `agy usage --json` automatically when
-  `agy` is on `PATH` (and accepts live `seatswap statusline` readings), showing the Gemini outer/inner
-  rings plus horizontal bars for **Gemini**, **Gemini · 5h**, **Claude/GPT** and **Claude/GPT · 5h**.
-  When `agy` is installed without a status line yet, the card offers **Connect** (`seatswap statusline`,
-  backing up `agy`'s settings file first and never replacing a custom status line). The account is
-  also a subscription in *Settings → Accounts* and in Statistics.
+  brand colour or the active account's colour. Enabled gauges, drag/`↑`/`↓` order, and per-provider
+  `Provider` vs `Account` disc colour are configured under *Settings → General → Look*
+  (`Tray gauges`). Each ring shows the binding limit (with a split arc when the 5h window exceeds
+  the week), coloured green, amber or red; inside the ring sit the account's letters or percent
+  (100 % shown as 99, so it stays two digits). Clicking opens the pop-up with collapsible provider
+  groups in the same order as the toolbar gauges and unified cards with outer main-limit rings,
+  inner 5h rings, horizontal usage bars and reset times; tall pop-ups clamp to the monitor work area
+  and scroll internally while staying docked to the toolbar edge.
+- **Gemini (`agy`) group.** On by default (`googleCard`). Polls `agy login --status` and
+  `agy usage --json` automatically when `agy` is on `PATH` (and accepts live `seatswap statusline`
+  readings), showing the Gemini outer/inner rings plus horizontal bars for **Gemini**,
+  **Gemini · 5h**, **Claude/GPT** and **Claude/GPT · 5h**. When `agy` is installed without a status
+  line yet, the card offers **Connect agy** (`seatswap statusline`, backing up `agy`'s settings file
+  first and never replacing a custom status line). The account is also a subscription in
+  *Settings → Accounts* and in Statistics.
 - **Codex and Ollama groups.** With their switches in *Settings → Providers*, the pop-up shows a
   **Codex** group (one full card per saved Codex login, marking the active one and switching Codex
   to another with `Switch` or a click on its gauge; inactive logins renew themselves before expiry)
@@ -150,10 +164,11 @@ a running Claude Code session follows has not been tried on a Mac.
   from a figure assumed from its plan. *Settings → Auto-burn* also shows **The plan for the next 7
   days** (expected expiry, per-account weekly outlook and 7-day lanes), opened directly by the
   pop-up's *see the plan* link.
-- **Status line for Claude Code.** `seatswap statusline` prints the live account and its limits in
-  Claude Code's status line, and hands the live numbers back to the tray app without an extra
-  request. The large window's Status line area builds the line, previews it at three terminal
-  widths, and turns it on in Claude Code with one button that can be undone.
+- **Status line for Claude Code and `agy`.** `seatswap statusline` prints the live account and its
+  limits in Claude Code's and `agy`'s status line, and hands the live numbers back to the tray app
+  without an extra request. The large window's Status line area builds the line, previews it at three
+  terminal widths (including an *agy session* case), and turns it on in Claude Code with one button
+  that can be undone.
 - **History.** Every usage reading, finished window, switch and agent call is kept in an
   append-only history folder, one JSON Lines file per month and kind, with tokens per project,
   model and 5 minutes, and Ollama's hourly usage. Update every machine that shares a history
@@ -165,14 +180,14 @@ a running Claude Code session follows has not been tried on a Mac.
   you there. The last edit wins, and another computer's edit shows within a few minutes of the
   folder syncing. Logins never travel: log in to each account once on the new computer, and it then
   takes that account's look and price at once.
-- **Running sessions in the pop-up.** seatswap reads Claude Code's session files and transcripts
-  and shows how many sessions run, how many are busy, and how many are waiting for you. Only
-  numbers and names leave the session files and transcripts: model, token counts, folder, session
-  id; never message text.
+- **Running sessions in the pop-up.** seatswap reads Claude Code's (including headless/ACP) and
+  Antigravity's (`agy`) session files and transcripts and shows how many sessions run, how many are
+  busy, and how many are waiting for you. Only numbers and names leave the session files and
+  transcripts: model, token counts, folder, session id; never message text.
 - **Notifications that matter.** When a blocked account is usable again, when the last usable
-  account fills up, or when a session has waited for you for 15 s. A click on a waiting notification
-  opens the Sessions area at that session; with *For sessions on: all hosts*, another host's waiting
-  sessions notify here too, with the delay of the shared folder.
+  account fills up, or when a Claude Code or `agy` session has waited for you for 15 s. A click on a
+  waiting notification opens the Sessions area at that session; with *For sessions on: all hosts*,
+  another host's waiting sessions notify here too, with the delay of the shared folder.
 - **Agent settings.** Two switches decide whether agents may read usage and may switch accounts;
   `seatswap agent-skill install` adds a skill that tells them how.
 - **Logins kept fresh.** Stored logins of inactive accounts are refreshed before they expire, and
@@ -251,12 +266,13 @@ Only the command line, without the tray: `cargo build --release -p seatswap --no
 - **macOS:** start it with `seatswap`. The icon appears in the menu bar; seatswap has no Dock icon.
 
 On every system, seatswap adds itself to the programs started at login (switch it off under
-*Settings → Start at login*).
+*Settings → General → Start at login*).
 
 ## Getting started
 
 1. Log in to your first account in Claude Code as usual (`/login`).
-2. Save it: *Add account…* in the tray menu, or `seatswap add`.
+2. Save it: `+ Add` in the Claude group header of the pop-up, *Add account…* in the tray menu, or
+   `seatswap add`.
 3. Log in to the next account in Claude Code (`/login`) and save it the same way.
 4. Switch with a left click on the icon (pop-up) or from the menu, or `seatswap use <abbr>`.
 
@@ -264,14 +280,20 @@ Each account gets a one- or two-letter abbreviation and a colour, both editable 
 window (*Settings → Accounts*, the ✎ or the badge) or with `seatswap edit <account> --abbr XY --color '#3b82f6'`.
 Clicking an account's badge or ✎ in the pop-up opens that editor.
 
+Codex logins in `~/.codex/auth.json` are discovered and saved automatically, and you can also add
+another Codex login with `+ Add` in the Codex group (once enabled under *Settings → Providers*) and
+switch between saved logins with `Switch`, a click on its gauge, the tray menu, or
+`seatswap codex switch <abbr>`. Gemini (`agy` on `PATH`) and Ollama (`ollama` on `PATH` or an
+existing Ollama subscription) are detected automatically.
+
 ## Usage
 
 | Action | Effect |
 |---|---|
 | Left click on the icon | Open or close the pop-up |
-| Right click | Menu: one entry per account (click to switch), *Open panel…*, *Add account…*, *Sessions…*, *Statistics…*, *Settings…* (each the large window at its area), *Quit seatswap* |
-| Hover | Tooltip with the active account's session and weekly usage |
-| In the pop-up | ↑/↓ move, Enter switches, 1–9 switch directly, `,` settings in the large window, Esc closes |
+| Right click | Unified menu in toolbar gauge order: per-provider sections with clickable Claude accounts and saved Codex logins, limit summaries with reset times, and *Connect agy…* when unconnected, followed by *Open panel…*, *Add account…*, *Sessions…*, *Statistics…*, *Settings…* (each the large window at its area), *Quit seatswap* |
+| Hover | Multi-line tooltip across all visible toolbar gauges with 5h, weekly, per-model/group and monthly limits and reset times |
+| In the pop-up | `↑`/`↓` move across Claude and Codex cards in expanded groups, `Enter` switches, `1`–`9` switch directly, group headers collapse/expand, `,` opens Settings in the large window, `Esc` closes |
 | Account badge or ✎ | That account's editor in the large window (*Settings → Accounts*) |
 
 There is no built-in global shortcut yet. On Linux, bind `seatswap panel` to a key in your
@@ -295,7 +317,7 @@ or a test case, and says what was dropped. Three presets are a click away; *My c
 reproduces the old script.
 
 **The same line in `agy`.** When `agy`'s status line runs `seatswap statusline` (*Connect agy* on
-the Google card sets it), `agy` draws the layout you built here too: the folder, model and effort
+the Gemini card, or *Connect agy…* in the tray menu, sets it), `agy` draws the layout you built here too: the folder, model and effort
 from `agy`, the Google subscription's badge, and the 5h and week of the model's group. Context used,
 session cost, lines changed, per-model % and auto-burn have no value there and are left out. The
 preview's *agy session* case shows how it looks.
@@ -347,7 +369,7 @@ builder edits.
 - A switch that would make busy sessions lose their earlier thinking waits for a quiet moment. A
   switch by hand holds nothing back; to keep your choice, Pause 4h suspends early switching. An
   early switch comes at least 5 minutes after the last switch.
-- Every account has "Auto-burn may use this account"; off, it is never a target. Each switch is
+- Every account has "Auto-burn may use it"; off, it is never a target. Each switch is
   written to the history with its reason.
 
 The plan is visible before it runs: `seatswap burn plan` prints the regime and the plan auto-burn
@@ -382,15 +404,17 @@ percent that expired at each account's reset. Both commands only read.
 
 ```
 seatswap                        start the tray app
-seatswap list                   stored accounts and their cached usage
-seatswap use <account>          switch to an account (id or abbreviation)
-seatswap next                   switch to the next usable account
+seatswap list [--refresh]       stored accounts and their cached usage
+seatswap use <account> [--save-current [LABEL] | --discard-current]
+                                switch to an account (id or abbreviation)
+seatswap next [--save-current [LABEL] | --discard-current]
+                                switch to the next usable account
 seatswap add [--label TEXT]     save the live login as an account
 seatswap edit <account> [--label TEXT] [--abbr XY] [--color '#rrggbb']
-seatswap rm <account>           remove an account and its stored login
+seatswap rm <account> [--yes]   remove an account and its stored login
 seatswap status [--json | --waybar | --i3blocks] [--refresh]
 seatswap status --limits        every account of every provider with its limits, as JSON
-seatswap statusline             Claude Code's status line (reads its JSON from stdin)
+seatswap statusline             Claude Code's and agy's status line (reads JSON from stdin)
 seatswap burn plan [--json]     the early-switching regime and the plan auto-burn follows
 seatswap burn simulate --from YYYY-MM-DD --to YYYY-MM-DD [--without ABBR]
                                 replay the recorded work for the lazy and eager policies
@@ -407,7 +431,7 @@ seatswap agent-skill install|uninstall [--force]   add or remove the skill for a
 
 Every command takes `--claude-config-dir DIR` (default: the setting, then `$CLAUDE_CONFIG_DIR`,
 then `~/.claude`) and `--data-dir DIR` (default: `~/.config/seatswap` on Linux,
-`%APPDATA%\seatswap` on Windows).
+`%APPDATA%\seatswap` on Windows, `~/Library/Application Support/seatswap` on macOS).
 
 On Windows, `seatswap-tray.exe` is the same program without a console window: use it to start
 the tray app, and `seatswap.exe` for everything you want to read in a terminal.
@@ -437,11 +461,13 @@ the tray app, and `seatswap.exe` for everything you want to read in a terminal.
   permissions of your user folder. On Windows, Codex logins are always private files in the
   `secrets` folder, because one does not fit a single Credential Manager entry.
 - **What else it writes:** its own data folder (including `feed.json`, the status line's live
-  numbers, `burn-next.json` and `notification-icon.png`, the picture its notifications show), the
-  one key `statusLine` of Claude Code's `settings.json` when you press *Use in Claude
-  Code*, Codex's `auth.json` when you switch Codex to another saved login, its Linux menu entry and
-  icon under `$XDG_DATA_HOME`, and the entry that starts it at login
-  (`~/.config/autostart/seatswap.desktop` on Linux, the value `seatswap` under
+  numbers, `google.json`, `burn-next.json` and `notification-icon.png`, the picture its notifications
+  show), the one key `statusLine` of Claude Code's `settings.json` when you press *Use in Claude
+  Code*, the one key `statusLine` of `agy`'s `settings.json` (with a `.seatswap-backup` copy first)
+  when you press *Connect agy* or *Connect agy…*, Codex's `auth.json` when you switch Codex to another
+  saved login, its Linux menu entry and icon under `$XDG_DATA_HOME`, and the entry that starts it at
+  login (`~/.config/autostart/seatswap.desktop` on Linux, `~/Library/LaunchAgents/dev.seatswap.app.plist`
+  on macOS, and the value `seatswap` under
   `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` on Windows). On Windows it also registers
   the name its notifications are shown under
   (`HKCU\Software\Classes\AppUserModelId\dev.seatswap.app`).
@@ -455,24 +481,33 @@ the tray app, and `seatswap.exe` for everything you want to read in a terminal.
   card on, when the `ollama` program is on `PATH`, or when this host has an Ollama subscription,
   seatswap asks the Ollama server for the balance and the last 24 h's spend. Both
   cards are off by default, and neither sends a request that generates text.
-- **Google:** seatswap sends Google nothing and reads no Google login. `agy` hands the account's email,
-  plan and quota to `seatswap statusline`, which keeps them in `google.json` in its data folder. The 5h
-  and weekly numbers are recorded in the history under the account's email, so a shared history folder
-  holds that email.
+- **Google:** seatswap reads no Google login token and contacts no Google server directly. When
+  `agy` is on `PATH`, it runs `agy login --status` and `agy usage --json` directly (without a shell)
+  to read Gemini and Claude/GPT quota buckets into `google.json` in its data folder, and `agy` also
+  hands the account's email, plan and quota to `seatswap statusline`. The 5h and weekly quota
+  readings and (with *Read Claude Code's session files* on) 5-minute Google token counts are
+  recorded in history, so a shared history folder holds the account's email when `agy` has reported
+  it.
 - **Sessions and the files behind them:** with *Read Claude Code's session files* on, seatswap also
-  reads Codex's rollout files (`<codex folder>/sessions/YYYY/MM/DD/rollout-*.jsonl`) and thread
+  reads Antigravity (`agy`) transcripts (`brain/<id>/.system_generated/logs/transcript.jsonl`),
+  titles (`annotations/<id>.pbtxt`) and subagent link metadata
+  (`brain/<id>/.system_generated/messages/*.json`) under `~/.gemini/antigravity-cli`,
+  `~/.local/share/botrave-agy/antigravity-cli` and (on Linux) any live `--gemini-dir` stores,
+  Codex's rollout files (`<codex folder>/sessions/YYYY/MM/DD/rollout-*.jsonl`) and thread
   names (`<codex folder>/session_index.jsonl`; the folder is the *Codex folder* setting,
   `$CODEX_HOME` or `~/.codex`), DeepSeek Harness's sessions
   (`$DSH_HOME/sessions` or `~/.dsh/sessions`) and flash-agents' job reports (`$FLASH_DATA_DIR`;
-  else on Windows `%LOCALAPPDATA%\flash-agents`, elsewhere `$XDG_STATE_HOME/flash-agents` or
-  `~/.local/state/flash-agents`). While the saved settings name
+  else on Windows `%LOCALAPPDATA%\flash-agents`, on macOS `~/Library/Application Support/flash-agents`,
+  on Linux `$XDG_STATE_HOME/flash-agents` or `~/.local/state/flash-agents`). While the saved settings name
   no history folder, it reads Dropbox's `info.json` (macOS and Linux `~/.dropbox/info.json`; Windows
   `%APPDATA%\Dropbox\info.json`, then `%LOCALAPPDATA%\Dropbox\info.json`) only to suggest
   `<Dropbox>/seatswap` as the history folder; a file it cannot read is shown with its path and why.
   All of these are read only and never written. seatswap keeps ids, folders, model names, token counts,
-  times, a Claude Code session's title (the one VS Code and `/resume` show) and a DeepSeek Harness
-  session's or Codex thread's own title; message text is never stored, and neither are a flash job's or worker's
-  title or task text (shown in the window and cleared before the report other hosts read).
+  times, a Claude Code session's title (the one VS Code and `/resume` show), an Antigravity
+  session's `.pbtxt` title and subagent parent id, and a DeepSeek Harness session's or Codex thread's
+  own title; prompt, response, message and thinking text are never stored, and neither are a flash
+  job's or worker's title or task text (shown in the window and cleared before the report other hosts
+  read).
 - **Network:** the usage endpoint (`api.anthropic.com/api/oauth/usage`) and Claude Code's token
   endpoint (`platform.claude.com/v1/oauth/token`, with Claude Code's own client id) to refresh
   stored logins. While the Codex card is on or a Codex login file is found,
@@ -485,15 +520,16 @@ the tray app, and `seatswap.exe` for everything you want to read in a terminal.
   accounts or this machine. Nothing else.
 - **Logs and output** never contain a token; at most the last four characters of a refresh token.
 - **What it records:** the history (every usage reading, finished window, switch and agent call,
-  the tokens each session used per project folder, 5 minutes and model, Ollama's hourly usage, and each
-  edit of an account's label, abbreviation, colour or price and of a shared setting) and,
-  for your other hosts, a live report of this host's running sessions (`sessions-now.json`: session
-  names and titles, folders, models and token counts, never an agent's task text or a worker's title). Both go
-  into the history folder: by default `history` in the data folder; the setting `historyDir` can
-  point it at a synced folder so several hosts share it, and then these records travel with that
-  service. From the session files and transcripts seatswap keeps only numbers and names; it never
-  stores message text. *Read Claude Code's session files* off stops reading sessions, transcripts
-  and the Codex and Harness files.
+  the tokens each session used per project folder, 5 minutes and model across Claude Code,
+  Antigravity (`agy`), Codex and DeepSeek Harness, Ollama's hourly usage, and each edit of an
+  account's label, abbreviation, colour or price and of a shared setting) and, for your other hosts,
+  a live report of this host's running sessions (`sessions-now.json`: session names and titles,
+  folders, models and token counts, never an agent's task text or a worker's title). Both go into
+  the history folder: by default `history` in the data folder; the setting `historyDir` can point it
+  at a synced folder so several hosts share it, and then these records travel with that service. From
+  the session files and transcripts seatswap keeps only numbers and names; it never stores prompt,
+  response, message or thinking text. *Read Claude Code's session files* off stops reading sessions,
+  transcripts and the Antigravity, Codex and Harness files.
 - **Locks:** a switch holds Claude Code's own lock files (the renewal locks of the main and the two
   secondary logins, credentials write, identity write) and its own app lock, so it never
   overwrites a login Claude Code is writing. A Codex switch likewise holds the app lock and Codex's
@@ -510,7 +546,7 @@ Whether using a subscription login this way is within Anthropic's terms is for y
 | KDE Plasma, Xfce, MATE | Expected to work (StatusNotifierItem) |
 | GNOME | Needs the AppIndicator extension |
 | Wayland sessions | Expected to work; the pop-up is centred, the compositor places it |
-| Windows 11 | **Checked by hand with 1.2.2** on 2026-11-18: tray icon, pop-up, a switch a running session follows, notifications, start at login, shared settings, status line, Sessions. The parts new in 1.3 and 1.4 pass their tests there but have not run on a desktop yet; Codex logins are now private files in seatswap's `secrets` folder. `seatswap.exe` is the CLI, `seatswap-tray.exe` the same program without a console window (autostart, Start menu). Works while Claude Code keeps its login in `.credentials.json`; a newer Claude Code can move it into Windows Credential Manager, which is not supported yet |
+| Windows 11 | **Checked by hand with 1.2.2** on 2026-11-18: tray icon, pop-up, a switch a running session follows, notifications, start at login, shared settings, status line, Sessions. Features added since 1.3 pass their unit tests and Windows cross-lints and are packaged in the Windows release, though they have not been exercised on a Windows desktop yet; Codex logins are stored as private files in seatswap's `secrets` folder. Because Windows's square tray slot (`Shell_NotifyIconW`) fits one square icon, it displays the first configured gauge at `44 × 44` while the tooltip and right-click menu cover all active gauges. `seatswap.exe` is the CLI, `seatswap-tray.exe` the same program without a console window (autostart, Start menu). Works while Claude Code keeps its login in `.credentials.json`; a newer Claude Code can move it into Windows Credential Manager, which is not supported yet |
 | Windows 10 (1803 or later) | Expected to work; not run yet |
 | macOS 26 (Apple silicon) | **New**: Claude Code's login in the Keychain, running sessions (through `ps`), notifications, the menu-bar icon without a Dock icon, start at login (a LaunchAgent). The tests pass and a switch by the command line ran end to end on 2026-11-21; a switch that a running Claude Code session follows and the tray app in daily use are not checked yet. Release build for Apple silicon only; not signed or notarized |
 

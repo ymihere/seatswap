@@ -2,13 +2,13 @@
 name: seatswap — specification
 status: Draft
 created: 2026-11-10
-updated: 2026-11-25
-tags: [seatswap, spec, claude-code, tray, linux, macos, windows]
+updated: 2026-12-30
+tags: [seatswap, spec, claude-code, codex, gemini, ollama, tray, linux, macos, windows]
 ---
 
 # seatswap — specification
 
-A tray app that switches Claude Code between several Claude accounts (licences) with one click. All accounts share one `~/.claude`, so memory, skills, plugins, hooks, settings and history are the same whichever account is on. The tray icon shows which account is active and how much of its limit is used. A pop-up shows the usage of every stored account side by side.
+A tray app and command line tool that switches Claude Code between several Claude accounts (licences) and switches Codex between saved OpenAI logins with one click, while sharing one `~/.claude` across every Claude account so memory, skills, plugins, hooks, settings and history stay the same. A connected toolbar gauge strip shows up to four providers (**Claude**, **Gemini**, **Codex**, **Ollama**) in your chosen order with brand or account colours and split 5h/weekly rings, and opens a unified bottom-docked pop-up with collapsible provider groups and unified cards. Beyond switching and live limits, seatswap runs auto-burn, tracks live sessions across Claude Code, Antigravity (`agy`), Codex and DeepSeek Harness, records subscription history and valuation statistics across all four providers, and builds the status line for Claude Code and `agy`.
 
 ## Provenance
 
