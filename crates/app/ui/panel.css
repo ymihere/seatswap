@@ -58,23 +58,48 @@ code {
 .panel {
   width: 380px;
   max-width: 380px;
+  max-height: 100vh;
+  display: flex;
+  flex-direction: column;
   /* Never shrink: before the window is first shown its viewport has no width,
      and a shrunk panel measured 2698 px tall (the height fit_panel then used). */
   flex-shrink: 0;
-  padding: 9px 9px 7px;
-  border: 1px solid var(--border);
+  padding: 9px 7px 7px;
+  border: 1px solid var(--border-strong);
   border-radius: var(--radius);
   background: var(--surface);
   overflow: hidden;
 }
 
+.panel-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: thin;
+}
+
+.panel-scroll::-webkit-scrollbar {
+  width: 5px;
+}
+
+.panel-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.panel-scroll::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 999px;
+}
+
 /* ---------- header ---------- */
 
 .panel-header {
+  flex: 0 0 auto;
   display: flex;
   align-items: center;
   gap: 4px;
-  padding: 1px 1px 7px;
+  padding: 1px 3px 7px;
 }
 
 .title {
@@ -134,7 +159,7 @@ code {
   align-items: center;
   justify-content: center;
   gap: 4px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-strong);
   border-radius: 7px;
   padding: 4px 9px;
   background: var(--button-bg);
@@ -334,11 +359,10 @@ input[type="checkbox"] {
   display: flex;
   flex-direction: column;
   gap: 5px;
-  margin-bottom: 7px;
-  padding: 8px 10px;
+  padding: 7px 8px 8px;
   border: 1px solid var(--info-border);
   border-radius: 12px;
-  background: var(--info-bg);
+  background: linear-gradient(var(--info-bg), var(--info-bg)), var(--surface);
 }
 
 .burn-row {
@@ -410,13 +434,195 @@ input[type="checkbox"] {
   margin-top: 1px;
 }
 
-/* ---------- account cards ---------- */
+/* ---------- provider groups ---------- */
 
-.cards {
+html[data-theme="dark"] {
+  --g-quiet: #bcc3d1;
+}
+
+html[data-theme="light"] {
+  --g-quiet: #3d4454;
+}
+
+.groups {
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 8px;
 }
+
+.group {
+  position: relative;
+  border: 1px solid var(--g-line);
+  border-radius: 15px;
+  background: var(--g-bg);
+}
+
+.group-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 5px 0 0;
+  border-radius: 14px 14px 0 0;
+  background: var(--g-head);
+  cursor: pointer;
+  user-select: none;
+}
+
+.group.collapsed .group-head {
+  border-radius: 14px;
+}
+
+.group-toggle {
+  appearance: none;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 100%;
+  padding: 0 6px 0 10px;
+  border: 0;
+  border-radius: 14px 0 0 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+}
+
+.group.collapsed .group-toggle {
+  border-radius: 14px 0 0 14px;
+}
+
+.group-toggle:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+.group-disc {
+  flex: 0 0 auto;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: var(--g-brand);
+  box-shadow: 0 0 0 1.5px var(--g-disc-ring);
+}
+
+.group-name {
+  font-size: 12.5px;
+  font-weight: 650;
+  letter-spacing: 0.01em;
+}
+
+.group-count,
+.group-chevron,
+.group-head .btn.ghost {
+  color: var(--g-quiet);
+}
+
+.group-count {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.group-chevron {
+  flex: 0 0 auto;
+  font-size: 10px;
+  line-height: 1;
+  opacity: 0.78;
+  transition: transform 140ms ease;
+}
+
+.group.collapsed .group-chevron {
+  transform: rotate(-90deg);
+}
+
+.group-add {
+  margin-left: auto;
+  flex: 0 0 auto;
+  padding: 2px 6px;
+  font-size: 11px;
+}
+
+.group-body {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 4px;
+}
+
+.group-empty {
+  padding: 6px 8px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+html[data-theme="dark"] .g-claude {
+  --g-brand: #d97757;
+  --g-disc-ring: transparent;
+  --g-bg: rgba(217, 119, 87, 0.08);
+  --g-head: rgba(217, 119, 87, 0.17);
+  --g-line: rgba(217, 119, 87, 0.42);
+}
+
+html[data-theme="dark"] .g-google {
+  --g-brand: #2563eb;
+  --g-disc-ring: transparent;
+  --g-bg: rgba(37, 99, 235, 0.10);
+  --g-head: rgba(37, 99, 235, 0.26);
+  --g-line: rgba(59, 120, 246, 0.55);
+}
+
+/* Codex on dark: a black well with a light hairline, so the brand's black still reads as a colour. */
+html[data-theme="dark"] .g-codex {
+  --g-brand: #111318;
+  --g-disc-ring: rgba(255, 255, 255, 0.62);
+  --g-bg: #07080a;
+  --g-head: #000000;
+  --g-line: rgba(255, 255, 255, 0.24);
+}
+
+html[data-theme="dark"] .g-ollama {
+  --g-brand: #f8fafc;
+  --g-disc-ring: transparent;
+  --g-bg: rgba(248, 250, 252, 0.08);
+  --g-head: rgba(248, 250, 252, 0.17);
+  --g-line: rgba(248, 250, 252, 0.46);
+}
+
+html[data-theme="light"] .g-claude {
+  --g-brand: #d97757;
+  --g-disc-ring: transparent;
+  --g-bg: rgba(217, 119, 87, 0.10);
+  --g-head: rgba(217, 119, 87, 0.20);
+  --g-line: rgba(217, 119, 87, 0.55);
+}
+
+html[data-theme="light"] .g-google {
+  --g-brand: #2563eb;
+  --g-disc-ring: transparent;
+  --g-bg: rgba(37, 99, 235, 0.07);
+  --g-head: rgba(37, 99, 235, 0.15);
+  --g-line: rgba(37, 99, 235, 0.42);
+}
+
+html[data-theme="light"] .g-codex {
+  --g-brand: #111318;
+  --g-disc-ring: transparent;
+  --g-bg: rgba(17, 19, 24, 0.10);
+  --g-head: rgba(17, 19, 24, 0.19);
+  --g-line: rgba(17, 19, 24, 0.55);
+}
+
+/* Ollama on light: a white well with a grey hairline and a ringed disc. */
+html[data-theme="light"] .g-ollama {
+  --g-brand: #f8fafc;
+  --g-disc-ring: rgba(15, 17, 21, 0.50);
+  --g-bg: #ffffff;
+  --g-head: #ffffff;
+  --g-line: rgba(15, 17, 21, 0.26);
+}
+
+/* ---------- account cards ---------- */
 
 .card {
   position: relative;
@@ -666,8 +872,18 @@ input[type="checkbox"] {
 .card-note {
   color: var(--muted);
   font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
   line-height: 1.35;
   overflow-wrap: anywhere;
+}
+
+.card-note b {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.card-note .not-read {
+  color: var(--muted);
 }
 
 .card-note.error {
@@ -708,104 +924,13 @@ input[type="checkbox"] {
   color: var(--text);
 }
 
-/* ---------- other provider cards ---------- */
+/* ---------- provider card states ---------- */
 
-.providers {
-  margin-top: 11px;
+.card.pending {
+  opacity: 0.72;
 }
 
-.providers-heading {
-  margin: 0 0 6px 1px;
-  color: var(--muted);
-  font-size: 10.5px;
-  font-weight: 600;
-  letter-spacing: 0.02em;
-}
-
-.provider-cards {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-}
-
-/* A provider card has no accent bar. */
-.provider-card::before {
-  display: none;
-}
-
-/* A card without a ring (Ollama credits without the monthly limit) uses the
-   full width for its text. */
-.provider-card.no-gauge {
-  grid-template-columns: minmax(0, 1fr);
-}
-
-/* The saved Codex logins on the OpenAI card (R8): one row per login, the
-   abbreviation chip, the plan, that login's own bars and a "Live" mark. */
-.codex-logins {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  margin-top: 2px;
-}
-
-.codex-login {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  padding: 5px 6px;
-  border: 1px solid transparent;
-  border-radius: 8px;
-}
-
-.codex-login.switchable {
-  cursor: pointer;
-}
-
-.codex-login.switchable:hover {
-  background: var(--hover);
-}
-
-.codex-login.switchable:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 1px;
-}
-
-.codex-login.live {
-  background: var(--hover);
-}
-
-.codex-login.failed {
-  border-color: var(--error-border);
-  background: var(--error-bg);
-}
-
-.codex-login.pending {
-  opacity: 0.6;
-  cursor: progress;
-}
-
-.codex-login-badge {
-  margin-top: 1px;
-}
-
-.codex-login-body {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  min-width: 0;
-  padding-left: 32px;
-}
-
-.codex-login-plan {
-  font-size: 11px;
-  color: var(--muted);
-}
-
-.codex-login.live .codex-login-plan {
-  color: var(--text);
-}
-
-/* The worker's note after a Codex switch, under the OpenAI card. */
+/* The worker's note after a Codex switch, inside the Codex group. */
 .codex-note {
   padding: 5px 7px;
   border-radius: 8px;
@@ -818,43 +943,9 @@ input[type="checkbox"] {
 
 /* A failed poll keeps the last numbers, greyed. */
 .provider-card.stale .gauge,
-.provider-card.stale .usage-rows,
-.provider-card.stale .provider-rows {
+.provider-card.stale .usage-rows {
   opacity: 0.55;
   filter: grayscale(1);
-}
-
-.provider-rows {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  margin-top: 2px;
-}
-
-.provider-row {
-  display: grid;
-  grid-template-columns: 56px minmax(0, 1fr);
-  column-gap: 6px;
-  align-items: baseline;
-  font-size: 11px;
-}
-
-.provider-row-name {
-  color: var(--muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.provider-row-value {
-  min-width: 0;
-  font-variant-numeric: tabular-nums;
-  overflow-wrap: anywhere;
-}
-
-/* A reading that failed stays a row, in the muted grey of a missing value. */
-.provider-row-value.not-read {
-  color: var(--muted);
 }
 
 /* ---------- gauge ---------- */
@@ -1036,11 +1127,12 @@ text.lv-locked {
 }
 
 .footer {
+  flex: 0 0 auto;
   display: flex;
   align-items: center;
   gap: 8px;
-  margin-top: 8px;
-  padding: 1px;
+  margin-top: 7px;
+  padding: 1px 4px;
 }
 
 .footer-sessions {
@@ -1073,11 +1165,6 @@ button.link.footer-waiting {
   color: var(--warn);
   font-size: 10.5px;
   line-height: 1;
-}
-
-.add-btn {
-  padding-left: 3px;
-  font-weight: 600;
 }
 
 @media (prefers-reduced-motion: reduce) {

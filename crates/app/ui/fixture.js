@@ -135,9 +135,65 @@ export function ensureFixture() {
   return fixture;
 }
 
+// Sync subscription identity (`account`, `abbr`, `label`, `color`) onto a
+// provider view or Codex login row from `fixture.providerSubscriptions`,
+// mirroring `gui/providers_rt.rs`'s `refresh_provider_card_metadata`.
+function syncFixtureProviderMetadata(fixture) {
+  const subs = Array.isArray(fixture.providerSubscriptions) ? fixture.providerSubscriptions : [];
+  const findSub = (org, acc) =>
+    (acc
+      ? subs.find((s) => isObject(s.account) && s.account.org === org && s.account.acc === acc)
+      : null) ||
+    subs.find((s) => isObject(s.account) && s.account.org === org) ||
+    null;
+  const defaults = {
+    google: { abbr: "GO", label: "Google", color: "#0d9488" },
+    codex: { abbr: "OA", label: "OpenAI", color: "#db2777" },
+    ollama: { abbr: "OL", label: "Ollama", color: "#ea580c" },
+  };
+  for (const view of fixture.providerCardViews || []) {
+    const def = defaults[view.provider];
+    if (!def) continue;
+    let preferredAcc = isObject(view.account) ? view.account.acc : null;
+    if (view.provider === "google" && !preferredAcc && typeof view.email === "string") {
+      preferredAcc = view.email;
+    } else if (view.provider === "codex" && Array.isArray(fixture.codexLoginRows)) {
+      const live = fixture.codexLoginRows.find((r) => r.live);
+      if (live && isObject(live.account)) preferredAcc = live.account.acc;
+    }
+    const sub = findSub(view.provider, preferredAcc);
+    if (sub) {
+      view.account = clone(sub.account);
+      view.abbr = sub.abbr;
+      view.label = sub.label;
+      view.color = sub.color;
+    } else {
+      view.abbr = def.abbr;
+      view.label = def.label;
+      view.color = def.color;
+    }
+  }
+  for (const row of fixture.codexLoginRows || []) {
+    if (!isObject(row.account)) continue;
+    const sub = subs.find(
+      (s) =>
+        isObject(s.account) &&
+        s.account.org === row.account.org &&
+        s.account.acc === row.account.acc
+    );
+    if (sub) {
+      row.abbr = sub.abbr;
+      row.label = sub.label;
+      row.color = sub.color;
+      row.plan = sub.plan;
+    }
+  }
+}
+
 // The provider views whose card the fixture's settings switch on, as
 // gui/providers_rt.rs sends only the switched-on providers, in its order.
 export function fixtureOpenProviders(fixture) {
+  syncFixtureProviderMetadata(fixture);
   const settings = fixture.settings || {};
   const open = [];
   for (const view of fixture.providerCardViews) {
@@ -207,6 +263,12 @@ function exposeFixtureHooks() {
       fixtureSaveSetting(fixture, "googleCard", false);
       publishFixtureChange();
       return "off";
+    },
+    setSetting(field, value) {
+      if (!fixture) throw new Error("fixture is not ready");
+      fixtureSaveSetting(fixture, String(field), value);
+      publishFixtureChange();
+      return clone(fixture.settings[field]);
     },
     // The bench's money view override: fields the real look-up thread could
     // send but `fixtureMoneyView` would otherwise fill in from the settings or
@@ -507,9 +569,9 @@ function makeFixture() {
       {
         account: { acc: codexSavedId, org: "codex" },
         company: "openai",
-        label: "OpenAI",
+        label: "OpenAI Lab",
         abbr: "O2",
-        color: "#db2777",
+        color: "#f59e0b",
         plan: "Pro",
         price: null,
         priceCurrency: null,
@@ -622,6 +684,7 @@ function makeFixture() {
         plan: "Plus",
         live: true,
         usage: null,
+        fetchedAt: isoIn(-12000),
         state: "ok",
         message: null,
         removeNote: "the live login: switch Codex to another login first to remove it",
@@ -629,8 +692,8 @@ function makeFixture() {
       {
         account: { acc: codexSavedId, org: "codex" },
         abbr: "O2",
-        label: "OpenAI",
-        color: "#db2777",
+        label: "OpenAI Lab",
+        color: "#f59e0b",
         plan: "Pro",
         live: false,
         usage: {
@@ -654,11 +717,13 @@ function makeFixture() {
           ],
           extraUsageEnabled: false,
         },
+        fetchedAt: isoIn(-5 * 60000),
         state: "ok",
         message: null,
       },
     ],
     get codexLogins() {
+      syncFixtureProviderMetadata(this);
       const settings = this.settings || {};
       if (!settings.codexCard) return [];
       const card = this.providerCardViews.find((view) => view.provider === "codex");
@@ -668,6 +733,7 @@ function makeFixture() {
         if (login.live) {
           login.plan = card.plan;
           login.usage = card.usage ? clone(card.usage) : null;
+          login.fetchedAt = card.fetchedAt ?? login.fetchedAt ?? null;
         }
         return login;
       });
@@ -679,6 +745,10 @@ function makeFixture() {
       {
         provider: "codex",
         title: "OpenAI (Codex)",
+        account: { acc: codexAccountId, org: "codex" },
+        abbr: "OA",
+        label: "OpenAI",
+        color: "#db2777",
         plan: "Plus",
         usage: {
           limits: [
@@ -715,11 +785,19 @@ function makeFixture() {
         spend24hError: null,
         fetchedAt: isoIn(0),
         error: null,
+        notRunning: false,
+        email: null,
+        notes: [],
+        canConnect: false,
       },
       {
         provider: "ollama",
         title: "Ollama",
-        plan: null,
+        account: { acc: "ollama", org: "ollama" },
+        abbr: "OL",
+        label: "Ollama",
+        color: "#ea580c",
+        plan: "Pro",
         usage: {
           limits: [
             {
@@ -743,10 +821,18 @@ function makeFixture() {
         spend24hError: null,
         fetchedAt: isoIn(0),
         error: null,
+        notRunning: false,
+        email: null,
+        notes: [],
+        canConnect: false,
       },
       {
         provider: "google",
         title: "Google (Antigravity)",
+        account: { acc: "sam@mail.example", org: "google" },
+        abbr: "GO",
+        label: "Google",
+        color: "#0d9488",
         plan: "Google AI Pro",
         email: "sam@mail.example",
         usage: {
@@ -1380,6 +1466,7 @@ export async function fixtureInvoke(command, args) {
       if (previous && card) {
         previous.plan = card.plan;
         previous.usage = card.usage ? clone(card.usage) : null;
+        previous.fetchedAt = card.fetchedAt ?? previous.fetchedAt ?? null;
       }
       for (const row of fixture.codexLoginRows) row.live = row === target;
       if (card) {
@@ -1388,6 +1475,7 @@ export async function fixtureInvoke(command, args) {
         card.fetchedAt = isoIn(0);
         card.error = null;
       }
+      fixture.providers = fixtureOpenProviders(fixture);
       return previous
         ? `Codex now uses ${target.abbr}. Codex sessions already running keep ${previous.abbr} until they restart.`
         : `Codex now uses ${target.abbr}.`;
@@ -1507,6 +1595,7 @@ export async function fixtureInvoke(command, args) {
           subscription.priceCurrency = code;
         }
       }
+      fixture.providers = fixtureOpenProviders(fixture);
       return clone(subscription);
     }
 

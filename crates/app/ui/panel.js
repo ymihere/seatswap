@@ -24,6 +24,7 @@ import {
   loginDaysLeft,
   mixHex,
   money,
+  plural,
   rgba,
   shortPercent,
   switchControl,
@@ -31,12 +32,32 @@ import {
 } from "./common.js";
 import { currentFixture, ensureFixture } from "./fixture.js";
 
+const DEFAULT_PROVIDER_ORDER = ["claude", "google", "codex", "ollama"];
+
+const PROVIDER_META = {
+  claude: { name: "Claude", canAdd: true },
+  google: { name: "Gemini", canAdd: false },
+  codex: { name: "Codex", canAdd: true },
+  ollama: { name: "Ollama", canAdd: false },
+};
+
+const PROVIDER_DEFAULTS = {
+  google: { abbr: "GO", label: "Google", color: "#0d9488" },
+  codex: { abbr: "OA", label: "OpenAI", color: "#db2777" },
+  ollama: { abbr: "OL", label: "Ollama", color: "#ea580c" },
+};
+
 const state = {
   snapshot: null,
   view: "main",
-  // The account the keyboard cursor (↑/↓, Enter) is on; null = no cursor shown.
-  // Cleared every time the pop-up opens, so it never outlives one use.
-  cursorId: null,
+  // The card the keyboard cursor (↑/↓, Enter) is on (`claude:<id>` or
+  // `codex:<org>:<acc>`); null = no cursor shown. Cleared every time the
+  // pop-up opens, so it never outlives one use.
+  cursorKey: null,
+  // Collapsed provider groups (`"claude"`, `"google"`, `"codex"`, `"ollama"`).
+  collapsedGroups: new Set(),
+  // Inline `codex login` instructions banner inside the Codex group.
+  codexAddOpen: false,
   // The account a switch waits for the person to confirm; only a switch with
   // sessions on a model that loses its thinking asks (spec §2.12).
   confirmSwitchId: null,
@@ -47,31 +68,32 @@ const state = {
   refreshing: false,
   // A snapshot came while the pop-up was hidden and is not drawn yet.
   undrawn: false,
-  // The note a Codex switch left ("Codex now uses O2..."), shown under the
-  // OpenAI card for ten seconds (R8); the timer clears it.
+  // The note a Codex switch left ("Codex now uses O2..."), shown inside the
+  // Codex group for ten seconds (R8); the timer clears it.
   codexNote: null,
   codexNoteTimer: null,
-  // The `org:acc` of the login whose switch is running: every row waits, and
-  // that row says "switching…" until the worker answers.
+  // The `org:acc` of the login whose switch is running: every Codex card waits,
+  // and that card says "switching…" until the worker answers.
   codexPending: null,
-  // The worker's error answer, shown in the OpenAI card until the next click.
+  // The worker's error answer, shown in the Codex group until the next click.
   codexSwitchError: null,
-  // Connect on the Google card is running, and the worker's refusal, shown in
+  // Connect on the Gemini card is running, and the worker's refusal, shown in
   // the card until the next click (spec §7.9).
   agyPending: false,
   agyConnectError: null,
   lastPercents: new Map(),
-  lastCardOrder: [],
-  // Incremental rendering keys and reusable card nodes so background updates
-  // (sessions busy count, poll age, another account's usage) never tear down
-  // unchanged cards, SVG gauges or hover states.
+  // Per-group last card order (for FLIP reorder animation inside Claude & Codex).
+  lastGroupOrder: new Map(),
+  // Incremental rendering keys and reusable group/card nodes so background
+  // updates (sessions busy count, poll age, another account's usage) never tear
+  // down unchanged cards, SVG gauges or hover states.
   sectionKeys: {
     banners: null,
     burnHeader: null,
     burnSessions: null,
-    providers: null,
     footer: null,
   },
+  groupNodes: new Map(),
   cardKeys: new Map(),
   cardNodes: new Map(),
   // Cached Rust-formatted time texts (`${style}|${iso}` -> text) so newly built
@@ -89,8 +111,7 @@ const state = {
   },
 };
 
-// The line both a card and a provider card show when the reply carried no usage
-// limits at all.
+// The line a card shows when the reply carried no usage limits at all.
 const NO_LIMITS_TEXT = "No usage limits in the reply.";
 
 // The quiet line of a provider that is installed but not running (R6): no
@@ -139,9 +160,9 @@ function viewIsActive(view) {
   return isActiveView(view, state.snapshot);
 }
 
-// Every account, the active one too, stands by its weekly reset: the one whose
-// week expires next on top. An account without a weekly reset follows them, and
-// equal resets keep the list order.
+// Every Claude account, the active one too, stands by its weekly reset: the one
+// whose week expires next on top. An account without a weekly reset follows
+// them, and equal resets keep the list order.
 function orderedViews(views) {
   const resetMs = (view) => {
     const week = findLimit(view, "weekly_all");
@@ -156,6 +177,31 @@ function orderedViews(views) {
 function findView(id) {
   if (!id) return null;
   return allViews().find((view) => view.id === id) || null;
+}
+
+function providerViews() {
+  if (!state.snapshot || !Array.isArray(state.snapshot.providers)) return [];
+  return state.snapshot.providers.filter(isObject);
+}
+
+function findProviderView(provider) {
+  return providerViews().find((view) => view.provider === provider) || null;
+}
+
+// The saved Codex logins (R8), one entry per login as the provider thread sends
+// them, the live one first. Empty while the Codex card is off.
+function codexLogins() {
+  if (!state.snapshot || !Array.isArray(state.snapshot.codexLogins)) return [];
+  return state.snapshot.codexLogins.filter(isObject);
+}
+
+// The key a saved Codex login is known by while its switch runs, or null when
+// the snapshot's account is not a full `{acc, org}`.
+function codexAccountKey(account) {
+  if (!isObject(account)) return null;
+  if (typeof account.acc !== "string" || account.acc === "") return null;
+  if (typeof account.org !== "string" || account.org === "") return null;
+  return `${account.org}:${account.acc}`;
 }
 
 function accountLimits(view) {
@@ -187,6 +233,14 @@ function findLimit(view, kind) {
   );
 }
 
+function findScopedLimit(view, kind, model) {
+  return (
+    accountLimits(view).find(
+      (limit) => limitKindName(limit) === kind && limitModel(limit) === model
+    ) || null
+  );
+}
+
 // The limits of one model group, in the reply's order: every per-model week
 // and every 5 h session of one model group (Google's Gemini and Claude/GPT, a
 // Codex model's own 5 h).
@@ -197,11 +251,10 @@ function scopedLimits(view) {
   });
 }
 
-// Every limit that is neither a session nor a week: its own kind name, and
-// the model's name before it when the reply names one (a Codex per-model limit
-// of another length, e.g. "gpt-6-astra · 1d limit").
+// Every limit that is neither a session nor a week nor Ollama's monthly_credits:
+// its own kind name, and the model's name before it when the reply names one.
 function otherLimits(view) {
-  const known = new Set(["session", "weekly_all", "weekly_scoped"]);
+  const known = new Set(["session", "weekly_all", "weekly_scoped", "monthly_credits"]);
   return accountLimits(view)
     .map((limit) => {
       const kind = limitKindName(limit);
@@ -215,16 +268,54 @@ function otherLimits(view) {
     .filter(Boolean);
 }
 
-// Whether a view's usage age is old enough (two minutes) to show.
+// The outer (main) and inner (5h) limits a card's circular `.gauge` renders:
+// - Claude, Codex, legacy Ollama: outer = weekly_all, inner = session
+// - Gemini: outer = weekly_scoped "Gemini" (or first weekly_scoped), inner = session "Gemini"
+// - Ollama monthly-credit plans: outer = monthly_credits, inner = null
+function cardGaugeLimits(provider, view) {
+  if (provider === "google") {
+    const outer =
+      findScopedLimit(view, "weekly_scoped", "Gemini") ||
+      findLimit(view, "weekly_all") ||
+      scopedLimits(view).find((limit) => limitKindName(limit) === "weekly_scoped") ||
+      null;
+    const inner = findScopedLimit(view, "session", "Gemini");
+    return { outer, inner };
+  }
+  if (provider === "ollama") {
+    const monthly = findLimit(view, "monthly_credits");
+    if (monthly) return { outer: monthly, inner: null };
+    return {
+      outer: findLimit(view, "weekly_all"),
+      inner: findLimit(view, "session"),
+    };
+  }
+  return {
+    outer: findLimit(view, "weekly_all"),
+    inner: findLimit(view, "session"),
+  };
+}
+
+function viewPollFailed(view) {
+  if (!isObject(view)) return false;
+  return Boolean(
+    view.error ||
+      view.lastError ||
+      view.notRunning === true ||
+      view.state === "error" ||
+      view.state === "expired"
+  );
+}
+
+// Whether a view's usage age is shown: older than two minutes or after a failed poll.
 function usageAgeShown(view) {
   if (!view || !(view.usage || view.credits) || !view.fetchedAt) return false;
   const time = Date.parse(view.fetchedAt);
   if (!Number.isFinite(time)) return false;
-  return Date.now() - time >= 120000;
+  return viewPollFailed(view) || Date.now() - time >= 120000;
 }
 
-// The age of an account's usage or a provider's last reading, shown once it is
-// older than two minutes.
+// The age of an account's usage or a provider's last reading.
 function usageAge(view) {
   if (!usageAgeShown(view)) return null;
   return h("span", {}, ["usage ", timeNode(view.fetchedAt, "age")]);
@@ -246,9 +337,8 @@ function styleChip(node, abbr, color) {
   return node;
 }
 
-// The one header of an account card and a saved Codex login row (review rule
-// 4): the chip in its colour, the label, any buttons between, and the status
-// on the right. `status` holds the status nodes; an empty list draws none.
+// The one header of every account card: the chip in its colour, the label,
+// time-left and hover edit pencil between, and the status on the right.
 function renderCardTop({ chip, label, extra = [], status = [] }) {
   const text = label || "?";
   const parts = [
@@ -258,6 +348,38 @@ function renderCardTop({ chip, label, extra = [], status = [] }) {
   ];
   if (status.length > 0) parts.push(h("div", { class: "card-status" }, status));
   return h("div", { class: "card-top" }, parts);
+}
+
+// Resolve the Settings target for a card's badge & edit pencil. `window.rs`'s
+// `parse_target` accepts only `[a-z0-9-]+` after `settings/accounts?`, so a
+// subscription whose `acc` is an email (Google) opens `settings/accounts`
+// cleanly instead of failing target validation; a provider without a stored
+// subscription yet opens `settings/providers`.
+function editTargetForAccount(account) {
+  if (typeof account === "string" && account !== "") {
+    return /^[a-z0-9-]+$/.test(account) ? `settings/accounts?${account}` : "settings/accounts";
+  }
+  if (isObject(account) && typeof account.acc === "string" && account.acc !== "") {
+    return /^[a-z0-9-]+$/.test(account.acc)
+      ? `settings/accounts?${account.acc}`
+      : "settings/accounts";
+  }
+  return "settings/providers";
+}
+
+function ollamaHost() {
+  const raw =
+    state.snapshot &&
+    isObject(state.snapshot.settings) &&
+    typeof state.snapshot.settings.ollamaUrl === "string"
+      ? state.snapshot.settings.ollamaUrl.trim()
+      : "";
+  if (!raw) return null;
+  try {
+    return new URL(raw).host || raw;
+  } catch {
+    return raw;
+  }
 }
 
 function loginWarningText(warning) {
@@ -274,6 +396,56 @@ function loginWarningText(warning) {
   if (warning.kind === "tomorrow") return `${name} — login ends tomorrow`;
   if (warning.kind === "ended") return `${name} — login ended, log in again`;
   return "";
+}
+
+// ---------------------------------------------------------------------------
+// provider group ordering & visibility (matches settings.trayGauges)
+// ---------------------------------------------------------------------------
+
+function configuredProviderOrder() {
+  const settings = state.snapshot && isObject(state.snapshot.settings)
+    ? state.snapshot.settings
+    : null;
+  const gauges = settings && Array.isArray(settings.trayGauges) ? settings.trayGauges : null;
+  if (!gauges || gauges.length === 0) return DEFAULT_PROVIDER_ORDER.slice();
+  const seen = new Set();
+  const order = [];
+  for (const entry of gauges) {
+    if (!isObject(entry)) continue;
+    const provider = entry.provider;
+    if (PROVIDER_META[provider] && !seen.has(provider)) {
+      seen.add(provider);
+      order.push(provider);
+    }
+  }
+  for (const provider of DEFAULT_PROVIDER_ORDER) {
+    if (!seen.has(provider)) order.push(provider);
+  }
+  return order;
+}
+
+function claudeEnabledInTray(settings) {
+  if (!settings || !Array.isArray(settings.trayGauges)) return true;
+  const entry = settings.trayGauges.find((item) => isObject(item) && item.provider === "claude");
+  return entry ? entry.enabled === true : true;
+}
+
+function visibleProviders() {
+  if (!state.snapshot) return [];
+  const settings = isObject(state.snapshot.settings) ? state.snapshot.settings : null;
+  const google =
+    (settings ? settings.googleCard === true : true) && findProviderView("google") !== null;
+  const codex =
+    (settings ? settings.codexCard === true : true) &&
+    (codexLogins().length > 0 || findProviderView("codex") !== null);
+  const ollama =
+    (settings ? settings.ollamaCard === true : true) && findProviderView("ollama") !== null;
+  const claude =
+    allViews().length > 0 ||
+    (claudeEnabledInTray(settings) && !state.snapshot.claudeNotSetUp) ||
+    (!google && !codex && !ollama);
+  const visible = { claude, google, codex, ollama };
+  return configuredProviderOrder().filter((provider) => visible[provider]);
 }
 
 // ---------------------------------------------------------------------------
@@ -379,13 +551,35 @@ function viewForKey(view) {
   return copy;
 }
 
-function cardKey(view) {
+function claudeCardKey(view) {
   return JSON.stringify({
     view: viewForKey(view),
     active: viewIsActive(view),
     ageShown: usageAgeShown(view),
     daysLeft: loginDaysLeft(view),
     error: state.errors.accounts[view.id] || null,
+  });
+}
+
+function codexLoginCardKey(login, liveError) {
+  const key = codexAccountKey(login.account);
+  return JSON.stringify({
+    login: viewForKey(login),
+    ageShown: usageAgeShown(login),
+    pending: key !== null && state.codexPending === key,
+    waiting: Boolean(state.codexPending),
+    liveError: liveError || null,
+  });
+}
+
+function providerCardKey(provider, view) {
+  return JSON.stringify({
+    provider,
+    view: viewForKey(view),
+    ageShown: usageAgeShown(view),
+    host: provider === "ollama" ? ollamaHost() : null,
+    agyPending: provider === "google" ? Boolean(state.agyPending) : false,
+    agyConnectError: provider === "google" ? state.agyConnectError || null : null,
   });
 }
 
@@ -472,7 +666,7 @@ function carryCardTimeTexts(oldCard, newCard) {
   }
 }
 
-function syncCardList(container, nextNodes) {
+function syncChildren(container, nextNodes) {
   const keep = new Set(nextNodes);
   for (let index = container.children.length - 1; index >= 0; index -= 1) {
     const child = container.children[index];
@@ -485,19 +679,101 @@ function syncCardList(container, nextNodes) {
   }
 }
 
+function ensureGroupNode(provider) {
+  let entry = state.groupNodes.get(provider);
+  if (entry) return entry;
+
+  const meta = PROVIDER_META[provider];
+  const countNode = h("span", { class: "group-count" });
+  const toggleBtn = h(
+    "button",
+    {
+      type: "button",
+      class: "group-toggle",
+      "aria-expanded": "true",
+    },
+    [
+      h("span", { class: "group-disc", "aria-hidden": "true" }),
+      h("span", { class: "group-name", text: meta.name }),
+      countNode,
+      h("span", { class: "group-chevron", "aria-hidden": "true", text: "\u25BE" }),
+    ]
+  );
+
+  const headParts = [toggleBtn];
+  if (meta.canAdd) {
+    const addBtn = button(
+      "+ Add",
+      "ghost small group-add",
+      (event) => {
+        event.stopPropagation();
+        if (provider === "claude") {
+          setView("add");
+        } else if (provider === "codex") {
+          const wasCollapsed = state.collapsedGroups.delete("codex");
+          state.codexAddOpen = wasCollapsed ? true : !state.codexAddOpen;
+          renderMain();
+        }
+      },
+      { title: provider === "claude" ? "Add a Claude account" : "Add a Codex account" }
+    );
+    headParts.push(addBtn);
+  }
+
+  const head = h("div", { class: "group-head" }, headParts);
+  head.addEventListener("click", (event) => {
+    if (event.target instanceof Element && event.target.closest(".group-add")) return;
+    toggleGroup(provider);
+  });
+
+  const body = h("div", { class: "group-body", role: "list" });
+  const section = h(
+    "section",
+    {
+      class: `group g-${provider}`,
+      dataset: { provider },
+    },
+    [head, body]
+  );
+
+  entry = { section, head, toggleBtn, countNode, body };
+  state.groupNodes.set(provider, entry);
+  return entry;
+}
+
+function toggleGroup(provider) {
+  const entry = state.groupNodes.get(provider);
+  if (!entry) return;
+  const collapsed = !state.collapsedGroups.has(provider);
+  if (collapsed) state.collapsedGroups.add(provider);
+  else state.collapsedGroups.delete(provider);
+
+  entry.section.classList.toggle("collapsed", collapsed);
+  entry.toggleBtn.setAttribute("aria-expanded", collapsed ? "false" : "true");
+  entry.body.hidden = collapsed;
+
+  // If the keyboard cursor was on a card inside this collapsed group, clear it.
+  if (collapsed && state.cursorKey) {
+    const focused = entry.body.querySelector(".card.focused");
+    if (focused) {
+      focused.classList.remove("focused");
+      state.cursorKey = null;
+    }
+  }
+
+  renderFooter();
+  fitPanel();
+}
+
 function renderMain(options) {
   const deferFit = Boolean(options && options.deferFit);
   const skipTimes = Boolean(options && options.skipTimes);
   applyTheme(currentThemeSetting());
-  const cards = document.getElementById("cards");
+  const groupsRoot = document.getElementById("groups");
   const banners = document.getElementById("banners");
-  if (!cards || !banners) return;
+  if (!groupsRoot || !banners) return;
 
   const views = orderedViews(state.snapshot ? state.snapshot.views : []);
-  if (state.cursorId && !views.some((view) => view.id === state.cursorId)) {
-    state.cursorId = null;
-  }
-
   if (state.confirmSwitchId && !views.some((view) => view.id === state.confirmSwitchId)) {
     state.confirmSwitchId = null;
   }
@@ -533,80 +809,257 @@ function renderMain(options) {
     }
   }
 
-  const existingStrip = document.getElementById("burn-strip");
+  const visible = visibleProviders();
+  const nextCardIds = new Set();
+  const groupElements = [];
+
+  for (const provider of visible) {
+    const entry = ensureGroupNode(provider);
+    const collapsed = state.collapsedGroups.has(provider);
+    entry.section.classList.toggle("collapsed", collapsed);
+    entry.toggleBtn.setAttribute("aria-expanded", collapsed ? "false" : "true");
+    entry.body.hidden = collapsed;
+
+    if (provider === "claude") {
+      renderClaudeGroup(entry, views, nextCardIds);
+    } else if (provider === "google") {
+      renderSimpleProviderGroup(entry, "google", findProviderView("google"), nextCardIds);
+    } else if (provider === "codex") {
+      renderCodexGroup(entry, nextCardIds);
+    } else if (provider === "ollama") {
+      renderSimpleProviderGroup(entry, "ollama", findProviderView("ollama"), nextCardIds);
+    }
+    groupElements.push(entry.section);
+  }
+
+  syncChildren(groupsRoot, groupElements);
+
+  // Drop cached cards that are no longer rendered.
+  for (const id of Array.from(state.cardNodes.keys())) {
+    if (!nextCardIds.has(id)) {
+      state.cardNodes.delete(id);
+      state.cardKeys.delete(id);
+    }
+  }
+
+  // If Claude is no longer shown, clear burn cache keys so re-showing builds fresh.
+  if (!visible.includes("claude")) {
+    state.sectionKeys.burnHeader = null;
+    state.sectionKeys.burnSessions = null;
+    state.errors.burn = null;
+  }
+
+  // Validate cursorKey against currently visible navigable cards.
+  if (state.cursorKey) {
+    const items = navigableItems();
+    if (!items.some((item) => item.key === state.cursorKey)) {
+      state.cursorKey = null;
+    }
+    syncFocusedCardClass();
+  }
+
+  renderFooter();
+  if (!skipTimes) updateAge();
+  if (!deferFit) fitPanel();
+}
+
+function renderClaudeGroup(entry, views, nextCardIds) {
+  entry.countNode.textContent = plural(views.length, "account", "accounts");
+
+  const previousPositions = captureGroupCardPositions(entry.body);
+  const nextChildren = [];
+
+  // Auto-burn strip sits at the top of Claude's `.group-body`.
+  let strip = entry.body.querySelector("#burn-strip");
   if (state.snapshot && isObject(state.snapshot.burn)) {
     const nextBurnHeader = burnHeaderKey();
     const nextBurnSessions = burnSessionsKey();
-    if (!existingStrip || nextBurnHeader !== state.sectionKeys.burnHeader) {
-      if (existingStrip) existingStrip.remove();
-      const strip = renderBurnStrip();
-      if (strip && cards.parentNode) cards.parentNode.insertBefore(strip, cards);
+    if (!strip || nextBurnHeader !== state.sectionKeys.burnHeader) {
+      strip = renderBurnStrip();
       state.sectionKeys.burnHeader = nextBurnHeader;
       state.sectionKeys.burnSessions = nextBurnSessions;
     } else if (nextBurnSessions !== state.sectionKeys.burnSessions) {
-      const oldSessions = existingStrip.querySelector(".burn-sessions");
+      const oldSessions = strip.querySelector(".burn-sessions");
       if (state.snapshot.sessions != null) {
         const nextSessions = sessionsLineNode(state.snapshot.sessions, "burn-sessions");
         if (oldSessions) {
-          existingStrip.replaceChild(nextSessions, oldSessions);
+          strip.replaceChild(nextSessions, oldSessions);
         } else {
-          const firstError = existingStrip.querySelector(".burn-error");
-          if (firstError) existingStrip.insertBefore(nextSessions, firstError);
-          else existingStrip.appendChild(nextSessions);
+          const firstError = strip.querySelector(".burn-error");
+          if (firstError) strip.insertBefore(nextSessions, firstError);
+          else strip.appendChild(nextSessions);
         }
       } else if (oldSessions) {
         oldSessions.remove();
       }
       state.sectionKeys.burnSessions = nextBurnSessions;
     }
+    if (strip) nextChildren.push(strip);
   } else {
-    if (existingStrip) existingStrip.remove();
     state.errors.burn = null;
     state.sectionKeys.burnHeader = null;
     state.sectionKeys.burnSessions = null;
   }
 
-  const previousPositions = captureCardPositions();
-  const nextNodes = [];
-  const nextIds = new Set();
-  if (state.snapshot) {
+  const nextOrder = [];
+  if (views.length > 0) {
     views.forEach((view, index) => {
-      nextIds.add(view.id);
-      const key = cardKey(view);
-      let node = state.cardNodes.get(view.id);
-      if (node && state.cardKeys.get(view.id) === key) {
+      const cardId = `claude:${view.id}`;
+      nextCardIds.add(cardId);
+      nextOrder.push(cardId);
+      const key = claudeCardKey(view);
+      let node = state.cardNodes.get(cardId);
+      if (node && state.cardKeys.get(cardId) === key) {
         node.dataset.index = String(index);
-        node.classList.toggle("focused", view.id === state.cursorId);
+        node.classList.toggle("focused", cardId === state.cursorKey);
         updateCardTag(node, view);
       } else {
-        const nextNode = renderCard(view, index);
+        const nextNode = renderClaudeCard(view, index, cardId);
         carryCardTimeTexts(node, nextNode);
         node = nextNode;
-        state.cardNodes.set(view.id, node);
-        state.cardKeys.set(view.id, key);
+        state.cardNodes.set(cardId, node);
+        state.cardKeys.set(cardId, key);
       }
-      nextNodes.push(node);
+      nextChildren.push(node);
     });
+  } else {
+    nextChildren.push(
+      h("div", {
+        class: "group-empty",
+        text: "No saved Claude accounts yet. Use + Add above to add one.",
+      })
+    );
   }
-  for (const id of Array.from(state.cardNodes.keys())) {
-    if (!nextIds.has(id)) {
-      state.cardNodes.delete(id);
-      state.cardKeys.delete(id);
+
+  syncChildren(entry.body, nextChildren);
+  animateGroupReorder("claude", entry.body, nextOrder, previousPositions);
+}
+
+function renderCodexGroup(entry, nextCardIds) {
+  const logins = codexLogins();
+  const codexView = findProviderView("codex");
+  const count = logins.length > 0 ? logins.length : codexView ? 1 : 0;
+  entry.countNode.textContent = plural(count, "account", "accounts");
+
+  const previousPositions = captureGroupCardPositions(entry.body);
+  const nextChildren = [];
+  const nextOrder = [];
+
+  if (state.codexAddOpen) {
+    nextChildren.push(
+      banner(
+        "info",
+        "ℹ",
+        [
+          "To add another Codex account, run ",
+          h("code", { text: "codex login" }),
+          " in a terminal while seatswap is running. seatswap saves the new login automatically.",
+        ],
+        [
+          h("div", { class: "banner-actions" }, [
+            button("Close", "ghost small", () => {
+              state.codexAddOpen = false;
+              renderMain();
+            }),
+          ]),
+        ]
+      )
+    );
+  }
+
+  if (logins.length > 0) {
+    const live = logins.find((login) => login.live === true) || null;
+    const liveMessage =
+      live && typeof live.message === "string" && live.message !== "" ? live.message : null;
+    const cardError =
+      codexView &&
+      typeof codexView.error === "string" &&
+      codexView.error !== "" &&
+      codexView.error !== liveMessage
+        ? codexView.error
+        : null;
+
+    for (const login of logins) {
+      const accountKey = codexAccountKey(login.account);
+      const cardId = accountKey ? `codex:${accountKey}` : `codex:anon:${login.abbr || "?"}`;
+      nextCardIds.add(cardId);
+      nextOrder.push(cardId);
+      const liveError = login.live === true ? cardError : null;
+      const key = codexLoginCardKey(login, liveError);
+      let node = state.cardNodes.get(cardId);
+      if (node && state.cardKeys.get(cardId) === key) {
+        node.classList.toggle("focused", cardId === state.cursorKey);
+      } else {
+        const nextNode = renderCodexLoginCard(login, cardId, liveError);
+        carryCardTimeTexts(node, nextNode);
+        node = nextNode;
+        state.cardNodes.set(cardId, node);
+        state.cardKeys.set(cardId, key);
+      }
+      nextChildren.push(node);
     }
+
+    if (!live && cardError) {
+      nextChildren.push(
+        h("div", { class: "card-note error", text: cardError, title: cardError })
+      );
+    }
+    if (codexView && Array.isArray(codexView.notes)) {
+      for (const text of codexView.notes) {
+        nextChildren.push(h("div", { class: "card-note", text, title: text }));
+      }
+    }
+  } else if (codexView) {
+    const cardId = "codex:fallback";
+    nextCardIds.add(cardId);
+    nextOrder.push(cardId);
+    const key = providerCardKey("codex", codexView);
+    let node = state.cardNodes.get(cardId);
+    if (!node || state.cardKeys.get(cardId) !== key) {
+      const nextNode = renderProviderViewCard("codex", codexView, cardId);
+      carryCardTimeTexts(node, nextNode);
+      node = nextNode;
+      state.cardNodes.set(cardId, node);
+      state.cardKeys.set(cardId, key);
+    }
+    nextChildren.push(node);
   }
-  syncCardList(cards, nextNodes);
 
-  const nextOrder = views.map((view) => view.id);
-  const reordered =
-    state.lastCardOrder.length === nextOrder.length &&
-    state.lastCardOrder.some((id, index) => id !== nextOrder[index]);
-  state.lastCardOrder = nextOrder;
-  if (reordered && !document.hidden) animateCardMoves(cards, previousPositions);
+  if (state.codexNote) {
+    nextChildren.push(h("div", { class: "codex-note", text: state.codexNote }));
+  }
+  if (state.codexSwitchError) {
+    nextChildren.push(
+      h("div", {
+        class: "card-note error",
+        text: state.codexSwitchError,
+        title: state.codexSwitchError,
+      })
+    );
+  }
 
-  renderProviders();
-  renderFooter();
-  if (!skipTimes) updateAge();
-  if (!deferFit) fitPanel();
+  syncChildren(entry.body, nextChildren);
+  animateGroupReorder("codex", entry.body, nextOrder, previousPositions);
+}
+
+function renderSimpleProviderGroup(entry, provider, view, nextCardIds) {
+  entry.countNode.textContent = plural(view ? 1 : 0, "account", "accounts");
+  const nextChildren = [];
+  if (view) {
+    const cardId = `provider:${provider}`;
+    nextCardIds.add(cardId);
+    const key = providerCardKey(provider, view);
+    let node = state.cardNodes.get(cardId);
+    if (!node || state.cardKeys.get(cardId) !== key) {
+      const nextNode = renderProviderViewCard(provider, view, cardId);
+      carryCardTimeTexts(node, nextNode);
+      node = nextNode;
+      state.cardNodes.set(cardId, node);
+      state.cardKeys.set(cardId, key);
+    }
+    nextChildren.push(node);
+  }
+  syncChildren(entry.body, nextChildren);
 }
 
 // A page link: the pop-up's text-link style, carrying the target it opens so
@@ -635,12 +1088,8 @@ function waitingTarget(sessions) {
 }
 
 // The running sessions and the number that wait for you (spec §4.1). The strip
-// carries the same line while auto-burn has a view; the footer keeps it
-// otherwise. "N sessions" opens Sessions, "N waiting for you" Sessions at that
-// session, and "see the plan" Settings → Auto-burn. The plan link shows only
-// while auto-burn has a plan: its view has measured something exactly when it
-// had a situation to plan from (`burn_rt.rs`), so a new install or an account
-// still waiting for its first reading has no link to an empty plan.
+// carries the same line while Claude's group is visible & expanded with
+// auto-burn; the footer keeps it otherwise.
 function sessionsLineNode(sessions, className) {
   if (sessions.unavailable != null) {
     return h("span", { class: className, text: String(sessions.unavailable) });
@@ -664,15 +1113,23 @@ function sessionsLineNode(sessions, className) {
   return line;
 }
 
-// The footer line beside "+ Add account": the running sessions, and a warning
+// The footer line beside "Statistics ↗": the running sessions (whenever the
+// burn strip is absent or Claude's group is collapsed/hidden), and a warning
 // mark whose tooltip is the sessions thread's warning (spec §1.6).
 function renderFooter() {
   const footer = document.querySelector(".footer");
   if (!footer) return;
   const snapshot = state.snapshot;
-  const hasBurn = Boolean(snapshot && isObject(snapshot.burn));
+  const claudeVisible = visibleProviders().includes("claude");
+  const burnShown = Boolean(
+    snapshot &&
+      isObject(snapshot.burn) &&
+      claudeVisible &&
+      !state.collapsedGroups.has("claude")
+  );
   const sessions = snapshot ? snapshot.sessions ?? null : null;
-  const nextKey = JSON.stringify({ hasBurn, sessions });
+  const hasPlan = Boolean(snapshot && isObject(snapshot.burn) && snapshot.burn.measured != null);
+  const nextKey = JSON.stringify({ burnShown, sessions, hasPlan });
   if (nextKey === state.sectionKeys.footer) return;
   state.sectionKeys.footer = nextKey;
 
@@ -685,8 +1142,7 @@ function renderFooter() {
     if (statistics) footer.insertBefore(node, statistics);
     else footer.appendChild(node);
   };
-  // The strip above the cards shows this line whenever auto-burn has a view.
-  if (!hasBurn) {
+  if (!burnShown) {
     insert(sessionsLineNode(sessions, "footer-sessions"));
   }
   if (sessions.warning != null) {
@@ -739,8 +1195,8 @@ function burnLineNode(parts, errors) {
   return line;
 }
 
-// The strip above the cards: the auto-burn switch, Pause/Resume, the plan's
-// line, a waiting switch and the running sessions (spec §2.4, §2.12).
+// The strip above the Claude cards: the auto-burn switch, Pause/Resume, the
+// plan's line, a waiting switch and the running sessions (spec §2.4, §2.12).
 function renderBurnStrip() {
   const burn = state.snapshot.burn;
   const strip = h("div", {
@@ -856,22 +1312,26 @@ async function pauseBurn(hours) {
   }
 }
 
-function captureCardPositions() {
+function captureGroupCardPositions(container) {
   const positions = new Map();
-  const cards = document.getElementById("cards");
-  if (!cards) return positions;
-  for (const child of cards.children) {
-    if (child.dataset && child.dataset.accountId) {
-      positions.set(child.dataset.accountId, child.getBoundingClientRect().top);
+  if (!container) return positions;
+  for (const child of container.children) {
+    if (child.dataset && child.dataset.cardId) {
+      positions.set(child.dataset.cardId, child.getBoundingClientRect().top);
     }
   }
   return positions;
 }
 
-function animateCardMoves(cards, previousPositions) {
-  if (prefersReducedMotion()) return;
-  for (const child of cards.children) {
-    const id = child.dataset ? child.dataset.accountId : null;
+function animateGroupReorder(groupKey, container, nextOrder, previousPositions) {
+  const last = state.lastGroupOrder.get(groupKey) || [];
+  const reordered =
+    last.length === nextOrder.length &&
+    last.some((id, index) => id !== nextOrder[index]);
+  state.lastGroupOrder.set(groupKey, nextOrder);
+  if (!reordered || document.hidden || prefersReducedMotion()) return;
+  for (const child of container.children) {
+    const id = child.dataset ? child.dataset.cardId : null;
     if (!id || !previousPositions.has(id)) continue;
     const delta = previousPositions.get(id) - child.getBoundingClientRect().top;
     if (Math.abs(delta) < 1) continue;
@@ -896,10 +1356,15 @@ function renderBanners(container) {
   if (state.errors.banner) {
     container.appendChild(
       banner("error", "⚠", state.errors.banner, [
-        button("Dismiss", "ghost", () => {
-          state.errors.banner = null;
-          renderMain();
-        }, { class: "small" }),
+        button(
+          "Dismiss",
+          "ghost",
+          () => {
+            state.errors.banner = null;
+            renderMain();
+          },
+          { class: "small" }
+        ),
       ])
     );
   }
@@ -1112,150 +1577,472 @@ function renderCardTag(view) {
   return null;
 }
 
-function renderCard(view, index) {
-  // An invalid colour is the tray's grey here too, never a palette stand-in.
-  const accent = isColor(view.color) ? view.color : TRAY_GREY;
+// ---------------------------------------------------------------------------
+// shared account card builder (Claude, Gemini, Codex, Ollama)
+// ---------------------------------------------------------------------------
+
+function buildAccountCard({
+  cardId,
+  provider,
+  isProviderCard,
+  active,
+  stale,
+  pending,
+  focused,
+  navKey,
+  dataset,
+  color,
+  abbr,
+  label,
+  editTarget,
+  outerLimit,
+  innerLimit,
+  ringKey,
+  switchTip,
+  onSwitch,
+  mainResetAt,
+  mainResetTitle,
+  statusNodes,
+  metaParts,
+  metaTitle,
+  tagNode,
+  bodyNodes,
+}) {
+  const accent = isColor(color) ? color : TRAY_GREY;
+  const classNames = ["card"];
+  if (isProviderCard) classNames.push("provider-card");
+  if (active) classNames.push("active");
+  if (stale) classNames.push("stale");
+  if (pending) classNames.push("pending");
+  if (focused) classNames.push("focused");
+
+  const cardData = Object.assign({ cardId, provider }, dataset || {});
+  if (navKey) cardData.navKey = navKey;
+
   const card = h("div", {
-    class:
-      "card" +
-      (viewIsActive(view) ? " active" : "") +
-      (view.id === state.cursorId ? " focused" : ""),
+    class: classNames.join(" "),
     role: "listitem",
     tabindex: "-1",
-    dataset: { index: String(index), accountId: view.id },
+    "aria-busy": pending ? "true" : null,
+    dataset: cardData,
     style: { "--accent": accent, "--accent-border": rgba(accent, 0.55) },
   });
 
-  // The gauge is a second, larger target for the card's Switch button.
-  const switchable = view.loginState !== "loggedOut" && !viewIsActive(view);
-  const switchHere = (event) => {
-    event.stopPropagation();
-    switchTo(view.id);
-  };
-  const gauge = renderGauge(
-    findLimit(view, "weekly_all"),
-    findLimit(view, "session"),
-    view.id
-  );
-  if (switchable) {
+  const gauge = renderGauge(outerLimit, innerLimit, ringKey);
+  if (typeof onSwitch === "function") {
     gauge.classList.add("switchable");
     const tip = document.createElementNS("http://www.w3.org/2000/svg", "title");
-    tip.textContent = `Switch to ${view.label || "this account"}`;
+    tip.textContent = switchTip || `Switch to ${label || "this account"}`;
     gauge.prepend(tip);
-    gauge.addEventListener("click", switchHere);
+    gauge.addEventListener("click", onSwitch);
   }
   card.appendChild(gauge);
 
   const main = h("div", { class: "card-main" });
 
+  const edit = (event) => {
+    event.stopPropagation();
+    openWindowTarget(editTarget);
+  };
   const badge = styleChip(
     h("button", {
       type: "button",
       class: "badge",
-      title: `Edit ${view.label || "account"}`,
-      "aria-label": `Edit account ${view.abbr || ""}`,
+      title: `Edit ${label || "account"}`,
+      "aria-label": `Edit account ${abbr || ""}`,
     }),
-    view.abbr || "?",
+    abbr || "?",
     accent
   );
-  // The badge and the pencil open the large window on this account's row.
-  const edit = (event) => {
-    event.stopPropagation();
-    openWindowTarget(`settings/accounts?${view.id}`);
-  };
   badge.addEventListener("click", edit);
+
   const pencil = h(
     "button",
     {
       type: "button",
       class: "icon-btn edit-btn",
-      title: `Edit ${view.label || "account"}`,
-      "aria-label": `Edit account ${view.abbr || ""}`,
+      title: `Edit ${label || "account"}`,
+      "aria-label": `Edit account ${abbr || ""}`,
     },
     [h("span", { "aria-hidden": "true", text: "\u270E" })]
   );
   pencil.addEventListener("click", edit);
 
-  const status = [];
-  if (view.loginState === "loggedOut") {
-    status.push(h("span", { class: "card-note", text: "Logged out" }));
-  } else if (viewIsActive(view)) {
-    status.push(h("span", { class: "pill", text: "Active" }));
-  } else {
-    status.push(button("Switch", "small", switchHere));
-  }
-
-  // The time left until the weekly reset, as the status line writes it.
-  const week = findLimit(view, "weekly_all");
   const extra = [pencil];
-  if (week && week.resetsAt && view.loginState !== "loggedOut") {
+  if (mainResetAt) {
     extra.unshift(
-      h("span", { class: "card-week-left", title: "until the weekly reset" }, [
-        timeNode(week.resetsAt, "left"),
+      h("span", { class: "card-week-left", title: mainResetTitle || "until reset" }, [
+        timeNode(mainResetAt, "left"),
       ])
     );
   }
+
   main.appendChild(
     renderCardTop({
       chip: badge,
-      label: view.label || "Unnamed account",
+      label: label || "Unnamed account",
       extra,
-      status,
+      status: statusNodes || [],
     })
   );
 
-  const metaParts = [];
-  if (view.email) metaParts.push(view.email);
-  if (view.plan) metaParts.push(view.plan);
-  const metaText = metaParts.length ? metaParts.join(" · ") : "no login details";
-  const age = usageAge(view);
-  const metaRow = h("div", { class: "card-meta-row" }, [
-    h("div", { class: "card-meta", title: metaText }, age ? [metaText, " · ", age] : metaText),
-  ]);
-  const tag = renderCardTag(view);
-  if (tag) metaRow.appendChild(tag);
-  main.appendChild(metaRow);
+  if ((metaParts && metaParts.length > 0) || tagNode) {
+    const metaRow = h("div", { class: "card-meta-row" }, [
+      h("div", { class: "card-meta", title: metaTitle || null }, metaParts || []),
+    ]);
+    if (tagNode) metaRow.appendChild(tagNode);
+    main.appendChild(metaRow);
+  }
 
-  if (view.loginState === "loggedOut") {
-    main.appendChild(renderLoggedOut());
+  for (const node of bodyNodes || []) {
+    if (node) main.appendChild(node);
+  }
+
+  card.appendChild(main);
+  return card;
+}
+
+function renderClaudeCard(view, index, cardId) {
+  const active = viewIsActive(view);
+  const loggedOut = view.loginState === "loggedOut";
+  const switchable = !loggedOut && !active;
+  const switchHere = (event) => {
+    event.stopPropagation();
+    switchTo(view.id);
+  };
+
+  const { outer, inner } = cardGaugeLimits("claude", view);
+  const statusNodes = [];
+  if (loggedOut) {
+    statusNodes.push(h("span", { class: "card-note", text: "Logged out" }));
+  } else if (active) {
+    statusNodes.push(h("span", { class: "pill", text: "Active" }));
+  } else {
+    statusNodes.push(button("Switch", "small", switchHere));
+  }
+
+  const metaItems = [];
+  if (view.email) metaItems.push(view.email);
+  if (view.plan) metaItems.push(view.plan);
+  const metaText = metaItems.length ? metaItems.join(" · ") : "no login details";
+  const age = usageAge(view);
+  const metaParts = age ? [metaText, " · ", age] : [metaText];
+
+  const bodyNodes = [];
+  if (loggedOut) {
+    bodyNodes.push(renderLoggedOut());
   } else {
     const rows = renderLimitRows(view);
     if (rows.length > 0) {
-      main.appendChild(h("div", { class: "usage-rows" }, rows));
+      bodyNodes.push(h("div", { class: "usage-rows" }, rows));
     } else if (!view.usage) {
-      main.appendChild(h("div", { class: "card-note", text: "Usage not fetched yet." }));
+      bodyNodes.push(h("div", { class: "card-note", text: "Usage not fetched yet." }));
     } else {
-      main.appendChild(h("div", { class: "card-note", text: NO_LIMITS_TEXT }));
+      bodyNodes.push(h("div", { class: "card-note", text: NO_LIMITS_TEXT }));
     }
   }
 
   if (view.usage && view.usage.extraUsageEnabled) {
-    main.appendChild(h("div", { class: "card-note", text: "Extra usage is enabled." }));
+    bodyNodes.push(h("div", { class: "card-note", text: "Extra usage is enabled." }));
   }
 
   const daysLeft = loginDaysLeft(view);
-  if (typeof daysLeft === "number" && view.loginState !== "loggedOut" && daysLeft <= 5) {
+  if (typeof daysLeft === "number" && !loggedOut && daysLeft <= 5) {
     let text;
     if (daysLeft < 0) text = "login ended — log in again";
     else if (daysLeft === 0) text = "login ends today";
     else text = `login ends in ${durationText(daysLeft * 86400)}`;
-    main.appendChild(h("div", { class: "login-ends", text }));
+    bodyNodes.push(h("div", { class: "login-ends", text }));
   }
 
   if (view.lastError) {
-    main.appendChild(
+    bodyNodes.push(
       h("div", { class: "card-note", text: String(view.lastError), title: String(view.lastError) })
     );
   }
 
   const actionError = state.errors.accounts[view.id];
   if (actionError) {
-    main.appendChild(h("div", { class: "card-note error", text: actionError }));
+    bodyNodes.push(h("div", { class: "card-note error", text: actionError }));
   }
 
-  card.appendChild(main);
+  return buildAccountCard({
+    cardId,
+    provider: "claude",
+    isProviderCard: false,
+    active,
+    stale: false,
+    pending: false,
+    focused: cardId === state.cursorKey,
+    navKey: cardId,
+    dataset: { index: String(index), accountId: view.id },
+    color: view.color,
+    abbr: view.abbr || "?",
+    label: view.label || "Unnamed account",
+    editTarget: editTargetForAccount(view.id),
+    outerLimit: outer,
+    innerLimit: inner,
+    ringKey: view.id,
+    switchTip: `Switch to ${view.label || "this account"}`,
+    onSwitch: switchable ? switchHere : null,
+    mainResetAt: outer && outer.resetsAt && !loggedOut ? outer.resetsAt : null,
+    mainResetTitle: "until the weekly reset",
+    statusNodes,
+    metaParts,
+    metaTitle: metaText,
+    tagNode: renderCardTag(view),
+    bodyNodes,
+  });
+}
 
-  return card;
+function renderCodexLoginCard(login, cardId, liveError) {
+  const def = PROVIDER_DEFAULTS.codex;
+  const abbr = typeof login.abbr === "string" && login.abbr !== "" ? login.abbr : def.abbr;
+  const label = typeof login.label === "string" && login.label !== "" ? login.label : def.label;
+  const color = isColor(login.color) ? login.color : def.color;
+  const live = login.live === true;
+  const expired = login.state === "expired";
+  const failed = expired || login.state === "error";
+  const message =
+    typeof login.message === "string" && login.message !== "" ? login.message : null;
+  const key = codexAccountKey(login.account);
+  const pending = key !== null && state.codexPending === key;
+  const waiting = Boolean(state.codexPending);
+  const switchable = !live && !expired && key !== null;
+  const canClickNow = switchable && !waiting;
+  const switchHere = (event) => {
+    event.stopPropagation();
+    if (!state.codexPending) switchCodexLogin(login);
+  };
+
+  const { outer, inner } = cardGaugeLimits("codex", login);
+  const statusNodes = [];
+  if (pending) {
+    statusNodes.push(h("span", { class: "pill", text: "switching…" }));
+  } else if (live) {
+    statusNodes.push(h("span", { class: "pill", text: "Active" }));
+  } else if (expired) {
+    statusNodes.push(h("span", { class: "card-note", text: "Expired" }));
+  } else if (switchable) {
+    statusNodes.push(
+      button("Switch", "small", switchHere, {
+        disabled: waiting,
+        title: waiting ? "A Codex switch is still running" : `Switch Codex to ${abbr}`,
+      })
+    );
+  }
+
+  const metaItems = [];
+  if (typeof login.plan === "string" && login.plan !== "") metaItems.push(login.plan);
+  else metaItems.push("OpenAI");
+  const metaText = metaItems.join(" · ");
+  const age = usageAge(login);
+  const metaParts = age ? [metaText, " · ", age] : [metaText];
+
+  const bodyNodes = [];
+  if (isObject(login.usage)) {
+    const limits = renderLimitRows(login);
+    if (limits.length > 0) {
+      bodyNodes.push(h("div", { class: "usage-rows" }, limits));
+    } else {
+      bodyNodes.push(h("div", { class: "card-note", text: NO_LIMITS_TEXT }));
+    }
+  } else if (!failed && !liveError) {
+    bodyNodes.push(h("div", { class: "card-note", text: "Usage not fetched yet." }));
+  }
+  if (message) {
+    bodyNodes.push(h("div", { class: "card-note error", text: message, title: message }));
+  }
+  if (liveError) {
+    bodyNodes.push(h("div", { class: "card-note error", text: liveError, title: liveError }));
+  }
+
+  const account = isObject(login.account) ? login.account : {};
+  return buildAccountCard({
+    cardId,
+    provider: "codex",
+    isProviderCard: true,
+    active: live,
+    stale: failed && isObject(login.usage),
+    pending,
+    focused: cardId === state.cursorKey,
+    navKey: switchable ? cardId : null,
+    dataset: {
+      acc: typeof account.acc === "string" ? account.acc : null,
+      org: typeof account.org === "string" ? account.org : null,
+    },
+    color,
+    abbr,
+    label,
+    editTarget: editTargetForAccount(login.account),
+    outerLimit: outer,
+    innerLimit: inner,
+    ringKey: cardId,
+    switchTip: `Switch Codex to ${label}`,
+    onSwitch: canClickNow ? switchHere : null,
+    mainResetAt: outer && outer.resetsAt ? outer.resetsAt : null,
+    mainResetTitle: "until the weekly reset",
+    statusNodes,
+    metaParts,
+    metaTitle: metaText,
+    tagNode: null,
+    bodyNodes,
+  });
+}
+
+function renderProviderViewCard(provider, view, cardId) {
+  const def = PROVIDER_DEFAULTS[provider] || { abbr: "?", label: view.title || provider, color: TRAY_GREY };
+  const abbr = typeof view.abbr === "string" && view.abbr !== "" ? view.abbr : def.abbr;
+  const label = typeof view.label === "string" && view.label !== "" ? view.label : def.label;
+  const color = isColor(view.color) ? view.color : def.color;
+  const credits = isObject(view.credits) ? view.credits : null;
+  const hasNumbers = Boolean(credits || view.usage);
+  const stale = (Boolean(view.error) || view.notRunning === true) && hasNumbers;
+
+  const { outer, inner } = cardGaugeLimits(provider, view);
+  const mainResetAt =
+    (outer && outer.resetsAt) || (provider === "ollama" && credits && credits.until) || null;
+
+  const statusNodes = [];
+  if (provider === "google" && view.canConnect === true) {
+    statusNodes.push(
+      button(state.agyPending ? "Connecting…" : "Connect agy", "primary small", connectAgy, {
+        disabled: state.agyPending,
+        title: "Add seatswap's status line to agy's settings (backed up first)",
+      })
+    );
+  } else if (hasNumbers && view.notRunning !== true) {
+    statusNodes.push(h("span", { class: "pill", text: "Active" }));
+  }
+
+  const metaItems = [];
+  if (typeof view.email === "string" && view.email !== "") {
+    metaItems.push(view.email);
+  } else if (provider === "ollama") {
+    const host = ollamaHost();
+    if (host) metaItems.push(host);
+  }
+  if (typeof view.plan === "string" && view.plan !== "") {
+    metaItems.push(view.plan);
+  }
+  if (metaItems.length === 0 && typeof view.title === "string" && view.title !== "") {
+    metaItems.push(view.title);
+  }
+  const metaText = metaItems.join(" · ");
+  const age = hasNumbers ? usageAge(view) : null;
+  const metaParts = metaText
+    ? age
+      ? [metaText, " · ", age]
+      : [metaText]
+    : age
+      ? [age]
+      : [];
+
+  const bodyNodes = [];
+  if (view.usage) {
+    const limits = renderLimitRows(view);
+    if (limits.length > 0) {
+      bodyNodes.push(h("div", { class: "usage-rows" }, limits));
+    } else if (!credits && !(Array.isArray(view.notes) && view.notes.length > 0)) {
+      bodyNodes.push(h("div", { class: "card-note", text: NO_LIMITS_TEXT }));
+    }
+  }
+  if (credits) {
+    bodyNodes.push(renderOllamaCreditsSummary(view, credits));
+  }
+
+  for (const text of Array.isArray(view.notes) ? view.notes : []) {
+    bodyNodes.push(h("div", { class: "card-note", text, title: text }));
+  }
+
+  if (view.notRunning === true) {
+    bodyNodes.push(
+      h("div", { class: "card-note", text: NOT_RUNNING_TEXT, title: NOT_RUNNING_TEXT })
+    );
+  } else if (view.error) {
+    bodyNodes.push(
+      h("div", { class: "card-note error", text: String(view.error), title: String(view.error) })
+    );
+  }
+
+  if (provider === "google" && state.agyConnectError) {
+    bodyNodes.push(
+      h("div", {
+        class: "card-note error",
+        text: state.agyConnectError,
+        title: state.agyConnectError,
+      })
+    );
+  }
+
+  return buildAccountCard({
+    cardId,
+    provider,
+    isProviderCard: true,
+    active: hasNumbers && view.notRunning !== true && view.canConnect !== true,
+    stale,
+    pending: false,
+    focused: false,
+    navKey: null,
+    dataset: {
+      acc: isObject(view.account) && typeof view.account.acc === "string" ? view.account.acc : null,
+      org: isObject(view.account) && typeof view.account.org === "string" ? view.account.org : null,
+    },
+    color,
+    abbr,
+    label,
+    editTarget: editTargetForAccount(view.account),
+    outerLimit: outer,
+    innerLimit: inner,
+    ringKey: cardId,
+    switchTip: null,
+    onSwitch: null,
+    mainResetAt,
+    mainResetTitle: provider === "ollama" && credits ? "until monthly reset" : "until reset",
+    statusNodes,
+    metaParts,
+    metaTitle: metaText,
+    tagNode: null,
+    bodyNodes,
+  });
+}
+
+// Compact single-line Ollama credits summary under the Month bar, using
+// `common.js`'s `money(val, "USD")` for every USD amount.
+function renderOllamaCreditsSummary(view, credits) {
+  const parts = [];
+  if (typeof credits.left === "number" && Number.isFinite(credits.left)) {
+    parts.push(h("b", { text: money(credits.left, "USD") }));
+    if (typeof credits.allowance === "number" && Number.isFinite(credits.allowance)) {
+      parts.push(` of ${money(credits.allowance, "USD")} left`);
+    } else {
+      parts.push(" left");
+    }
+  }
+  if (typeof credits.purchased === "number" && Number.isFinite(credits.purchased) && credits.purchased > 0) {
+    if (parts.length > 0) parts.push(" · ");
+    parts.push(`+${money(credits.purchased, "USD")} purchased`);
+  }
+
+  const spendError =
+    typeof view.spend24hError === "string" && view.spend24hError !== ""
+      ? view.spend24hError
+      : null;
+  if (spendError !== null) {
+    if (parts.length > 0) parts.push(" · ");
+    parts.push(
+      h("span", {
+        class: "not-read",
+        text: `24h not read: ${spendError}`,
+        title: spendError,
+      })
+    );
+  } else if (typeof view.spend24h === "number" && Number.isFinite(view.spend24h)) {
+    if (parts.length > 0) parts.push(" · ");
+    parts.push(`24h ${money(view.spend24h, "USD")}`);
+  }
+
+  return h("div", { class: "card-note" }, parts);
 }
 
 function renderLoggedOut() {
@@ -1277,10 +2064,17 @@ function renderLoggedOut() {
   ]);
 }
 
-// One account card's and one provider card's limit rows: the week, the 5 h
-// session, the limits of one model group and any other limit, in that order.
+// One account card's limit rows: Month (Ollama monthly_credits), Week, Session,
+// per-model limits (Gemini / Claude/GPT / Fable / Opus / gpt-6-astra · 5h), and
+// any other limit, in that order.
 function renderLimitRows(view) {
   const rows = [];
+  const monthly = findLimit(view, "monthly_credits");
+  if (monthly) {
+    const resetAt =
+      monthly.resetsAt || (isObject(view.credits) && view.credits.until) || null;
+    rows.push(renderUsageRow("Month", monthly, Boolean(resetAt), "day", resetAt));
+  }
   const week = findLimit(view, "weekly_all");
   if (week) rows.push(renderUsageRow("Week", week, true));
   const session = findLimit(view, "session");
@@ -1304,7 +2098,7 @@ function renderLimitRows(view) {
   return rows;
 }
 
-function renderUsageRow(name, limit, showReset) {
+function renderUsageRow(name, limit, showReset, resetStyle = "countdown", resetOverride = null) {
   const level = limitLevel(limit);
   const color = LEVEL_COLORS[level];
   const percent = Number(limit.percent);
@@ -1323,9 +2117,10 @@ function renderUsageRow(name, limit, showReset) {
     );
   }
 
+  const resetIso = resetOverride || limit.resetsAt;
   const reset =
-    showReset && limit.resetsAt
-      ? timeNode(limit.resetsAt, "countdown", "reset-time")
+    showReset && resetIso
+      ? timeNode(resetIso, resetStyle, "reset-time")
       : h("span", { class: "reset-time" });
 
   return h("div", { class: "usage-row" }, [
@@ -1346,7 +2141,7 @@ function renderGauge(outer, inner, ringKey) {
   const template = document.getElementById("gauge-template");
   const gauge = template.content.firstElementChild.cloneNode(true);
 
-  // Outer ring: the week (the limit that matters most). Inner ring: the 5 h
+  // Outer ring: the main limit (Week, Gemini, or Month). Inner ring: the 5 h
   // session, left out entirely on plans that have no session limit.
   setupArc(
     gauge,
@@ -1370,7 +2165,7 @@ function renderGauge(outer, inner, ringKey) {
   setGaugeText(gauge.querySelector(".gauge-session"), inner);
   if (!inner) {
     gauge.querySelector(".ring-track.ring-inner").remove();
-    // Alone in the middle: centre the week's figure vertically.
+    // Alone in the middle: centre the main figure vertically.
     weekText.setAttribute("y", "36");
   }
   return gauge;
@@ -1440,304 +2235,13 @@ function setupArc(gauge, arc, gradient, limit, ringKey, slot) {
 }
 
 // ---------------------------------------------------------------------------
-// other provider cards
+// provider actions (Codex switch, Gemini Connect agy)
 // ---------------------------------------------------------------------------
 
-function providerViews() {
-  if (!state.snapshot || !Array.isArray(state.snapshot.providers)) return [];
-  return state.snapshot.providers.filter(isObject);
-}
-
-// The saved Codex logins (R8), one entry per login as the provider thread sends
-// them, the live one first. Empty while the OpenAI card is off.
-function codexLogins() {
-  if (!state.snapshot || !Array.isArray(state.snapshot.codexLogins)) return [];
-  return state.snapshot.codexLogins.filter(isObject);
-}
-
-// The key a saved Codex login is known by while its switch runs, or null when
-// the snapshot's account is not a full `{acc, org}`.
-function codexAccountKey(account) {
-  if (!isObject(account)) return null;
-  if (typeof account.acc !== "string" || account.acc === "") return null;
-  if (typeof account.org !== "string" || account.org === "") return null;
-  return `${account.org}:${account.acc}`;
-}
-
-// The list after the account cards: empty, it leaves neither heading nor
-// section. The keyboard cursor and the card order animation stay on accounts.
-function renderProviders() {
-  const section = document.getElementById("providers");
-  const list = document.getElementById("provider-cards");
-  if (!section || !list) return;
-  const views = providerViews();
-  const nextKey = JSON.stringify({
-    views: views.map(viewForKey),
-    codexLogins: codexLogins(),
-    ageShown: views.map(usageAgeShown),
-    codexNote: state.codexNote || null,
-    codexPending: state.codexPending || null,
-    codexSwitchError: state.codexSwitchError || null,
-    agyPending: Boolean(state.agyPending),
-    agyConnectError: state.agyConnectError || null,
-  });
-  if (nextKey === state.sectionKeys.providers) return;
-  state.sectionKeys.providers = nextKey;
-
-  clear(list);
-  section.hidden = views.length === 0;
-  for (const view of views) {
-    list.appendChild(renderProviderCard(view));
-    if (view.provider === "codex" && state.codexNote) {
-      list.appendChild(h("div", { class: "codex-note", text: state.codexNote }));
-    }
-  }
-}
-
-function renderProviderCard(view) {
-  const credits = isObject(view.credits) ? view.credits : null;
-  // One saved Codex login (or none) is today's card; two or more are the rows a
-  // person switches between (R8).
-  const logins = view.provider === "codex" ? codexLogins() : [];
-  const rows = logins.length >= 2;
-  const live = rows ? logins.find((login) => login.live === true) : null;
-  const numbers = rows ? Boolean(live) : Boolean(credits || view.usage);
-  const stale = (Boolean(view.error) || view.notRunning === true) && numbers && !rows;
-  const ringKey = `provider:${view.provider}`;
-
-  let gauge = null;
-  if (rows) {
-    // The rows carry each login's own bars; the card keeps no gauge of its own.
-  } else if (credits) {
-    const monthly = findLimit(view, "monthly_credits");
-    if (monthly) gauge = renderGauge(monthly, null, ringKey);
-  } else if (view.usage) {
-    const week = findLimit(view, "weekly_all");
-    const session = findLimit(view, "session");
-    if (week || session) gauge = renderGauge(week, session, ringKey);
-  }
-  const card = h("div", {
-    class:
-      "card provider-card" +
-      (stale ? " stale" : "") +
-      (gauge ? "" : " no-gauge"),
-    role: "listitem",
-  });
-  if (gauge) card.appendChild(gauge);
-
-  const main = h("div", { class: "card-main" });
-  main.appendChild(
-    h("div", { class: "card-top" }, [
-      h("span", {
-        class: "card-label",
-        text: view.title,
-      }),
-    ])
-  );
-
-  // The plan sits where an account's plan does; a failed first poll with no
-  // numbers leaves the title and the error text alone. The age appears only
-  // once the reading is old or a poll has failed.
-  if (rows) {
-    main.appendChild(renderCodexLogins(logins));
-  } else {
-    const meta = [];
-    if (numbers && typeof view.email === "string" && view.email !== "") meta.push(view.email);
-    if (numbers && typeof view.plan === "string" && view.plan !== "") {
-      if (meta.length > 0) meta.push(" · ");
-      meta.push(view.plan);
-    }
-    const age = numbers ? usageAge(view) : null;
-    if (age) {
-      if (meta.length > 0) meta.push(" · ");
-      meta.push(age);
-    }
-    if (meta.length > 0) {
-      main.appendChild(
-        h("div", { class: "card-meta-row" }, [
-          h("div", { class: "card-meta" }, meta),
-        ])
-      );
-    }
-
-    if (credits) {
-      main.appendChild(renderCreditRows(view, credits));
-    } else if (view.usage) {
-      const limits = renderLimitRows(view);
-      if (limits.length > 0) {
-        main.appendChild(h("div", { class: "usage-rows" }, limits));
-      } else if (!(Array.isArray(view.notes) && view.notes.length > 0)) {
-        main.appendChild(h("div", { class: "card-note", text: NO_LIMITS_TEXT }));
-      }
-    }
-  }
-
-  // What the reading says besides its rows (a window that was reset, a bucket
-  // that could not be read).
-  for (const text of Array.isArray(view.notes) ? view.notes : []) {
-    main.appendChild(h("div", { class: "card-note", text, title: text }));
-  }
-
-  // A failed round with no live login has no row to carry its text, so the card
-  // says it itself, as it always did; a live row that already shows the same
-  // text is not repeated. A provider that is not running says so in one quiet
-  // line instead, with no error banner (R6).
-  const liveMessage =
-    live && typeof live.message === "string" && live.message !== "" ? live.message : null;
-  if (view.notRunning === true) {
-    main.appendChild(
-      h("div", { class: "card-note", text: NOT_RUNNING_TEXT, title: NOT_RUNNING_TEXT })
-    );
-  } else if (view.error && view.error !== liveMessage) {
-    main.appendChild(
-      h("div", {
-        class: "card-note error",
-        text: String(view.error),
-        title: String(view.error),
-      })
-    );
-  }
-
-  // `agy` is installed and sends seatswap nothing yet: one click writes its
-  // status line setting (spec §7.9).
-  if (view.canConnect === true) {
-    main.appendChild(
-      h("div", { class: "card-actions" }, [
-        button(state.agyPending ? "Connecting…" : "Connect agy", "primary small", connectAgy, {
-          disabled: state.agyPending,
-          title: "Add seatswap's status line to agy's settings (backed up first)",
-        }),
-      ])
-    );
-  }
-  if (view.provider === "google" && state.agyConnectError) {
-    main.appendChild(
-      h("div", {
-        class: "card-note error",
-        text: state.agyConnectError,
-        title: state.agyConnectError,
-      })
-    );
-  }
-
-  // A switch the worker refused says so in the card, where the person clicked.
-  if (view.provider === "codex" && state.codexSwitchError) {
-    main.appendChild(
-      h("div", {
-        class: "card-note error",
-        text: state.codexSwitchError,
-        title: state.codexSwitchError,
-      })
-    );
-  }
-
-  card.appendChild(main);
-  return card;
-}
-
-// The saved Codex logins, one row each (R8): the abbreviation chip in the
-// subscription's colour, the label, the plan, the 5 h and week bars, and a
-// "Live" mark on the login Codex is using now. A row that is not live and not
-// expired is a switch, even when its last poll failed (a switch needs no
-// network). While one switch runs every row waits; the clicked one says
-// "switching…".
-function renderCodexLogins(logins) {
-  const list = h("div", { class: "codex-logins", role: "list" });
-  for (const login of logins) list.appendChild(renderCodexLoginRow(login));
-  return list;
-}
-
-function renderCodexLoginRow(login) {
-  const abbr =
-    typeof login.abbr === "string" && login.abbr !== "" ? login.abbr : "?";
-  const live = login.live === true;
-  const expired = login.state === "expired";
-  const failed = expired || login.state === "error";
-  const message =
-    typeof login.message === "string" && login.message !== "" ? login.message : null;
-  const key = codexAccountKey(login.account);
-  const account = isObject(login.account) ? login.account : {};
-  const pending = key !== null && state.codexPending === key;
-  const waiting = Boolean(state.codexPending);
-  const clickable = !live && !expired && !waiting && key !== null;
-  let title = `${abbr} is the login Codex uses now`;
-  if (pending) title = `Switching Codex to ${abbr}…`;
-  else if (clickable) title = `Switch Codex to ${abbr}`;
-  else if (expired) title = message || `${abbr} has expired; sign in again with codex login`;
-  else if (waiting) title = "A Codex switch is still running";
-  else if (failed) title = message || `${abbr} cannot be switched to`;
-
-  const row = h("div", {
-    class:
-      "codex-login" +
-      (live ? " live" : "") +
-      (failed ? " failed" : "") +
-      (pending ? " pending" : "") +
-      (clickable ? " switchable" : ""),
-    role: clickable ? "button" : "listitem",
-    tabindex: clickable ? "0" : null,
-    "aria-busy": pending ? "true" : null,
-    title,
-    dataset: {
-      acc: typeof account.acc === "string" ? account.acc : null,
-      org: typeof account.org === "string" ? account.org : null,
-    },
-  });
-  const chip = styleChip(h("span", { class: "badge codex-login-badge" }), abbr, login.color);
-  const status = [];
-  if (pending) status.push(h("span", { class: "pill", text: "switching…" }));
-  else if (live) status.push(h("span", { class: "pill", text: "Live" }));
-  row.appendChild(
-    renderCardTop({
-      chip,
-      label: typeof login.label === "string" && login.label !== "" ? login.label : "Unnamed login",
-      status,
-    })
-  );
-
-  const body = h("div", { class: "codex-login-body" });
-  const plan = typeof login.plan === "string" && login.plan !== "" ? login.plan : "—";
-  body.appendChild(
-    h("div", { class: "card-meta-row" }, [
-      h("div", { class: "card-meta codex-login-plan", text: plan }),
-    ])
-  );
-
-  if (isObject(login.usage)) {
-    const limits = renderLimitRows({ usage: login.usage });
-    if (limits.length > 0) {
-      body.appendChild(h("div", { class: "usage-rows" }, limits));
-    } else {
-      body.appendChild(h("div", { class: "card-note", text: NO_LIMITS_TEXT }));
-    }
-  } else if (!failed) {
-    body.appendChild(
-      h("div", { class: "card-note", text: "No usage read for this login yet." })
-    );
-  }
-  if (message) {
-    body.appendChild(
-      h("div", { class: "card-note error", text: message, title: message })
-    );
-  }
-  row.appendChild(body);
-
-  if (clickable) {
-    row.addEventListener("click", () => switchCodexLogin(login));
-    row.addEventListener("keydown", (event) => {
-      if (event.key === "Enter" || event.key === " ") {
-        event.preventDefault();
-        switchCodexLogin(login);
-      }
-    });
-  }
-  return row;
-}
-
 // Switching to a login Codex already uses changes nothing and says nothing; the
-// worker's reply is then empty. The note stays under the card for ten seconds.
-// The clicked row says "switching…" and no row accepts a click until the answer;
-// a failed answer shows in the card.
+// worker's reply is then empty. The note stays in the Codex group for ten
+// seconds. The clicked card says "switching…" and no card accepts a click until
+// the answer; a failed answer shows in the Codex group.
 async function switchCodexLogin(login) {
   if (state.codexPending) return;
   const account = isObject(login.account) ? login.account : null;
@@ -1755,8 +2259,13 @@ async function switchCodexLogin(login) {
       account: { acc: account.acc, org: account.org },
     });
     state.codexPending = null;
-    if (typeof note === "string" && note !== "") showCodexNote(note);
-    afterCommand();
+    if (typeof note === "string" && note !== "") {
+      showCodexNote(note);
+      afterCommand();
+    } else {
+      afterCommand();
+      renderMain();
+    }
   } catch (error) {
     state.codexPending = null;
     state.codexSwitchError = errorMessage(error);
@@ -1794,70 +2303,9 @@ function showCodexNote(text) {
   renderMain();
 }
 
-// The rows of an Ollama card on a new plan: the included credits with the
-// reset date, the spend of the last 24 h, and bought credits when there are
-// any.
-function renderCreditRows(view, credits) {
-  const rows = h("div", { class: "provider-rows" });
-
-  const creditValue = [];
-  if (typeof credits.allowance === "number" && Number.isFinite(credits.allowance)) {
-    creditValue.push(`${money(credits.left, "USD")} of ${money(credits.allowance, "USD")}`);
-  } else {
-    creditValue.push(money(credits.left, "USD"));
-  }
-  if (credits.until) {
-    creditValue.push("  ·  resets ");
-    creditValue.push(timeNode(credits.until, "day"));
-  }
-  rows.appendChild(
-    h("div", { class: "provider-row" }, [
-      h("span", { class: "provider-row-name", text: "Credits" }),
-      h("span", { class: "provider-row-value" }, creditValue),
-    ])
-  );
-
-  const spendError =
-    typeof view.spend24hError === "string" && view.spend24hError !== ""
-      ? view.spend24hError
-      : null;
-  if (spendError !== null) {
-    rows.appendChild(
-      h("div", { class: "provider-row" }, [
-        h("span", { class: "provider-row-name", text: "Last 24h" }),
-        h("span", {
-          class: "provider-row-value not-read",
-          text: `not read: ${spendError}`,
-          title: spendError,
-        }),
-      ])
-    );
-  } else if (typeof view.spend24h === "number" && Number.isFinite(view.spend24h)) {
-    rows.appendChild(
-      h("div", { class: "provider-row" }, [
-        h("span", { class: "provider-row-name", text: "Last 24h" }),
-        h("span", {
-          class: "provider-row-value",
-          text: money(view.spend24h, "USD"),
-        }),
-      ])
-    );
-  }
-
-  if (typeof credits.purchased === "number" && credits.purchased > 0) {
-    rows.appendChild(
-      h("div", { class: "provider-row" }, [
-        h("span", { class: "provider-row-name", text: "Purchased" }),
-        h("span", {
-          class: "provider-row-value",
-          text: money(credits.purchased, "USD"),
-        }),
-      ])
-    );
-  }
-
-  return rows;
-}
+// ---------------------------------------------------------------------------
+// add Claude account view
+// ---------------------------------------------------------------------------
 
 function renderAdd(options) {
   const deferFit = Boolean(options && options.deferFit);
@@ -2111,9 +2559,17 @@ async function hidePanel() {
   }
 }
 
+// Report the panel's natural unscrolled height so `fit_panel` shrinks when a
+// group collapses and clamps cleanly to `work_area` when taller than the screen.
 function measurePanelHeight() {
   const panel = document.getElementById("panel");
-  if (panel && panel.offsetHeight > 0) return panel.offsetHeight;
+  const scroller = document.getElementById("panel-scroll");
+  if (panel && panel.offsetHeight > 0) {
+    if (scroller) {
+      return panel.offsetHeight - scroller.clientHeight + scroller.scrollHeight;
+    }
+    return panel.offsetHeight;
+  }
   return document.body.scrollHeight;
 }
 
@@ -2169,8 +2625,8 @@ function timeCacheKey(iso, style) {
 }
 
 // A time written by `updateTimes`. `style` is `countdown` (`35min`, `1h 5min`,
-// `1d 18h`, `Sun 02:00`), `clock` (`14:40`, `Sun 02:00`) or `age` (`12s ago`,
-// `5min ago`).
+// `1d 18h`, `Sun 02:00`), `clock` (`14:40`, `Sun 02:00`), `day` (`3 Jan`),
+// `left` (`3d 5h`) or `age` (`12s ago`, `5min ago`).
 function timeNode(iso, style, className) {
   const key = timeCacheKey(String(iso), style);
   const cached = state.timeCache.get(key);
@@ -2232,7 +2688,7 @@ async function updateTimes() {
 }
 
 // ---------------------------------------------------------------------------
-// views, keyboard
+// views, cross-group keyboard navigation
 // ---------------------------------------------------------------------------
 
 function viewFromHash() {
@@ -2264,10 +2720,16 @@ async function setView(view, options) {
   state.view = wanted;
   state.undrawn = false;
 
+  const banners = document.getElementById("banners");
   const main = document.getElementById("view-main");
   const add = document.getElementById("view-add");
+  const footer = document.getElementById("panel-footer");
+  const scroller = document.getElementById("panel-scroll");
+  if (banners) banners.hidden = wanted !== "main";
   if (main) main.hidden = wanted !== "main";
   if (add) add.hidden = wanted !== "add";
+  if (footer) footer.hidden = wanted !== "main";
+  if (scroller) scroller.scrollTop = 0;
 
   if (wanted === "main") {
     renderMain({ deferFit: true, skipTimes: true });
@@ -2290,32 +2752,80 @@ async function setView(view, options) {
   fitPanel({ force: true });
 }
 
-// Move the keyboard cursor by `step` cards. Without a cursor it starts from the
-// account in use, so the first ↑ lands on the card above it.
-function moveCursor(step) {
-  const views = orderedViews(state.snapshot ? state.snapshot.views : []);
-  if (views.length === 0) return;
-  let from = views.findIndex((view) => view.id === state.cursorId);
-  if (from < 0) from = views.findIndex((view) => viewIsActive(view));
-  if (from < 0) from = step > 0 ? -1 : views.length;
-  const index = (((from + step) % views.length) + views.length) % views.length;
-  state.cursorId = views[index].id;
-  const cards = document.getElementById("cards");
-  if (!cards) return;
-  for (let child = 0; child < cards.children.length; child += 1) {
-    cards.children[child].classList.toggle("focused", child === index);
-  }
-  const focused = cards.children[index];
-  if (focused) {
-    if (typeof focused.focus === "function") {
-      try {
-        focused.focus({ preventScroll: true });
-      } catch {
-        focused.focus();
+// All switchable/navigable account cards currently visible in visual group
+// order: Claude accounts and inactive switchable Codex logins.
+function navigableItems() {
+  const groupsRoot = document.getElementById("groups");
+  if (!groupsRoot) return [];
+  const items = [];
+  for (const group of groupsRoot.querySelectorAll(":scope > .group:not(.collapsed)")) {
+    for (const card of group.querySelectorAll(".card[data-nav-key]")) {
+      const key = card.dataset.navKey;
+      const provider = card.dataset.provider;
+      if (provider === "claude") {
+        const id = card.dataset.accountId;
+        const view = findView(id);
+        if (view) {
+          items.push({
+            key,
+            provider,
+            active: viewIsActive(view),
+            card,
+            activate: () => switchTo(view.id),
+          });
+        }
+      } else if (provider === "codex") {
+        const acc = card.dataset.acc;
+        const org = card.dataset.org;
+        const login = codexLogins().find(
+          (entry) => isObject(entry.account) && entry.account.acc === acc && entry.account.org === org
+        );
+        if (login && login.live !== true && login.state !== "expired") {
+          items.push({
+            key,
+            provider,
+            active: false,
+            card,
+            activate: () => switchCodexLogin(login),
+          });
+        }
       }
     }
-    if (typeof focused.scrollIntoView === "function") {
-      focused.scrollIntoView({ block: "nearest" });
+  }
+  return items;
+}
+
+function syncFocusedCardClass() {
+  const groupsRoot = document.getElementById("groups");
+  if (!groupsRoot) return;
+  for (const card of groupsRoot.querySelectorAll(".card")) {
+    const key = card.dataset.navKey || null;
+    card.classList.toggle("focused", Boolean(state.cursorKey && key === state.cursorKey));
+  }
+}
+
+// Move the keyboard cursor by `step` cards across all visible groups. Without a
+// cursor it starts from the active Claude account so the first ↑ lands above it.
+function moveCursor(step) {
+  const items = navigableItems();
+  if (items.length === 0) return;
+  let from = items.findIndex((item) => item.key === state.cursorKey);
+  if (from < 0) from = items.findIndex((item) => item.active);
+  if (from < 0) from = step > 0 ? -1 : items.length;
+  const index = (((from + step) % items.length) + items.length) % items.length;
+  const target = items[index];
+  state.cursorKey = target.key;
+  syncFocusedCardClass();
+  if (target.card) {
+    if (typeof target.card.focus === "function") {
+      try {
+        target.card.focus({ preventScroll: true });
+      } catch {
+        target.card.focus();
+      }
+    }
+    if (typeof target.card.scrollIntoView === "function") {
+      target.card.scrollIntoView({ block: "nearest" });
     }
   }
 }
@@ -2343,29 +2853,31 @@ function onKeyDown(event) {
   if (typingTarget(target)) return;
   if (state.view !== "main") return;
 
-  const views = orderedViews(state.snapshot ? state.snapshot.views : []);
+  const items = navigableItems();
   const onControl =
     target instanceof HTMLElement && target.closest("button, a, [role='button']");
 
   if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-    if (views.length === 0) return;
+    if (items.length === 0) return;
     event.preventDefault();
     moveCursor(event.key === "ArrowDown" ? 1 : -1);
     return;
   }
 
   if (event.key === "Enter") {
-    if (!state.cursorId || onControl) return;
+    if (!state.cursorKey || onControl) return;
+    const item = items.find((entry) => entry.key === state.cursorKey);
+    if (!item) return;
     event.preventDefault();
-    switchTo(state.cursorId);
+    item.activate();
     return;
   }
 
   if (/^[1-9]$/.test(event.key)) {
-    const view = views[Number(event.key) - 1];
-    if (!view) return;
+    const item = items[Number(event.key) - 1];
+    if (!item) return;
     event.preventDefault();
-    switchTo(view.id);
+    item.activate();
     return;
   }
 
@@ -2374,7 +2886,6 @@ function onKeyDown(event) {
     openSettings();
   }
 }
-
 
 // ---------------------------------------------------------------------------
 // boot
@@ -2387,8 +2898,6 @@ function wireStatic() {
   if (settings) settings.addEventListener("click", openSettings);
   const close = document.getElementById("close-btn");
   if (close) close.addEventListener("click", hidePanel);
-  const add = document.getElementById("add-btn");
-  if (add) add.addEventListener("click", () => setView("add"));
   const statistics = document.getElementById("statistics-btn");
   if (statistics) statistics.addEventListener("click", () => openWindowTarget("statistics"));
 
@@ -2436,11 +2945,12 @@ async function boot() {
   wireStatic();
   followTheme(currentThemeSetting);
   if (typeof ResizeObserver === "function") {
-    const panel = document.getElementById("panel");
-    if (panel) {
-      new ResizeObserver(() => {
-        if (!document.hidden) fitPanel();
-      }).observe(panel);
+    const observer = new ResizeObserver(() => {
+      if (!document.hidden) fitPanel();
+    });
+    for (const id of ["panel", "banners", "view-main", "view-add"]) {
+      const node = document.getElementById(id);
+      if (node) observer.observe(node);
     }
   }
   if (!HAS_TAURI) {
@@ -2458,7 +2968,7 @@ async function boot() {
   await listen("navigate", (payload) => {
     const view = typeof payload === "string" ? payload : payload && payload.view;
     // Sent each time the pop-up opens: start without a keyboard cursor.
-    state.cursorId = null;
+    state.cursorKey = null;
     if (view === "main" || view === "add") setView(view);
   });
 

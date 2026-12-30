@@ -22,27 +22,24 @@
       </button>
     </header>
 
-    <main id="view-main" class="view-main">
+    <div id="panel-scroll" class="panel-scroll">
       <div class="banners" id="banners"></div>
-      <div class="cards" id="cards" role="list"></div>
-      <section class="providers" id="providers" hidden>
-        <div class="providers-heading">Other providers</div>
-        <div class="provider-cards" id="provider-cards" role="list"></div>
-      </section>
-      <footer class="footer">
-        <button class="btn ghost add-btn" id="add-btn" type="button">+ Add account</button>
-        <button
-          class="link footer-statistics"
-          id="statistics-btn"
-          type="button"
-          data-open-target="statistics"
-        >
-          Statistics <span aria-hidden="true">&#x2197;</span>
-        </button>
-      </footer>
-    </main>
+      <main id="view-main" class="view-main">
+        <div id="groups" class="groups"></div>
+      </main>
+      <section id="view-add" class="view" hidden></section>
+    </div>
 
-    <section id="view-add" class="view" hidden></section>
+    <footer class="footer" id="panel-footer">
+      <button
+        class="link footer-statistics"
+        id="statistics-btn"
+        type="button"
+        data-open-target="statistics"
+      >
+        Statistics <span aria-hidden="true">&#x2197;</span>
+      </button>
+    </footer>
   </div>
 
   <template id="gauge-template">
