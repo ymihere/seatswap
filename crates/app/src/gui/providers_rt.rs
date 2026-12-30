@@ -68,6 +68,10 @@ const EXPIRED_WITHOUT_COPY: &str =
 pub(crate) struct ProviderView {
     pub provider: String,
     pub title: String,
+    pub account: Option<AccountRef>,
+    pub abbr: String,
+    pub label: String,
+    pub color: String,
     pub plan: Option<String>,
     pub usage: Option<Usage>,
     pub credits: Option<Credits>,
@@ -105,6 +109,7 @@ pub(crate) struct CodexLoginView {
     pub plan: Option<String>,
     pub live: bool,
     pub usage: Option<Usage>,
+    pub fetched_at: Option<DateTime<Utc>>,
     pub state: CodexLoginState,
     pub message: Option<String>,
     pub remove_note: Option<String>,
@@ -169,6 +174,14 @@ impl Provider {
             Provider::Codex => "OpenAI (Codex)",
             Provider::Ollama => "Ollama",
             Provider::Google => "Google (Antigravity)",
+        }
+    }
+
+    fn default_identity(self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            Provider::Google => ("GO", "Google", "#0d9488"),
+            Provider::Codex => ("OA", "OpenAI", "#db2777"),
+            Provider::Ollama => ("OL", "Ollama", "#ea580c"),
         }
     }
 
@@ -567,6 +580,9 @@ struct CodexAnswer {
     message: Option<String>,
     /// The reading's usage; a failed answer keeps its last one from the rows.
     usage: Option<Usage>,
+    /// When this login's usage was read; `None` on a failed answer so the row
+    /// keeps its previous timestamp.
+    fetched_at: Option<DateTime<Utc>>,
     /// The reading to record and to make a subscription for, when the answer
     /// is a successful one.
     reading: Option<ProviderReading>,
@@ -588,6 +604,7 @@ impl CodexAnswer {
             state,
             message: Some(message),
             usage: None,
+            fetched_at: None,
             reading: None,
             copy,
             live: false,
@@ -1081,7 +1098,7 @@ impl ProvidersRuntime {
     /// again. A login whose renewal failed is not asked again until its stored
     /// copy changes.
     fn poll_codex(&mut self, settings: &Settings, now: DateTime<Utc>) {
-        let round = self.read_codex_round(settings);
+        let round = self.read_codex_round(settings, now);
         self.codex_tried = Some(now);
         // A failed save is shown on the live row and reported once; it never
         // blanks the card or hides the reading. With the card off it is only
@@ -1130,6 +1147,7 @@ impl ProvidersRuntime {
                         .as_ref()
                         .map(|error| format!("This login is not saved: {error}")),
                     usage: reading.usage.clone(),
+                    fetched_at: Some(now),
                     // The reading is recorded here; the saved logins' below.
                     reading: None,
                     copy: None,
@@ -1152,6 +1170,7 @@ impl ProvidersRuntime {
                             None => text.clone(),
                         }),
                         usage: None,
+                        fetched_at: None,
                         reading: None,
                         copy: None,
                         live: true,
@@ -1227,7 +1246,7 @@ impl ProvidersRuntime {
 
     /// The Codex round's network and store work, before the settings are read
     /// again: nothing in here is recorded or shown.
-    fn read_codex_round(&mut self, settings: &Settings) -> CodexRound {
+    fn read_codex_round(&mut self, settings: &Settings, now: DateTime<Utc>) -> CodexRound {
         let paths = match (self.codex_paths)(settings.codex_home.as_deref()) {
             Ok(paths) => paths,
             Err(error) => {
@@ -1335,6 +1354,7 @@ impl ProvidersRuntime {
                     state: CodexLoginState::Ok,
                     message: None,
                     usage: reading.usage.clone(),
+                    fetched_at: Some(now),
                     reading: Some(reading),
                     copy: Some(copy),
                     live: false,
@@ -1391,6 +1411,12 @@ impl ProvidersRuntime {
                     .find(|view| view.account == answer.account)
                     .and_then(|view| view.usage.clone())
             });
+            let fetched_at = answer.fetched_at.or_else(|| {
+                previous
+                    .iter()
+                    .find(|view| view.account == answer.account)
+                    .and_then(|view| view.fetched_at)
+            });
             views.push(CodexLoginView {
                 account: answer.account.clone(),
                 abbr: subscription.abbr.clone(),
@@ -1399,6 +1425,7 @@ impl ProvidersRuntime {
                 plan: subscription.plan.clone(),
                 live: answer.live,
                 usage,
+                fetched_at,
                 state: answer.state,
                 message: answer.message.clone(),
                 remove_note: answer
@@ -1676,6 +1703,78 @@ impl ProvidersRuntime {
         }
     }
 
+    fn apply_subscription_identity(
+        view: &mut ProviderView,
+        provider: Provider,
+        sub: Option<&ProviderSubscription>,
+    ) {
+        match sub {
+            Some(sub) => {
+                view.account = Some(sub.account.clone());
+                view.abbr = sub.abbr.clone();
+                view.label = sub.label.clone();
+                view.color = sub.color.clone();
+            }
+            None => {
+                let (abbr, label, color) = provider.default_identity();
+                view.abbr = abbr.to_string();
+                view.label = label.to_string();
+                view.color = color.to_string();
+            }
+        }
+    }
+
+    fn refresh_provider_card_metadata(&mut self, subscriptions: &[ProviderSubscription]) {
+        if let Some(view) = self.google.as_mut() {
+            let sub = view
+                .account
+                .as_ref()
+                .and_then(|acc| subscriptions.iter().find(|sub| &sub.account == acc))
+                .or_else(|| {
+                    view.email.as_deref().and_then(|email| {
+                        subscriptions
+                            .iter()
+                            .find(|sub| sub.account.org == GOOGLE_ORG && sub.account.acc == email)
+                    })
+                })
+                .or_else(|| {
+                    subscriptions
+                        .iter()
+                        .find(|sub| sub.account.org == GOOGLE_ORG)
+                });
+            Self::apply_subscription_identity(view, Provider::Google, sub);
+        }
+        if let Some(view) = self.codex.as_mut() {
+            let sub = self
+                .codex_live_account
+                .as_ref()
+                .and_then(|acc| subscriptions.iter().find(|sub| &sub.account == acc))
+                .or_else(|| {
+                    view.account
+                        .as_ref()
+                        .and_then(|acc| subscriptions.iter().find(|sub| &sub.account == acc))
+                })
+                .or_else(|| {
+                    subscriptions
+                        .iter()
+                        .find(|sub| sub.account.org == CODEX_ORG)
+                });
+            Self::apply_subscription_identity(view, Provider::Codex, sub);
+        }
+        if let Some(view) = self.ollama.as_mut() {
+            let sub = view
+                .account
+                .as_ref()
+                .and_then(|acc| subscriptions.iter().find(|sub| &sub.account == acc))
+                .or_else(|| {
+                    subscriptions
+                        .iter()
+                        .find(|sub| sub.account.org == OLLAMA_ORG)
+                });
+            Self::apply_subscription_identity(view, Provider::Ollama, sub);
+        }
+    }
+
     fn build_tray_providers(
         &mut self,
         subscriptions: &[ProviderSubscription],
@@ -1787,6 +1886,7 @@ impl ProvidersRuntime {
             }
         };
         self.refresh_codex_login_metadata(&subscriptions);
+        self.refresh_provider_card_metadata(&subscriptions);
         let tray_providers = self.build_tray_providers(&subscriptions);
         let list = (self.views(), self.codex_logins.clone(), tray_providers);
         if list == self.published {
@@ -1819,6 +1919,7 @@ impl ProvidersRuntime {
 
 /// A reading's card: its numbers, the moment it was read, and no error.
 fn success(provider: Provider, reading: ProviderReading, now: DateTime<Utc>) -> ProviderView {
+    let (abbr, label, color) = provider.default_identity();
     let (spend_24h, spend_24h_error) = match reading.spend_24h {
         Some(Ok(spend)) => (Some(spend), None),
         Some(Err(error)) => (None, Some(error)),
@@ -1827,6 +1928,10 @@ fn success(provider: Provider, reading: ProviderReading, now: DateTime<Utc>) -> 
     ProviderView {
         provider: provider.name().to_string(),
         title: provider.title().to_string(),
+        account: Some(reading.account),
+        abbr: abbr.to_string(),
+        label: label.to_string(),
+        color: color.to_string(),
         plan: reading.plan,
         usage: reading.usage,
         credits: reading.credits,
@@ -1844,9 +1949,20 @@ fn success(provider: Provider, reading: ProviderReading, now: DateTime<Utc>) -> 
 /// The last numbers of a provider's view, with no error and not marked as not
 /// running: the base of [`failure`] and [`not_running`].
 fn last_numbers(provider: Provider, last: Option<&ProviderView>) -> ProviderView {
+    let (abbr, label, color) = provider.default_identity();
     ProviderView {
         provider: provider.name().to_string(),
         title: provider.title().to_string(),
+        account: last.and_then(|view| view.account.clone()),
+        abbr: last
+            .map(|view| view.abbr.clone())
+            .unwrap_or_else(|| abbr.to_string()),
+        label: last
+            .map(|view| view.label.clone())
+            .unwrap_or_else(|| label.to_string()),
+        color: last
+            .map(|view| view.color.clone())
+            .unwrap_or_else(|| color.to_string()),
         plan: last.and_then(|view| view.plan.clone()),
         usage: last.and_then(|view| view.usage.clone()),
         credits: last.and_then(|view| view.credits.clone()),
@@ -5240,5 +5356,239 @@ exit 2
                 org: GOOGLE_ORG.to_string(),
             }
         );
+    }
+
+    #[test]
+    fn provider_views_carry_subscription_identity_and_fallback_defaults() {
+        let dir = tempdir().expect("tempdir");
+        let app = test_app(dir.path());
+        let codex_home = dir.path().join("codex");
+        let now = utc("2026-12-30T10:00:00Z");
+
+        // Pre-reading Google (`agy_view`) before any subscription exists carries default identity.
+        let agy = test_agy(dir.path()).expect("agy");
+        std::fs::create_dir_all(&agy.paths.dir).expect("agy dir");
+        std::fs::write(
+            agy.paths.settings_file(),
+            br#"{"model":"Gemini 4 Neon (High)"}"#,
+        )
+        .expect("agy settings");
+
+        // Start a fake HTTP server serving Codex and Ollama readings.
+        let server = Fake::start(vec![
+            (200, PLUS_ANSWER.to_string()),
+            (200, BALANCE.to_string()),
+            (200, USAGE_ANSWER.to_string()),
+            (500, "temporary outage".to_string()),
+            (500, "temporary outage".to_string()),
+        ]);
+        let api = codex_api(&server.base);
+        let mut runtime = test_runtime(dir.path(), api, &codex_home);
+
+        // Before Codex/Ollama are enabled, Google's pre-reading view has default fallback identity.
+        let google_only = only_view(runtime.poll_round(&settings(), now));
+        assert_eq!(google_only.provider, "google");
+        assert_eq!(google_only.account, None);
+        assert_eq!(google_only.abbr, "GO");
+        assert_eq!(google_only.label, "Google");
+        assert_eq!(google_only.color, "#0d9488");
+
+        // Now provide a Google reading, a Codex login, and Ollama URL, with all 3 cards on.
+        google_says(
+            &app,
+            "2026-12-30T09:50:00Z",
+            SAM,
+            (0.75, "2027-01-04T07:50:00Z"),
+            (0.5, "2026-12-30T14:00:00Z"),
+        );
+        write_auth(&codex_home);
+        let all_on = Settings {
+            codex_card: true,
+            ollama_card: true,
+            google_card: true,
+            ollama_url: server.base.clone(),
+            ..Settings::default()
+        };
+        let views = runtime.poll_round(&all_on, now);
+        assert_eq!(views.len(), 3);
+        let by = |name: &str| {
+            views
+                .iter()
+                .find(|v| v.provider == name)
+                .expect("provider view")
+                .clone()
+        };
+        assert_eq!(by("codex").account, Some(account(LIVE_ACCOUNT_ID)));
+        assert_eq!(by("codex").abbr, "OA");
+        assert_eq!(by("codex").label, "OpenAI");
+        assert_eq!(by("codex").color, "#db2777");
+        assert_eq!(
+            by("ollama").account,
+            Some(AccountRef {
+                acc: OLLAMA_ORG.to_string(),
+                org: OLLAMA_ORG.to_string(),
+            })
+        );
+        assert_eq!(by("ollama").abbr, "OL");
+        assert_eq!(by("ollama").label, "Ollama");
+        assert_eq!(by("ollama").color, "#ea580c");
+        assert_eq!(
+            by("google").account,
+            Some(AccountRef {
+                acc: "sam@mail.example".to_string(),
+                org: GOOGLE_ORG.to_string(),
+            })
+        );
+        assert_eq!(by("google").abbr, "GO");
+        assert_eq!(by("google").label, "Google");
+        assert_eq!(by("google").color, "#0d9488");
+
+        // Edit all three subscriptions in accounts.json; `settings_saved` refreshes view metadata
+        // immediately without requiring a new HTTP poll.
+        let store = test_store(dir.path());
+        let mut file = store.load().expect("accounts.json");
+        for sub in &mut file.provider_subscriptions {
+            match sub.account.org.as_str() {
+                "google" => {
+                    sub.abbr = "GM".to_string();
+                    sub.label = "Gemini Work".to_string();
+                    sub.color = "#2563eb".to_string();
+                }
+                "codex" => {
+                    sub.abbr = "CX".to_string();
+                    sub.label = "Codex Team".to_string();
+                    sub.color = "#7c3aed".to_string();
+                }
+                "ollama" => {
+                    sub.abbr = "OC".to_string();
+                    sub.label = "Ollama Cloud".to_string();
+                    sub.color = "#f97316".to_string();
+                }
+                _ => {}
+            }
+        }
+        store.save(&file).expect("save edited subscriptions");
+
+        let refreshed = runtime.settings_saved(&all_on, now + chrono::Duration::seconds(10));
+        fn find<'a>(list: &'a [ProviderView], name: &str) -> &'a ProviderView {
+            list.iter()
+                .find(|v| v.provider == name)
+                .expect("provider view")
+        }
+        assert_eq!(find(&refreshed, "google").abbr, "GM");
+        assert_eq!(find(&refreshed, "google").label, "Gemini Work");
+        assert_eq!(find(&refreshed, "google").color, "#2563eb");
+        assert_eq!(find(&refreshed, "codex").abbr, "CX");
+        assert_eq!(find(&refreshed, "codex").label, "Codex Team");
+        assert_eq!(find(&refreshed, "codex").color, "#7c3aed");
+        assert_eq!(find(&refreshed, "ollama").abbr, "OC");
+        assert_eq!(find(&refreshed, "ollama").label, "Ollama Cloud");
+        assert_eq!(find(&refreshed, "ollama").color, "#f97316");
+
+        // A failed poll preserves account and subscription identity via `last_numbers`.
+        let after_fail = runtime.poll_round(&all_on, now + chrono::Duration::minutes(5));
+        assert!(find(&after_fail, "codex").error.is_some());
+        assert_eq!(find(&after_fail, "codex").abbr, "CX");
+        assert_eq!(find(&after_fail, "codex").label, "Codex Team");
+        assert_eq!(find(&after_fail, "codex").color, "#7c3aed");
+        assert!(find(&after_fail, "ollama").error.is_some());
+        assert_eq!(find(&after_fail, "ollama").abbr, "OC");
+
+        // Removing subscriptions from accounts.json resets card metadata to each provider's defaults.
+        let mut empty = store.load().expect("accounts.json");
+        empty.provider_subscriptions.clear();
+        store.save(&empty).expect("clear subscriptions");
+        let fallback = runtime.settings_saved(&all_on, now + chrono::Duration::minutes(5));
+        assert_eq!(find(&fallback, "google").abbr, "GO");
+        assert_eq!(find(&fallback, "google").label, "Google");
+        assert_eq!(find(&fallback, "google").color, "#0d9488");
+        assert_eq!(find(&fallback, "codex").abbr, "OA");
+        assert_eq!(find(&fallback, "codex").label, "OpenAI");
+        assert_eq!(find(&fallback, "codex").color, "#db2777");
+        assert_eq!(find(&fallback, "ollama").abbr, "OL");
+        assert_eq!(find(&fallback, "ollama").label, "Ollama");
+        assert_eq!(find(&fallback, "ollama").color, "#ea580c");
+
+        let _ = server.finish();
+    }
+
+    #[test]
+    fn codex_login_views_carry_fetched_at_and_preserve_it_across_failed_polls() {
+        let dir = tempdir().expect("tempdir");
+        let codex_home = dir.path().join("codex");
+        write_auth(&codex_home);
+
+        let store = test_store(dir.path());
+        let saved_acc = account(SAVED_ACCOUNT_ID);
+        store
+            .secrets()
+            .set_codex(
+                &providers::codex::secret_id(&saved_acc),
+                &codex_login(SAVED_AUTH),
+            )
+            .expect("store second codex login");
+        let mut file = store.load().expect("accounts.json");
+        file.provider_subscriptions.push(ProviderSubscription {
+            account: saved_acc.clone(),
+            label: "OpenAI Lab".to_string(),
+            abbr: "O2".to_string(),
+            color: "#f59e0b".to_string(),
+            plan: Some("Pro".to_string()),
+            price: None,
+            price_currency: None,
+        });
+        store.save(&file).expect("save accounts.json");
+
+        // Round 1: both live (OA) and saved (O2) succeed.
+        // Round 2: both fail (HTTP 500).
+        // Round 3: live (OA) succeeds, saved (O2) fails (HTTP 500).
+        let server = Fake::start(vec![
+            (200, PLUS_ANSWER.to_string()),
+            (200, PRO_ANSWER.to_string()),
+            (500, "round 2 live fail".to_string()),
+            (500, "round 2 saved fail".to_string()),
+            (200, PLUS_ANSWER.to_string()),
+            (500, "round 3 saved fail".to_string()),
+        ]);
+        let api = codex_api(&server.base);
+        let mut runtime = test_runtime(dir.path(), api, &codex_home);
+
+        let t1 = utc("2026-12-30T10:00:00Z");
+        let t2 = utc("2026-12-30T10:05:00Z");
+        let t3 = utc("2026-12-30T10:10:00Z");
+
+        runtime.poll_round(&codex_on(), t1);
+        let logins1 = runtime.codex_logins();
+        assert_eq!(logins1.len(), 2);
+        assert!(logins1[0].live);
+        assert_eq!(logins1[0].abbr, "OA");
+        assert_eq!(logins1[0].fetched_at, Some(t1));
+        assert!(logins1[0].usage.is_some());
+        assert!(!logins1[1].live);
+        assert_eq!(logins1[1].abbr, "O2");
+        assert_eq!(logins1[1].fetched_at, Some(t1));
+        assert!(logins1[1].usage.is_some());
+
+        // Round 2: both fail -> both keep their previous `fetched_at == Some(t1)` and `usage`.
+        runtime.poll_round(&codex_on(), t2);
+        let logins2 = runtime.codex_logins();
+        assert_eq!(logins2.len(), 2);
+        assert_eq!(logins2[0].state, CodexLoginState::Error);
+        assert_eq!(logins2[0].fetched_at, Some(t1));
+        assert!(logins2[0].usage.is_some());
+        assert_eq!(logins2[1].state, CodexLoginState::Error);
+        assert_eq!(logins2[1].fetched_at, Some(t1));
+        assert!(logins2[1].usage.is_some());
+
+        // Round 3: live succeeds (`Some(t3)`), saved still fails (`Some(t1)`).
+        runtime.poll_round(&codex_on(), t3);
+        let logins3 = runtime.codex_logins();
+        assert_eq!(logins3.len(), 2);
+        assert_eq!(logins3[0].state, CodexLoginState::Ok);
+        assert_eq!(logins3[0].fetched_at, Some(t3));
+        assert_eq!(logins3[1].state, CodexLoginState::Error);
+        assert_eq!(logins3[1].fetched_at, Some(t1));
+
+        let _ = server.finish();
     }
 }
