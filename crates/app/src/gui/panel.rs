@@ -42,6 +42,26 @@ pub(crate) const PANEL_LABEL: &str = "panel";
 const PANEL_WIDTH: f64 = 380.0;
 /// Height before the page reports its own.
 const PANEL_HEIGHT: f64 = 520.0;
+/// Breathing room kept inside the monitor's usable work area when clamping tall panels.
+const PANEL_WORK_AREA_MARGIN: f64 = 12.0;
+/// Minimum clamped logical height so a tiny work area cannot crush the pop-up.
+const MIN_CLAMPED_PANEL_HEIGHT: f64 = 240.0;
+
+/// Clamp a requested logical pop-up height to the anchor monitor's usable
+/// `work_area` height (`floor(work_area.height / scale) - 12`, floored at
+/// `240`), leaving shorter heights untouched so bottom-edge docking stays
+/// flush across group collapse and expand.
+pub(crate) fn clamp_panel_height(wanted_height: f64, anchor: Option<&Anchor>) -> f64 {
+    let Some(anchor) = anchor else {
+        return wanted_height;
+    };
+    if !anchor.scale.is_finite() || anchor.scale <= 0.0 || !anchor.work_area.height.is_finite() {
+        return wanted_height;
+    }
+    let max_logical = ((anchor.work_area.height / anchor.scale).floor() - PANEL_WORK_AREA_MARGIN)
+        .max(MIN_CLAMPED_PANEL_HEIGHT);
+    wanted_height.min(max_logical)
+}
 
 /// A monitor rectangle in physical pixels.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -262,11 +282,16 @@ pub(crate) fn show(app: &AppHandle, view: &str) -> Result<(), String> {
         .ok_or_else(|| "the app state is missing".to_string())?;
     let anchor = anchor_at_cursor(&window)?;
     let was_visible = window.is_visible().map_err(|error| error.to_string())?;
-    let height = {
+    let (previous_height, height) = {
         let mut panel = super::lock(&state.panel);
         panel.anchor = anchor;
         panel.pending_show = !was_visible;
-        panel.height
+        let prev = panel.height;
+        let clamped = clamp_panel_height(prev, panel.anchor.as_ref());
+        if was_visible {
+            panel.height = clamped;
+        }
+        (prev, clamped)
     };
     // The page answers every navigation with `fit_panel` (setView), and a newly
     // created one does the same once loaded.
@@ -276,7 +301,13 @@ pub(crate) fn show(app: &AppHandle, view: &str) -> Result<(), String> {
             .map_err(|error| error.to_string())?;
     }
     if was_visible {
-        apply_panel_geometry(&window, anchor.as_ref(), PANEL_WIDTH, height, height)?;
+        apply_panel_geometry(
+            &window,
+            anchor.as_ref(),
+            PANEL_WIDTH,
+            height,
+            previous_height,
+        )?;
         take_focus(&window)?;
     } else {
         // A hidden panel appears only once the page has drawn the new view and
@@ -318,17 +349,26 @@ fn reveal(app: &AppHandle, state: &GuiState) -> Result<(), String> {
     let window = app
         .get_webview_window(PANEL_LABEL)
         .ok_or_else(|| "the panel is not open".to_string())?;
-    let (anchor, height) = {
+    let (anchor, previous_height, height) = {
         let mut panel = super::lock(&state.panel);
         if !panel.pending_show {
             return Ok(());
         }
         panel.pending_show = false;
-        (panel.anchor, panel.height)
+        let prev = panel.height;
+        let clamped = clamp_panel_height(prev, panel.anchor.as_ref());
+        panel.height = clamped;
+        (panel.anchor, prev, clamped)
     };
     // Apply geometry before showing so the window manager maps the panel at
     // the right place with the right gravity.
-    apply_panel_geometry(&window, anchor.as_ref(), PANEL_WIDTH, height, height)?;
+    apply_panel_geometry(
+        &window,
+        anchor.as_ref(),
+        PANEL_WIDTH,
+        height,
+        previous_height,
+    )?;
     show_window(&window)
 }
 
@@ -1525,18 +1565,23 @@ pub(crate) fn fit_panel(
     let window = app
         .get_webview_window(PANEL_LABEL)
         .ok_or_else(|| "the panel is not open".to_string())?;
-    let (anchor, previous_height, action) = {
+    let (anchor, previous_height, clamped_height, action) = {
         let mut panel = super::lock(&state.panel);
-        let action = fit_action(panel.height, height, panel.pending_show);
+        let clamped = clamp_panel_height(height, panel.anchor.as_ref());
+        let action = fit_action(panel.height, clamped, panel.pending_show);
         if matches!(action, FitAction::Reveal { .. }) {
             panel.pending_show = false;
         }
-        (panel.anchor, panel.height, action)
+        (panel.anchor, panel.height, clamped, action)
     };
     match action {
         FitAction::None => Ok(()),
         FitAction::Reveal { resize } => {
-            let target_height = if resize { height } else { previous_height };
+            let target_height = if resize {
+                clamped_height
+            } else {
+                previous_height
+            };
             apply_panel_geometry(
                 &window,
                 anchor.as_ref(),
@@ -1545,7 +1590,7 @@ pub(crate) fn fit_panel(
                 previous_height,
             )?;
             if resize {
-                super::lock(&state.panel).height = height;
+                super::lock(&state.panel).height = clamped_height;
             }
             show_window(&window)
         }
@@ -1554,10 +1599,10 @@ pub(crate) fn fit_panel(
                 &window,
                 anchor.as_ref(),
                 PANEL_WIDTH,
-                height,
+                clamped_height,
                 previous_height,
             )?;
-            super::lock(&state.panel).height = height;
+            super::lock(&state.panel).height = clamped_height;
             Ok(())
         }
     }
@@ -2368,5 +2413,136 @@ mod tests {
                 "not a number in {version:?}"
             );
         }
+    }
+
+    #[test]
+    fn clamp_panel_height_caps_tall_multi_provider_panels_to_work_area_and_preserves_hidpi_scale() {
+        let full = monitor();
+        let work_area = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 1920.0,
+            height: 1040.0,
+        };
+        let anchor_1x = Anchor {
+            cursor: (1860.0, 1060.0),
+            monitor: full,
+            work_area,
+            scale: 1.0,
+        };
+        // Without an anchor, requested height passes through unchanged.
+        assert_eq!(clamp_panel_height(1400.0, None), 1400.0);
+        // Shorter heights pass through unclamped.
+        assert_eq!(clamp_panel_height(620.0, Some(&anchor_1x)), 620.0);
+        // Tall multi-provider heights cap to floor(1040 / 1) - 12 = 1028.
+        assert_eq!(clamp_panel_height(1380.0, Some(&anchor_1x)), 1028.0);
+
+        // HiDPI 2x: work_area 2080 px -> 1040 logical -> 1028 logical cap.
+        let anchor_2x = Anchor {
+            cursor: (3720.0, 2120.0),
+            monitor: Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 3840.0,
+                height: 2160.0,
+            },
+            work_area: Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 3840.0,
+                height: 2080.0,
+            },
+            scale: 2.0,
+        };
+        assert_eq!(clamp_panel_height(1500.0, Some(&anchor_2x)), 1028.0);
+        assert_eq!(clamp_panel_height(700.0, Some(&anchor_2x)), 700.0);
+
+        // Fractional HiDPI 1.5x: floor(1040 / 1.5) - 12 = 693 - 12 = 681 logical px.
+        let anchor_1_5x = Anchor {
+            cursor: (1860.0, 1060.0),
+            monitor: full,
+            work_area,
+            scale: 1.5,
+        };
+        assert_eq!(clamp_panel_height(900.0, Some(&anchor_1_5x)), 681.0);
+
+        // Tiny work_area respects MIN_CLAMPED_PANEL_HEIGHT = 240 without stretching shorter panels.
+        let tiny = Anchor {
+            cursor: (400.0, 200.0),
+            monitor: Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 800.0,
+                height: 200.0,
+            },
+            work_area: Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 800.0,
+                height: 180.0,
+            },
+            scale: 1.0,
+        };
+        assert_eq!(clamp_panel_height(500.0, Some(&tiny)), 240.0);
+        assert_eq!(clamp_panel_height(180.0, Some(&tiny)), 180.0);
+    }
+
+    #[test]
+    fn clamped_and_collapsed_panel_heights_keep_bottom_edge_docked_to_work_area() {
+        let full = monitor();
+        let work_area = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 1920.0,
+            height: 1040.0,
+        };
+        let work_bottom = work_area.y + work_area.height;
+        let docked = Anchor {
+            cursor: (1860.0, 1060.0),
+            monitor: full,
+            work_area,
+            scale: 1.0,
+        };
+
+        // Initial tall multi-provider pop-up (1320 logical px) clamps to 1028 and docks flush.
+        let clamped_tall = clamp_panel_height(1320.0, Some(&docked));
+        assert_eq!(clamped_tall, 1028.0);
+        assert_eq!(
+            fit_action(PANEL_HEIGHT, clamped_tall, true),
+            FitAction::Reveal { resize: true }
+        );
+        let (_, y_tall) = anchored_position(&docked, clamped_tall, false);
+        assert_eq!(y_tall, work_bottom - clamped_tall);
+        assert_eq!(y_tall, PANEL_WORK_AREA_MARGIN);
+        assert_eq!(y_tall + clamped_tall, work_bottom);
+
+        // Repeated reports of tall natural heights clamp to the same 1028 -> FitAction::None.
+        for again in [1320.0, 1320.4, 1410.0] {
+            let clamped = clamp_panel_height(again, Some(&docked));
+            assert_eq!(clamped, 1028.0);
+            assert_eq!(fit_action(clamped_tall, clamped, false), FitAction::None);
+        }
+
+        // Collapsing a provider group shrinks natural height below the cap (740 px) -> resizes
+        // cleanly and stays flush to work_area.bottom.
+        let collapsed = clamp_panel_height(740.0, Some(&docked));
+        assert_eq!(collapsed, 740.0);
+        assert_eq!(
+            fit_action(clamped_tall, collapsed, false),
+            FitAction::ResizeAndMove
+        );
+        let (_, y_collapsed) = anchored_position(&docked, collapsed, false);
+        assert_eq!(y_collapsed, work_bottom - collapsed);
+        assert_eq!(y_collapsed + collapsed, work_bottom);
+
+        // Expanding the group again re-clamps to 1028 and keeps bottom edge docked.
+        let expanded = clamp_panel_height(1320.0, Some(&docked));
+        assert_eq!(expanded, 1028.0);
+        assert_eq!(
+            fit_action(collapsed, expanded, false),
+            FitAction::ResizeAndMove
+        );
+        let (_, y_expanded) = anchored_position(&docked, expanded, false);
+        assert_eq!(y_expanded + expanded, work_bottom);
     }
 }
